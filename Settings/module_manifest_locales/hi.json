@@ -303,8 +303,12 @@
     "downloadsBridge": {
         "categories": [
             {
-                "id": "ollama-library",
-                "title": "Ollama मॉडल",
+                "id": "ollama-huggingface",
+                "title": "ASLM Chat - Ollama (HF)"
+            },
+            {
+                "id": "ollama-ollama",
+                "title": "ASLM Chat - Ollama (legacy)",
                 "description": "आधिकारिक Ollama लाइब्रेरी में प्रकाशित मॉडल।"
             }
         ]

@@ -1,8 +1,11 @@
 {
   "downloadsBridge": {
     "filters": {
+      "mostDownloads": "Paling banyak diunduh",
+      "mostLikes": "Paling disukai",
+      "newest": "Terbaru",
       "popular": "Populer",
-      "newest": "Terbaru"
+      "trending": "Sedang tren"
     },
     "downloads": {
       "other": "{count} unduhan"

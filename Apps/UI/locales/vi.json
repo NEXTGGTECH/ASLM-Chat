@@ -1,8 +1,11 @@
 {
   "downloadsBridge": {
     "filters": {
+      "mostDownloads": "Nhiều lượt tải nhất",
+      "mostLikes": "Nhiều lượt thích nhất",
+      "newest": "Mới nhất",
       "popular": "Phổ biến",
-      "newest": "Mới nhất"
+      "trending": "Xu hướng"
     },
     "downloads": {
       "other": "{count} lượt tải xuống"

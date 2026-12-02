@@ -1,8 +1,11 @@
 {
   "downloadsBridge": {
     "filters": {
+      "mostDownloads": "Meeste downloads",
+      "mostLikes": "Meeste likes",
+      "newest": "Nieuwste",
       "popular": "Populair",
-      "newest": "Nieuwste"
+      "trending": "Trending"
     },
     "downloads": {
       "one": "{count} download",

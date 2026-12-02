@@ -303,8 +303,12 @@
     "downloadsBridge": {
         "categories": [
             {
-                "id": "ollama-library",
-                "title": "Ollama modelleri",
+                "id": "ollama-huggingface",
+                "title": "ASLM Chat - Ollama (HF)"
+            },
+            {
+                "id": "ollama-ollama",
+                "title": "ASLM Chat - Ollama (legacy)",
                 "description": "Resmi Ollama kitaplığında yayımlanan modeller."
             }
         ]

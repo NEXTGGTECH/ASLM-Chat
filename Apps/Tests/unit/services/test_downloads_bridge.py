@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from Services import downloads_bridge
+from Services import downloads_bridge, huggingface_catalog
 
 
 pytestmark = [pytest.mark.unit]
@@ -325,14 +325,93 @@ def test_build_manifest_requires_resource_key():
 
 # Dispatch contract
 
-# Verify that the list_categories operation answers with the single static Ollama category.
+# Verify that the bridge exposes the legacy catalog and Hugging Face as separate categories.
 def test_dispatch_lists_categories():
     response = downloads_bridge.dispatch({"operation": "list_categories"})
 
     assert response["success"] is True
     categories = response["categories"]
-    assert len(categories) == 1
-    assert categories[0]["id"] == downloads_bridge.OLLAMA_CATEGORY_ID
+    assert categories == [
+        {
+            "id": "ollama-huggingface",
+            "title": "ASLM Chat - Ollama (HF)",
+            "groupKey": "ollama-huggingface",
+            "targetRef": "ollama_models",
+            "sortOrder": 10,
+        },
+        {
+            "id": "ollama-ollama",
+            "title": "ASLM Chat - Ollama (legacy)",
+            "description": "Models published in the official Ollama library",
+            "groupKey": "ollama-ollama",
+            "targetRef": "ollama_models",
+            "sortOrder": 10,
+        },
+    ]
+
+
+# Verify that a filtered Hub search follows the listing cursor and requires both selected capabilities.
+def test_huggingface_search_matches_capabilities_across_pages(monkeypatch, tmp_path):
+    monkeypatch.setattr(huggingface_catalog, "CACHE_DIR", tmp_path)
+    params_used = []
+
+    # Simulate a first page with no match and a second page with the full capability set.
+    def request(path, params, response_type, timeout):
+        values = dict(params)
+        params_used.append(values)
+        if "cursor" not in values:
+            return [{"id": "owner/vision-only", "tags": ["vision"]}], "https://huggingface.co/api/models?cursor=more"
+        return [{
+            "id": "owner/multimodal",
+            "pipeline_tag": "image-text-to-text",
+            "gguf": {"chat_template": "{% if tools %}", "architecture": "llama", "context_length": 8192},
+            "tags": ["license:apache-2.0"],
+            "downloads": 1200,
+            "createdAt": "2026-03-01T10:00:00.000Z",
+            "lastModified": "2026-04-01T10:00:00.000Z",
+        }], ""
+
+    monkeypatch.setattr(huggingface_catalog, "_request_json", request)
+    filter_keys = ["sort:recentlyUpdated", "capability:vision", "capability:tools"]
+    response = huggingface_catalog.list_items("multi", filter_keys, prefer_cached=True)
+    assert huggingface_catalog.list_items("multi", filter_keys, prefer_cached=True) == response
+
+    assert [params["sort"] for params in params_used] == ["trendingScore", "trendingScore"]
+    assert params_used[-1]["cursor"] == "more"
+    assert [entry["key"] for entry in response["filters"] if entry["selected"]] == [
+        "sort:trending", "capability:vision", "capability:tools",
+    ]
+    assert [item["resourceKey"] for item in response["items"]] == ["hf:owner/multimodal"]
+    assert [entry["key"] for entry in response["filters"] if entry["kind"] == "sort"] == [
+        "sort:trending", "sort:mostLikes", "sort:mostDownloads",
+    ]
+    assert [entry["title"] for entry in response["filters"] if entry["kind"] == "capability"] == [
+        "Vision", "Tools", "Thinking",
+    ]
+    item = response["items"][0]
+    assert item["provider"] == "owner"
+    assert item["details"] == [
+        {"text": "1.2K downloads", "icon": "downloads"},
+        {"text": "2026-04-01T10:00:00.000Z", "icon": "update"},
+        {"text": "8192", "labelKey": "parameters.num_ctx.label"},
+        {"text": "apache-2.0"},
+    ]
+
+
+# Verify that a badge inside a raw HTML block becomes a link and that Markdown examples stay literal.
+def test_huggingface_readme_renders_badges_inside_html():
+    markdown = (
+        '<div align="center">\n\n[![Badge](image.svg)](about.md)\n\n</div>\n\n'
+        '```markdown\n[![Example](literal.svg)](example.md)\n```\n'
+    )
+    output = huggingface_catalog._render_markdown(
+        markdown, "https://huggingface.co/owner/model/blob/main/", "https://huggingface.co/owner/model/resolve/main/",
+    )
+
+    assert 'href="https://huggingface.co/owner/model/blob/main/about.md"' in output
+    assert 'src="https://huggingface.co/owner/model/resolve/main/image.svg"' in output
+    assert "[![Example](literal.svg)](example.md)" in output
+
 
 
 # Verify that an unknown operation and an unknown category id each fail with an explicit error.
@@ -430,7 +509,9 @@ def test_run_cli_answers_single_request(monkeypatch, capsys):
     assert exit_code == 0
     response = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert response["success"] is True
-    assert response["categories"][0]["id"] == downloads_bridge.OLLAMA_CATEGORY_ID
+    assert [category["id"] for category in response["categories"]] == [
+        huggingface_catalog.CATEGORY_ID, downloads_bridge.OLLAMA_CATEGORY_ID,
+    ]
 
 
 # Verify that run_cli reports an unsupported operation as a failed response with exit code 0 instead

@@ -1,8 +1,11 @@
 {
   "downloadsBridge": {
     "filters": {
+      "mostDownloads": "По числу загрузок",
+      "mostLikes": "По отметкам «Нравится»",
+      "newest": "Новые",
       "popular": "Популярные",
-      "newest": "Новые"
+      "trending": "В тренде"
     },
     "downloads": {
       "one": "{count} загрузка",

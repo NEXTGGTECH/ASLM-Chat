@@ -9,6 +9,7 @@ import re
 import sys
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from decimal import Decimal
 from html import unescape
 from pathlib import Path
@@ -16,6 +17,7 @@ from typing import Any
 from urllib.parse import urljoin
 
 from Apps.UI.locale_catalog import resolve_effective_locale_from_snapshot, translate, translate_plural
+from Services import huggingface_catalog
 from Settings.host_theme import load_host_theme
 
 # Cache locations under Data (search results, parsed model details and rendered detail HTML),
@@ -30,12 +32,12 @@ REQUEST_TIMEOUT_SECONDS = 20
 CACHE_SCHEMA_VERSION = 1
 MAX_VARIANT_SIZE_BYTES = (1 << 63) - 1
 
-# Source page and the identity of the single catalog category the bridge reports to ASLM.
+# Source page and the identity of the legacy catalog category.
 OLLAMA_SEARCH_URL = "https://ollama.com/search"
-OLLAMA_CATEGORY_ID = "ollama-library"
-OLLAMA_CATEGORY_TITLE = "Ollama Models"
-OLLAMA_CATEGORY_DESCRIPTION = "Models published in the official Ollama library."
-OLLAMA_GROUP_KEY = "ollama-models"
+OLLAMA_CATEGORY_ID = "ollama-ollama"
+OLLAMA_CATEGORY_TITLE = "ASLM Chat - Ollama (legacy)"
+OLLAMA_CATEGORY_DESCRIPTION = "Models published in the official Ollama library"
+OLLAMA_GROUP_KEY = OLLAMA_CATEGORY_ID
 OLLAMA_TARGET_REF = "ollama_models"
 
 # Version of the JSON protocol spoken with the ASLM host, stamped on every response.
@@ -244,8 +246,10 @@ def _read_cache(path: Path) -> Any | None:
             return None
         payload.pop("_cacheSchema")
 
-        # Rebuild incompatible cached payloads in place; never translate the old wire format.
+        # Normalize category IDs and rebuild caches with incompatible display fields.
         for item in payload.get("items", [payload]):
+            item["categoryId"] = OLLAMA_CATEGORY_ID
+            item["groupKey"] = OLLAMA_GROUP_KEY
             if "detail" in item:
                 return None
             for key in ("details", "tags"):
@@ -565,11 +569,13 @@ def _localize_response(payload: dict[str, Any]) -> dict[str, Any]:
     localized = deepcopy(payload)
     locale = resolve_effective_locale_from_snapshot()
 
-    # Sort filter titles.
+    # Resolve translated sort labels and preserve labels defined by the provider as the fallback.
     for entry in localized.get("filters", []):
-        key = entry.get("key")
-        if key in {"sort:popular", "sort:newest"}:
-            entry["title"] = translate(f"downloadsBridge.filters.{key.split(':', 1)[1]}", locale=locale)
+        key = entry.get("key", "")
+        if key.startswith("sort:"):
+            entry["title"] = translate(
+                f"downloadsBridge.filters.{key.split(':', 1)[1]}", locale=locale, fallback=entry["title"],
+            )
 
     # Items and the item detail share the same field layout.
     owners = [*localized.get("items", [])]
@@ -578,7 +584,11 @@ def _localize_response(payload: dict[str, Any]) -> dict[str, Any]:
     for owner in owners:
         for field in owner.get("details", []):
             text = _normalize_text(field.get("text"))
-            if field.get("icon") == "downloads":
+            if label_key := field.pop("labelKey", None):
+                if label_key == "parameters.num_ctx.label" and re.fullmatch(r"[0-9]+", text):
+                    text = huggingface_catalog.compact_count(int(text), whole=True)
+                field["text"] = f"{translate(label_key, locale=locale)} {text}"
+            elif field.get("icon") == "downloads":
                 # Turn "1.2M downloads" into a plural-aware localized text, but only when the
                 # count expands to a whole number; otherwise keep the original label.
                 match = re.fullmatch(r"(\d[\d,]*(?:\.\d+)?\s*[KMBT]?)\s+(?:downloads?|pulls?)", text, re.IGNORECASE)
@@ -608,7 +618,10 @@ def _localize_response(payload: dict[str, Any]) -> dict[str, Any]:
 # Preserve unknown provider labels; never invent a timestamp for an unrecognized value.
 # Known phrases ("just now", "yesterday", "3 days ago", ...) are translated for the locale.
 def _localize_updated_text(value: str, locale: str) -> str:
-    normalized = _strip_leading_label(value, ("updated",)).lower()
+    stripped = _strip_leading_label(value, ("updated",))
+    normalized = stripped.lower()
+    if re.match(r"\d{4}-\d{2}-\d{2}t", normalized):
+        normalized = _relative_update_text(stripped)
     aliases = {
         "now": "justNow",
         "just now": "justNow",
@@ -626,6 +639,27 @@ def _localize_updated_text(value: str, locale: str) -> str:
             f"downloadsBridge.updated.{unit}", 1 if count in {"a", "an"} else int(count), locale=locale,
         )
     return value
+
+
+# Express an API timestamp as an age for the same locale and plural rules as Ollama's labels.
+def _relative_update_text(value: str) -> str:
+    try:
+        timestamp = datetime.fromisoformat(value)
+    except ValueError:
+        # Preserve unexpected date formats as supplied by the provider.
+        return value
+    if timestamp.tzinfo is None:
+        return value
+
+    elapsed = (datetime.now(timezone.utc) - timestamp).total_seconds()
+    for unit, seconds in (
+        ("year", 365 * 86400), ("month", 30 * 86400), ("week", 7 * 86400), ("day", 86400),
+        ("hour", 3600), ("minute", 60),
+    ):
+        if elapsed >= seconds:
+            count = int(elapsed // seconds)
+            return f"{count} {unit}{'s' if count != 1 else ''} ago"
+    return "just now"
 
 
 # Keep individual counters separate; the host decides how to lay them out.
@@ -1330,9 +1364,9 @@ def _parse_search_items(soup: Any) -> list[dict[str, Any]]:
 
 
 # Load search results with cache fallback. Return (items, filters, warnings).
-# With prefer_cached the cache is served without a network call (default filters when nothing is
-# cached yet); otherwise the live page is fetched and cached, and a failed or empty live parse
-# falls back to the previous cache with a warning. Without a cache a fetch error is raised.
+# When prefer_cached is set, reuse any cached results. On a cache miss or explicit refresh,
+# fetch the live page. A failed or empty live parse falls back to the previous cache with a
+# warning. Without a cache a fetch error is raised.
 def _load_search_payload(
     query_text: str,
     filter_keys: list[str] | None,
@@ -1347,11 +1381,6 @@ def _load_search_payload(
     # Serve the cached payload immediately when the caller requests it.
     if cached and prefer_cached and not force_refresh:
         return list(cached.get("items", [])), list(cached.get("filters", [])), []
-
-    # Keep cache-first catalog opens fast. If no real cache exists yet, ASLM's
-    # background force-refresh pass will populate it from Ollama.
-    if prefer_cached and not force_refresh:
-        return [], _build_default_filter_payloads(search_query), []
 
     try:
         # Refresh the cache from the live Ollama search page.
@@ -1725,7 +1754,7 @@ def _build_uninstall_manifest(resource_key: str) -> dict[str, Any]:
 
 # Handle the list_categories operation.
 def _handle_list_categories() -> dict[str, Any]:
-    return _response(categories=[_build_ollama_category()])
+    return _response(categories=[huggingface_catalog.CATEGORY, _build_ollama_category()])
 
 
 # Handle the list_items operation: return the catalog items and filters of the Ollama category.
@@ -1793,12 +1822,33 @@ def dispatch(request: dict[str, Any]) -> dict[str, Any]:
     # Normalize the incoming request fields first.
     operation = _normalize_text(request.get("operation")).lower()
     category_id = _normalize_text(request.get("categoryId"))
+    # Accept a category ID already loaded by ASLM before the module was updated.
+    category_id = {
+        "ollama-library": OLLAMA_CATEGORY_ID,
+        "huggingface-ollama": huggingface_catalog.CATEGORY_ID,
+    }.get(category_id, category_id)
     resource_key = _normalize_text(request.get("resourceKey"))
     query_text = _normalize_text(request.get("queryText"))
     raw_filters = request.get("filters") if isinstance(request.get("filters"), list) else []
     filter_keys = [_normalize_text(value) for value in raw_filters if _normalize_text(value)]
     prefer_cached = bool(request.get("preferCached"))
     force_refresh = bool(request.get("forceRefresh"))
+
+    # Route the Hugging Face category independently of the legacy catalog.
+    if category_id == huggingface_catalog.CATEGORY_ID:
+        use_cache = prefer_cached and not force_refresh
+        if operation == "list_items":
+            return _response(**huggingface_catalog.list_items(query_text, filter_keys, use_cache))
+        if operation in {"describe_item", "resolve_install", "resolve_uninstall"}:
+            try:
+                if operation == "describe_item":
+                    return _response(**huggingface_catalog.describe_item(resource_key, use_cache))
+                manifest = huggingface_catalog.build_manifest(resource_key, uninstall=operation == "resolve_uninstall")
+                if operation == "resolve_uninstall":
+                    return _response(uninstall_manifest=manifest)
+                return _response(install_manifest=manifest)
+            except ValueError as exc:
+                return _response(success=False, error=str(exc))
 
     # Route the request explicitly so unsupported operations fail clearly.
     if operation == "list_categories":
