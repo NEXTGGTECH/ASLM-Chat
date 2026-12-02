@@ -308,7 +308,7 @@
             },
             {
                 "id": "ollama-ollama",
-                "title": "ASLM Chat - Ollama (legacy)",
+                "title": "ASLM Chat - Ollama",
                 "description": "Các mô hình được xuất bản trong thư viện Ollama chính thức."
             }
         ]

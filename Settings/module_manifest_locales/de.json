@@ -308,7 +308,7 @@
             },
             {
                 "id": "ollama-ollama",
-                "title": "ASLM Chat - Ollama (legacy)",
+                "title": "ASLM Chat - Ollama",
                 "description": "In der offiziellen Ollama-Bibliothek veröffentlichte Modelle."
             }
         ]

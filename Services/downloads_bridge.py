@@ -13,8 +13,9 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from html import unescape
 from pathlib import Path
+from time import monotonic
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 from Apps.UI.locale_catalog import resolve_effective_locale_from_snapshot, translate, translate_plural
 from Services import huggingface_catalog
@@ -32,10 +33,10 @@ REQUEST_TIMEOUT_SECONDS = 20
 CACHE_SCHEMA_VERSION = 1
 MAX_VARIANT_SIZE_BYTES = (1 << 63) - 1
 
-# Source page and the identity of the legacy catalog category.
+# Source page and the identity of the official library category.
 OLLAMA_SEARCH_URL = "https://ollama.com/search"
 OLLAMA_CATEGORY_ID = "ollama-ollama"
-OLLAMA_CATEGORY_TITLE = "ASLM Chat - Ollama (legacy)"
+OLLAMA_CATEGORY_TITLE = "ASLM Chat - Ollama"
 OLLAMA_CATEGORY_DESCRIPTION = "Models published in the official Ollama library"
 OLLAMA_GROUP_KEY = OLLAMA_CATEGORY_ID
 OLLAMA_TARGET_REF = "ollama_models"
@@ -43,10 +44,13 @@ OLLAMA_TARGET_REF = "ollama_models"
 # Version of the JSON protocol spoken with the ASLM host, stamped on every response.
 PROTOCOL_VERSION = 1
 
-# Default sort, and the prefixes that tell sort filters from capability filters in filter keys.
-DEFAULT_SORT_KEY = "popular"
-SORT_FILTER_PREFIX = "sort:"
+# Search limits, supported controls, and badges that exclude a model from the catalog.
+SEARCH_ITEM_LIMIT = 50
+SEARCH_PAGE_LIMIT = 5
+SEARCH_TIMEOUT_SECONDS = 12
 CAPABILITY_FILTER_PREFIX = "capability:"
+CAPABILITY_FILTER_VALUES = ("tools", "vision", "thinking")
+EXCLUDED_MODEL_CAPABILITIES = {"embedding", "decision"}
 
 # Host theme color key used to tint each capability tag (see _build_resources).
 CAPABILITY_COLORS = {
@@ -59,12 +63,10 @@ CAPABILITY_COLORS = {
 
 # Search query model
 
-# Normalized Ollama search request arguments: the free-text query, the sort key and the selected
-# capability filters.
+# Normalized Ollama search request with free text and selected capability filters.
 @dataclass(frozen=True)
 class OllamaSearchQuery:
     query_text: str
-    sort_key: str
     capabilities: tuple[str, ...]
 
 
@@ -186,10 +188,10 @@ def _normalize_text(value: str | None) -> str:
     return " ".join(str(value or "").replace("\xa0", " ").split())
 
 
-# Normalize bullet-style separators into the bridge format.
+# Normalize bullet-style separators while preserving empty columns in variant rows.
 def _normalize_separator(value: str) -> str:
     normalized = str(value or "").replace("\u00b7", "|").replace("\u2022", "|")
-    return " | ".join(part.strip() for part in normalized.split("|") if part.strip())
+    return " | ".join(part.strip() for part in normalized.split("|"))
 
 
 # Normalize a filter key for comparisons.
@@ -387,8 +389,7 @@ def _select_default_variant_key(variants: list[dict[str, Any]]) -> str:
     return str(variants[0].get("resourceKey") or "")
 
 
-# Apply host platform variant filtering to a copy of a detail payload, updating its default
-# variant key and its variant count.
+# Apply host variant filtering and summarize the context lengths of the variants still offered.
 def _apply_platform_variant_filter(detail: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(detail or {})
     variants = normalized.get("variants")
@@ -400,6 +401,19 @@ def _apply_platform_variant_filter(detail: dict[str, Any]) -> dict[str, Any]:
     normalized["defaultVariantResourceKey"] = _select_default_variant_key(filtered)
     if "variantCount" in normalized:
         normalized["variantCount"] = len(filtered)
+
+    # Context length belongs to the variant on Ollama. A family can contain multiple model sizes.
+    lengths = [
+        length for variant in filtered
+        if type(length := variant.pop("_contextLength", None)) is int and length > 0
+    ]
+    if lengths:
+        lower = huggingface_catalog.compact_count(min(lengths), whole=True)
+        upper = huggingface_catalog.compact_count(max(lengths), whole=True)
+        normalized["details"] = [
+            *(normalized.get("details") or []),
+            {"text": lower if lower == upper else f"{lower} - {upper}", "labelKey": "parameters.num_ctx.label"},
+        ]
     return normalized
 
 
@@ -516,12 +530,12 @@ def _resolve_model_page_url(slug: str) -> str:
     return f"https://ollama.com{_resolve_model_page_path(slug)}"
 
 
-# Build the cache path for a search query from a hash of its text, sort key and capabilities.
+# Keep the former default query's cache path so it can be used if the first paged request fails.
 def _search_cache_path(search_query: OllamaSearchQuery) -> Path:
     identity = json.dumps(
         {
             "q": search_query.query_text,
-            "sort": search_query.sort_key,
+            "sort": "popular",
             "capabilities": list(search_query.capabilities),
         },
         ensure_ascii=True,
@@ -533,15 +547,24 @@ def _search_cache_path(search_query: OllamaSearchQuery) -> Path:
 
 # HTTP helpers
 
-# Request text content from a remote page. Raise for an HTTP error status.
-def _request_text(url: str, params: list[tuple[str, str]] | None = None) -> str:
+# Request text content from a remote page. Continuation requests ask for an HTMX fragment.
+def _request_text(
+    url: str,
+    params: list[tuple[str, str]] | None = None,
+    *,
+    timeout: float = REQUEST_TIMEOUT_SECONDS,
+    fragment: bool = False,
+) -> str:
     import requests
 
+    headers = {"User-Agent": "ASLM-Chat Downloads Bridge"}
+    if fragment:
+        headers["HX-Request"] = "true"
     response = requests.get(
         url,
         params=params or None,
-        timeout=REQUEST_TIMEOUT_SECONDS,
-        headers={"User-Agent": "ASLM-Chat Downloads Bridge"},
+        timeout=timeout,
+        headers=headers,
     )
     response.raise_for_status()
     return response.text
@@ -695,43 +718,19 @@ def _build_ollama_category() -> dict[str, Any]:
     }
 
 
-# Build default Ollama filter payloads when live filter data is not available.
-# The sort filters come first, then one filter per capability, each marked selected from the query.
-def _build_default_filter_payloads(search_query: OllamaSearchQuery) -> list[dict[str, Any]]:
-    active_capabilities = set(search_query.capabilities)
-    active_sort = search_query.sort_key or DEFAULT_SORT_KEY
-
-    # Sort filters (popular and newest).
-    filters: list[dict[str, Any]] = [
+# Build the supported filters that the provider exposes, in catalog order.
+def _build_search_filters(available_keys: set[str], search_query: OllamaSearchQuery) -> list[dict[str, Any]]:
+    return [
         {
-            "key": f"{SORT_FILTER_PREFIX}popular",
-            "title": "Popular",
-            "kind": "sort",
-            "selected": active_sort == "popular",
-            "sortOrder": 10,
-        },
-        {
-            "key": f"{SORT_FILTER_PREFIX}newest",
-            "title": "Newest",
-            "kind": "sort",
-            "selected": active_sort == "newest",
-            "sortOrder": 11,
-        },
+            "key": key,
+            "title": value.title(),
+            "kind": "capability",
+            "selected": value in search_query.capabilities,
+            "sortOrder": 100 + index,
+        }
+        for index, value in enumerate(CAPABILITY_FILTER_VALUES)
+        if (key := f"{CAPABILITY_FILTER_PREFIX}{value}") in available_keys
     ]
-
-    # Capability filters.
-    for index, capability in enumerate(("cloud", "embedding", "vision", "tools", "thinking")):
-        filters.append(
-            {
-                "key": f"{CAPABILITY_FILTER_PREFIX}{capability}",
-                "title": capability.title(),
-                "kind": "capability",
-                "selected": capability in active_capabilities,
-                "sortOrder": 100 + index,
-            }
-        )
-
-    return filters
 
 
 # HTML rendering helpers
@@ -1083,38 +1082,23 @@ def _retheme_detail_html_blocks(detail: dict[str, Any], slug: str) -> dict[str, 
 
 # Search query helpers
 
-# Normalize query text and selected filters into an OllamaSearchQuery. Unknown filter keys are
-# ignored, the last sort filter wins, and capabilities are deduplicated and sorted.
+# Keep supported capabilities once each and sort them so equivalent requests share a cache.
 def _normalize_search_query(query_text: str, filter_keys: list[str] | None) -> OllamaSearchQuery:
-    normalized_query = _normalize_text(query_text)
-    normalized_filters = [_normalize_filter_key(value) for value in filter_keys or [] if _normalize_filter_key(value)]
-
-    sort_key = DEFAULT_SORT_KEY
-    capabilities: list[str] = []
-
-    # Split mixed filter keys into sort and capability groups.
-    for filter_key in normalized_filters:
-        if filter_key.startswith(SORT_FILTER_PREFIX):
-            candidate = filter_key.removeprefix(SORT_FILTER_PREFIX).strip()
-            if candidate:
-                sort_key = candidate
-            continue
-
+    capabilities: set[str] = set()
+    for value in filter_keys or []:
+        filter_key = _normalize_filter_key(value)
         if filter_key.startswith(CAPABILITY_FILTER_PREFIX):
             capability = filter_key.removeprefix(CAPABILITY_FILTER_PREFIX).strip()
-            if capability and capability not in capabilities:
-                capabilities.append(capability)
+            if capability in CAPABILITY_FILTER_VALUES:
+                capabilities.add(capability)
 
-    capabilities.sort()
     return OllamaSearchQuery(
-        query_text=normalized_query,
-        sort_key=sort_key or DEFAULT_SORT_KEY,
-        capabilities=tuple(capabilities),
+        query_text=_normalize_text(query_text),
+        capabilities=tuple(sorted(capabilities)),
     )
 
 
-# Build Ollama search parameters from the normalized query: q (text), c (one per capability) and
-# o (sort order, omitted for the default sort).
+# Send search text and one search parameter per selected capability.
 def _build_search_params(search_query: OllamaSearchQuery) -> list[tuple[str, str]]:
     params: list[tuple[str, str]] = []
 
@@ -1123,9 +1107,6 @@ def _build_search_params(search_query: OllamaSearchQuery) -> list[tuple[str, str
 
     for capability in search_query.capabilities:
         params.append(("c", capability))
-
-    if search_query.sort_key and search_query.sort_key != DEFAULT_SORT_KEY:
-        params.append(("o", search_query.sort_key))
 
     return params
 
@@ -1204,56 +1185,13 @@ def _extract_search_card_meta(list_item: Any) -> tuple[str, str, str]:
     return pull_count_text, tag_count_text, updated_text
 
 
-# Parse filter payloads from the Ollama search page: the sort options of its select control and
-# the capability checkboxes. The query decides which of them are marked selected.
+# Read the enabled capability controls from the first search page.
 def _parse_filter_payloads(soup: Any, search_query: OllamaSearchQuery) -> list[dict[str, Any]]:
-    payloads: list[dict[str, Any]] = []
-    active_capabilities = set(search_query.capabilities)
-    active_sort = search_query.sort_key or DEFAULT_SORT_KEY
-
-    # Parse sort options from the primary desktop select first.
-    sort_options = soup.select("#desktop-sort-select option")
-    if not sort_options:
-        # Keep a generic fallback because Ollama has changed this control before.
-        sort_options = soup.select("select option")
-
-    if sort_options:
-        for index, option in enumerate(sort_options):
-            value = _normalize_filter_key(option.get("value"))
-            if not value:
-                continue
-
-            payloads.append(
-                {
-                    "key": f"{SORT_FILTER_PREFIX}{value}",
-                    "title": _normalize_text(option.get_text(" ", strip=True)) or value.title(),
-                    "kind": "sort",
-                    "selected": value == active_sort,
-                    "sortOrder": 10 + index,
-                }
-            )
-
-    # Parse capability checkboxes exposed by the search UI.
-    for index, input_node in enumerate(soup.select("input[type='checkbox'][name='c'][value]")):
-        value = _normalize_filter_key(input_node.get("value"))
-        if not value:
-            continue
-
-        label = soup.select_one(f"label[for='{input_node.get('id', '')}']")
-        title = _normalize_text(label.get_text(" ", strip=True) if label else value.title()) or value.title()
-
-        payloads.append(
-            {
-                "key": f"{CAPABILITY_FILTER_PREFIX}{value}",
-                "title": title,
-                "kind": "capability",
-                # Respect both the requested query and the page's own checked state.
-                "selected": value in active_capabilities or input_node.has_attr("checked"),
-                "sortOrder": 100 + index,
-            }
-        )
-
-    return payloads
+    available_keys = {
+        f"{CAPABILITY_FILTER_PREFIX}{_normalize_filter_key(checkbox['value'])}"
+        for checkbox in soup.select("input[type='checkbox' i][name='c' i][value]:enabled")
+    }
+    return _build_search_filters(available_keys, search_query)
 
 
 # Parse model cards from the Ollama search page into compact catalog items, one per model family.
@@ -1269,6 +1207,9 @@ def _parse_search_items(soup: Any) -> list[dict[str, Any]]:
         list_items = soup.select("li[x-test-model]")
     if not list_items:
         list_items = soup.select("ul.grid > li")
+    if not list_items:
+        # Ollama serves subsequent pages as top-level list items.
+        list_items = soup.find_all("li", recursive=False)
 
     for index, list_item in enumerate(list_items):
         # Resolve the card identity from its main library link.
@@ -1363,10 +1304,89 @@ def _parse_search_items(soup: Any) -> list[dict[str, Any]]:
     return items
 
 
+# Exclude a family when any of its capability badges marks it as an embedding or decision model.
+def _filter_search_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        item for item in items
+        if not any(
+            _normalize_filter_key(tag.get("text")) in EXCLUDED_MODEL_CAPABILITIES
+            for tag in item.get("tags") or []
+        )
+    ]
+
+
+# Read the advertised page number and keep requests on the original search endpoint.
+def _next_search_page(soup: Any, current_page: int) -> int | None:
+    continuation = soup.select_one("li[hx-get][hx-trigger='revealed']")
+    if continuation is None:
+        return None
+
+    url = urlsplit(continuation["hx-get"])
+    page = parse_qs(url.query).get("page", [""])[0]
+    if url.path == "/search" and re.fullmatch(r"[0-9]{1,6}", page) and int(page) > current_page:
+        return int(page)
+    return None
+
+
+# Collect unique visible families in site order and keep results from pages already fetched on a timeout.
+def _fetch_search_results(
+    search_query: OllamaSearchQuery,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    params = _build_search_params(search_query)
+    deadline = monotonic() + SEARCH_TIMEOUT_SECONDS
+    items_by_key: dict[str, dict[str, Any]] = {}
+    filters: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    page = 1
+
+    # Follow the same continuation as the site, retaining the original search and capabilities.
+    for _ in range(SEARCH_PAGE_LIMIT):
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            warnings.append("Ollama search stopped fetching more pages after the request deadline.")
+            break
+        fragment = page != 1
+        try:
+            html = _request_text(
+                OLLAMA_SEARCH_URL, [*params, ("page", str(page))] if fragment else params,
+                timeout=remaining, fragment=fragment,
+            )
+        except Exception as exc:
+            if not fragment:
+                raise
+            warnings.append(f"Ollama search could not load page {page}: {exc}")
+            break
+
+        soup = _make_soup(html)
+        if not fragment:
+            filters = _parse_filter_payloads(soup, search_query)
+
+        # An empty fragment can end the search. An unfamiliar page may be a markup change.
+        parsed_items = _parse_search_items(soup)
+        if not parsed_items and html and not (soup.select_one("ul[role='list']") or
+                                             soup.find("li", recursive=False)):
+            warnings.append("Ollama search returned an unrecognized results page.")
+            break
+        for item in _filter_search_items(parsed_items):
+            items_by_key.setdefault(item["resourceKey"], item)
+
+        if len(items_by_key) >= SEARCH_ITEM_LIMIT:
+            break
+        next_page = _next_search_page(soup, page)
+        if next_page is None:
+            break
+        page = next_page
+
+    # The host sorts by sortOrder, so assign it across pages after deduplication.
+    items = list(items_by_key.values())[:SEARCH_ITEM_LIMIT]
+    for index, item in enumerate(items):
+        item["sortOrder"] = index
+    return items, filters, warnings
+
+
 # Load search results with cache fallback. Return (items, filters, warnings).
 # When prefer_cached is set, reuse any cached results. On a cache miss or explicit refresh,
-# fetch the live page. A failed or empty live parse falls back to the previous cache with a
-# warning. Without a cache a fetch error is raised.
+# fetch live pages. Retain the previous snapshot when the new search fails.
 def _load_search_payload(
     query_text: str,
     filter_keys: list[str] | None,
@@ -1376,41 +1396,39 @@ def _load_search_payload(
     # Resolve the cache entry for the current search request.
     search_query = _normalize_search_query(query_text, filter_keys)
     cache_path = _search_cache_path(search_query)
-    cached = _read_cache(cache_path)
+    cached = _read_cache(cache_path) or {}
+    cached_items = _filter_search_items(cached.get("items", []))
+    cached_filters = _build_search_filters(
+        {
+            _normalize_filter_key(entry.get("key"))
+            for entry in cached.get("filters") or ()
+            if isinstance(entry, dict)
+        },
+        search_query,
+    )
 
-    # Serve the cached payload immediately when the caller requests it.
-    if cached and prefer_cached and not force_refresh:
-        return list(cached.get("items", [])), list(cached.get("filters", [])), []
+    # Refresh the former single-page cache once, keeping it available on a fetch failure.
+    if cached.get("_itemLimit") == SEARCH_ITEM_LIMIT and prefer_cached and not force_refresh:
+        return cached_items, cached_filters, []
 
     try:
-        # Refresh the cache from the live Ollama search page.
-        html = _request_text(OLLAMA_SEARCH_URL, _build_search_params(search_query))
-        soup = _make_soup(html)
-        filters = _parse_filter_payloads(soup, search_query) or _build_default_filter_payloads(search_query)
-        items = _parse_search_items(soup)
-        warnings: list[str] = []
-        if not items and html:
-            warnings.append(
-                "Ollama search returned no parseable model cards. "
-                "The library page markup may have changed."
-            )
-
-        # Avoid overwriting a good cache with an empty parse result.
-        if items or not cached:
-            _write_cache(cache_path, {"items": items, "filters": filters})
-        elif cached and not items:
+        # Store a complete snapshot, including a search whose cards were all excluded.
+        items, filters, warnings = _fetch_search_results(search_query)
+        if not warnings:
+            _write_cache(cache_path, {"items": items, "filters": filters, "_itemLimit": SEARCH_ITEM_LIMIT})
+        elif not items and cached:
             return (
-                list(cached.get("items", [])),
-                list(cached.get("filters", [])) or filters,
-                warnings + ["Kept previous cached Ollama search data after empty live parse."],
+                cached_items,
+                filters or cached_filters,
+                warnings + ["Kept previous cached Ollama search data."],
             )
         return items, filters, warnings
     except Exception as exc:
         # Fall back to the previous cache when live refresh fails.
         if cached:
             return (
-                list(cached.get("items", [])),
-                list(cached.get("filters", [])),
+                cached_items,
+                cached_filters,
                 [f"Using cached Ollama search data: {exc}"],
             )
         raise
@@ -1419,10 +1437,16 @@ def _load_search_payload(
 # Detail parsing helpers
 
 # Convert the provider's decimal (GB) or binary (GiB) size label to whole bytes.
-# A missing/cloud size remains unknown; an explicit zero is a known empty download.
+# Use the last endpoint of a range and keep missing or cloud sizes unknown.
 # Sizes outside the bridge's int64 byte range cannot be represented and remain unknown.
 def _parse_size_bytes(value: str) -> int | None:
-    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(B|[KMGTPE]i?B)", _normalize_text(value), re.IGNORECASE)
+    number_pattern = r"\d+(?:\.\d+)?"
+    unit_pattern = r"(?:[KMGTPE]i?)?B"
+    match = re.fullmatch(
+        rf"(?:{number_pattern}\s*{unit_pattern}\s*[-\u2013\u2014]\s*)?({number_pattern})\s*({unit_pattern})",
+        _normalize_text(value),
+        re.IGNORECASE,
+    )
     if match is None:
         return None
     number, unit = match.groups()
@@ -1433,8 +1457,22 @@ def _parse_size_bytes(value: str) -> int | None:
     return int(size) if size <= MAX_VARIANT_SIZE_BYTES else None
 
 
-# Parse available model variants from the model page: one entry per tag with its size, input
-# summary and page URL, in page order.
+# Parse a context length shown as a count or compact token count, optionally with its mobile label.
+def _parse_context_length(value: str) -> int | None:
+    match = re.fullmatch(
+        r"([0-9]+(?:\.[0-9]+)?)\s*([KMB])?(?:\s+context window)?",
+        _normalize_text(value),
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+    amount, suffix = match.groups()
+    multiplier = {"K": 1_000, "M": 1_000_000, "B": 1_000_000_000}.get((suffix or "").upper(), 1)
+    length = int(Decimal(amount) * multiplier)
+    return length or None
+
+
+# Parse available model variants in page order, including their download sizes and context lengths.
 def _parse_variant_payloads(soup: BeautifulSoup, slug: str) -> list[dict[str, Any]]:
     variants: list[dict[str, Any]] = []
     seen_models: set[str] = set()
@@ -1458,9 +1496,10 @@ def _parse_variant_payloads(soup: BeautifulSoup, slug: str) -> list[dict[str, An
 
         # The mobile row often keeps metadata that is omitted from the desktop grid.
         detail_text = _normalize_separator(_normalize_text(secondary_text.get_text(" ", strip=True) if secondary_text else ""))
-        segments = [segment.strip() for segment in detail_text.split("|") if segment.strip()]
+        segments = [segment.strip() for segment in detail_text.split("|")]
         mobile_rows[href] = {
-            "size": segments[0] if len(segments) > 0 else "",
+            "size": segments[0],
+            "context": segments[1] if len(segments) > 1 else "",
             "input": segments[2] if len(segments) > 2 else "",
         }
 
@@ -1480,6 +1519,7 @@ def _parse_variant_payloads(soup: BeautifulSoup, slug: str) -> list[dict[str, An
         tag = model_name.partition(":")[2].strip()
         columns = row.select("p.col-span-2")
         size_text = _normalize_text(columns[0].get_text(" ", strip=True) if len(columns) > 0 else "")
+        context_text = columns[1].get_text(" ", strip=True) if len(columns) > 1 else ""
         input_text = _normalize_text(columns[2].get_text(" ", strip=True) if len(columns) > 2 else "")
 
         mobile_row = mobile_rows.get(href, {})
@@ -1488,6 +1528,7 @@ def _parse_variant_payloads(soup: BeautifulSoup, slug: str) -> list[dict[str, An
         if not input_text:
             input_text = mobile_row.get("input", "")
         size_bytes = _parse_size_bytes(size_text)
+        context_length = _parse_context_length(context_text) or _parse_context_length(mobile_row.get("context", ""))
         summary = input_text if input_text else ""
 
         variants.append(
@@ -1497,6 +1538,7 @@ def _parse_variant_payloads(soup: BeautifulSoup, slug: str) -> list[dict[str, An
                 "summary": summary,
                 "size": size_bytes if size_bytes is not None else 0,
                 "hasSize": size_bytes is not None,
+                "_contextLength": context_length,
                 "homepageUrl": f"https://ollama.com{prefix}{tag}" if tag else f"https://ollama.com{page_path}",
                 "sortOrder": len(variants),
             }
@@ -1660,9 +1702,7 @@ def _sanitize_detail_payload(detail: dict[str, Any]) -> dict[str, Any]:
 
 
 # Load detail payloads with cache fallback. Return (detail, warnings).
-# With prefer_cached the sanitized cache is served without a network call; otherwise the live
-# page is fetched and cached. When the live refresh fails, a preferred cache is used with a
-# warning; without one the error is raised.
+# Serve current cached details when requested, falling back to older details if a refresh fails.
 def _load_item_detail(
     slug: str,
     prefer_cached: bool,
@@ -1672,24 +1712,27 @@ def _load_item_detail(
     cache_path = _detail_cache_path(slug)
     cached = _read_cache(cache_path) if prefer_cached or not force_refresh else None
 
-    # Serve sanitized cached details immediately when requested.
-    if cached and prefer_cached and not force_refresh:
-        detail = _retheme_detail_html_blocks(_sanitize_detail_payload(dict(cached)), slug)
-        return detail, []
+    # Older details have no context field. Refresh them once, even when their download sizes are known.
+    if cached:
+        cached.pop("_sizeRangesParsed", None)
+        has_context_fields = all("_contextLength" in variant for variant in cached.get("variants", []))
+        if prefer_cached and not force_refresh and has_context_fields:
+            detail = _retheme_detail_html_blocks(_sanitize_detail_payload(cached), slug)
+            return detail, []
 
     try:
-        # Refresh the cache from the live model page.
+        # Cache the full variant list so the details can be formatted for the current host on read.
         detail = _retheme_detail_html_blocks(
-            _sanitize_detail_payload(_parse_item_detail(slug, _request_text(_resolve_model_page_url(slug)))),
+            _parse_item_detail(slug, _request_text(_resolve_model_page_url(slug))),
             slug,
         )
 
         _write_cache(cache_path, detail)
-        return detail, []
+        return _sanitize_detail_payload(detail), []
     except Exception as exc:
         # Fall back to cached details when refresh fails.
         if cached and prefer_cached:
-            detail = _retheme_detail_html_blocks(_sanitize_detail_payload(dict(cached)), slug)
+            detail = _retheme_detail_html_blocks(_sanitize_detail_payload(cached), slug)
             return detail, [f"Using cached details for {slug}: {exc}"]
         raise
 
@@ -1754,7 +1797,7 @@ def _build_uninstall_manifest(resource_key: str) -> dict[str, Any]:
 
 # Handle the list_categories operation.
 def _handle_list_categories() -> dict[str, Any]:
-    return _response(categories=[huggingface_catalog.CATEGORY, _build_ollama_category()])
+    return _response(categories=[_build_ollama_category(), huggingface_catalog.CATEGORY])
 
 
 # Handle the list_items operation: return the catalog items and filters of the Ollama category.
@@ -1834,7 +1877,7 @@ def dispatch(request: dict[str, Any]) -> dict[str, Any]:
     prefer_cached = bool(request.get("preferCached"))
     force_refresh = bool(request.get("forceRefresh"))
 
-    # Route the Hugging Face category independently of the legacy catalog.
+    # Route the Hugging Face category independently of the official library.
     if category_id == huggingface_catalog.CATEGORY_ID:
         use_cache = prefer_cached and not force_refresh
         if operation == "list_items":

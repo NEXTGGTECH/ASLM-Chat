@@ -52,12 +52,12 @@ DETAIL_PAGE_HTML = """
 <span class="flex items-center">18.7M Downloads</span>
 <span class="flex items-center">Updated 2 weeks ago</span>
 <a class="sm:hidden" href="/library/llama3.2:1b">
-  <p>1B</p><p class="text-neutral-500">1.3GB | text | 1B params</p>
+  <p>1B</p><p class="text-neutral-500">1.3GB | 64K context window | 1B params</p>
 </a>
 <div class="group sm:grid">
   <a href="/library/llama3.2:3b">3b</a>
   <p class="col-span-2">2.0GB</p>
-  <p class="col-span-2">instructions</p>
+  <p class="col-span-2">128K</p>
   <p class="col-span-2">3B params</p>
 </div>
 <div class="group sm:grid">
@@ -84,31 +84,27 @@ def _variant(key: str, title: str) -> dict:
 
 # Query normalization
 
-# Verify that mixed filter keys are split into one sort key and a de-duplicated, sorted capability
-# tuple, and that unknown keys are ignored.
-def test_normalize_search_query_splits_sort_and_capability_filters():
+# Verify that capabilities are normalized, deduplicated and sorted, and that stale sort keys are ignored.
+def test_normalize_search_query_keeps_supported_capabilities():
     query = downloads_bridge._normalize_search_query(
         "  code models  ",
-        ["capability:vision", "sort:popular", "capability:tools", "capability:vision", "junk"],
+        ["Capability:Vision", "sort:popular", "capability:tools", "capability:vision", "capability:decision"],
     )
 
     assert query.query_text == "code models"
-    assert query.sort_key == "popular"
     assert query.capabilities == ("tools", "vision")
 
 
-# Verify that an empty query without filters normalizes to the default sort and no capabilities.
-def test_normalize_search_query_defaults_to_recent_sort():
+# Verify that an empty query without filters has neither search text nor capabilities.
+def test_normalize_search_query_defaults_to_empty_query():
     query = downloads_bridge._normalize_search_query("", [])
 
     assert query.query_text == ""
-    assert query.sort_key == downloads_bridge.DEFAULT_SORT_KEY
     assert query.capabilities == ()
 
 
-# Verify that search parameters encode the query text, each capability and a non-default sort, and
-# that the default sort is not sent.
-def test_build_search_params_encodes_query_filters_and_sort():
+# Verify that search parameters encode the query text and each capability without a sort parameter.
+def test_build_search_params_encodes_query_and_capabilities():
     params = downloads_bridge._build_search_params(
         downloads_bridge._normalize_search_query(
             "code", ["sort:newest", "capability:tools", "capability:vision"]
@@ -119,14 +115,7 @@ def test_build_search_params_encodes_query_filters_and_sort():
         ("q", "code"),
         ("c", "tools"),
         ("c", "vision"),
-        ("o", "newest"),
     ]
-
-    # The default sort is not sent explicitly.
-    default_params = downloads_bridge._build_search_params(
-        downloads_bridge._normalize_search_query("code", [])
-    )
-    assert ("o", "popular") not in default_params
 
 
 # Resource keys
@@ -234,10 +223,12 @@ def test_parse_search_items_returns_empty_for_foreign_markup():
 
 # Model page parsing
 
-# Verify that the model page parses into the item meta, its variants (with the mobile-row fallback
-# for missing columns) and the readme markdown block.
-def test_parse_item_detail_extracts_meta_variants_and_readme():
-    detail = downloads_bridge._parse_item_detail("llama3.2", DETAIL_PAGE_HTML)
+# Verify that the card includes metadata, the context range from desktop and mobile rows, and its readme.
+def test_parse_item_detail_extracts_meta_variants_and_readme(monkeypatch):
+    monkeypatch.setattr(downloads_bridge, "_host_wants_mlx_variants", lambda: False)
+    detail = downloads_bridge._sanitize_detail_payload(
+        downloads_bridge._parse_item_detail("llama3.2", DETAIL_PAGE_HTML)
+    )
 
     # Item meta.
     assert detail["resourceKey"] == "ollama:llama3.2"
@@ -263,6 +254,7 @@ def test_parse_item_detail_extracts_meta_variants_and_readme():
     details_text = json.dumps(detail["details"])
     assert "18.7M" in details_text
     assert "2 weeks ago" in details_text
+    assert {"text": "64K - 128K", "labelKey": "parameters.num_ctx.label"} in detail["details"]
 
     readme_block = next(block for block in detail["blocks"] if block["id"] == "readme")
     assert readme_block["format"] == "markdown"
@@ -325,7 +317,7 @@ def test_build_manifest_requires_resource_key():
 
 # Dispatch contract
 
-# Verify that the bridge exposes the legacy catalog and Hugging Face as separate categories.
+# Verify that the bridge exposes the official Ollama library before Hugging Face.
 def test_dispatch_lists_categories():
     response = downloads_bridge.dispatch({"operation": "list_categories"})
 
@@ -333,19 +325,19 @@ def test_dispatch_lists_categories():
     categories = response["categories"]
     assert categories == [
         {
-            "id": "ollama-huggingface",
-            "title": "ASLM Chat - Ollama (HF)",
-            "groupKey": "ollama-huggingface",
-            "targetRef": "ollama_models",
-            "sortOrder": 10,
-        },
-        {
             "id": "ollama-ollama",
-            "title": "ASLM Chat - Ollama (legacy)",
+            "title": "ASLM Chat - Ollama",
             "description": "Models published in the official Ollama library",
             "groupKey": "ollama-ollama",
             "targetRef": "ollama_models",
             "sortOrder": 10,
+        },
+        {
+            "id": "ollama-huggingface",
+            "title": "ASLM Chat - Ollama (HF)",
+            "groupKey": "ollama-huggingface",
+            "targetRef": "ollama_models",
+            "sortOrder": 20,
         },
     ]
 
@@ -510,7 +502,7 @@ def test_run_cli_answers_single_request(monkeypatch, capsys):
     response = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert response["success"] is True
     assert [category["id"] for category in response["categories"]] == [
-        huggingface_catalog.CATEGORY_ID, downloads_bridge.OLLAMA_CATEGORY_ID,
+        downloads_bridge.OLLAMA_CATEGORY_ID, huggingface_catalog.CATEGORY_ID,
     ]
 
 

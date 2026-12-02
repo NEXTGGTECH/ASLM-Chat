@@ -24,7 +24,7 @@ CATEGORY = {
     "title": "ASLM Chat - Ollama (HF)",
     "groupKey": CATEGORY_ID,
     "targetRef": "ollama_models",
-    "sortOrder": 10,
+    "sortOrder": 20,
 }
 CACHE_DIR = Path(__file__).resolve().parent.parent / "Data" / "downloads_bridge_cache" / "huggingface"
 CACHE_SCHEMA_VERSION = 5

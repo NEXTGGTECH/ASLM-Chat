@@ -308,7 +308,7 @@
             },
             {
                 "id": "ollama-ollama",
-                "title": "ASLM Chat - Ollama (legacy)",
+                "title": "ASLM Chat - Ollama",
                 "description": "公式 Ollama ライブラリで公開されているモデル。"
             }
         ]

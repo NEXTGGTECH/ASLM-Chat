@@ -1187,19 +1187,19 @@
         ],
         "categories": [
             {
-                "id": "ollama-huggingface",
-                "title": "ASLM Chat - Ollama (HF)",
-                "groupKey": "ollama-huggingface",
-                "targetRef": "ollama_models",
-                "sortOrder": 10
-            },
-            {
                 "id": "ollama-ollama",
-                "title": "ASLM Chat - Ollama (legacy)",
+                "title": "ASLM Chat - Ollama",
                 "description": "Models published in the official Ollama library",
                 "groupKey": "ollama-ollama",
                 "targetRef": "ollama_models",
                 "sortOrder": 10
+            },
+            {
+                "id": "ollama-huggingface",
+                "title": "ASLM Chat - Ollama (HF)",
+                "groupKey": "ollama-huggingface",
+                "targetRef": "ollama_models",
+                "sortOrder": 20
             }
         ],
         "targets": {

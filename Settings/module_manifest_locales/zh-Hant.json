@@ -308,7 +308,7 @@
             },
             {
                 "id": "ollama-ollama",
-                "title": "ASLM Chat - Ollama (legacy)",
+                "title": "ASLM Chat - Ollama",
                 "description": "官方 Ollama 程式庫中發佈的模型。"
             }
         ]
