@@ -12,6 +12,7 @@
                 "google-genai==1.72.0",
                 "httpx==0.28.1",
                 "lmstudio==1.5.0",
+                "lxml==6.2.1",
                 "mcp==1.26.0",
                 "markitdown[pdf,docx,pptx,xlsx]==0.1.5",
                 "martor==1.7.16",

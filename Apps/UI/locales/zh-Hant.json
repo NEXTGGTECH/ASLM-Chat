@@ -1,8 +1,11 @@
 {
   "downloadsBridge": {
     "filters": {
+      "mostDownloads": "最多下載",
+      "mostLikes": "最多按讚",
+      "newest": "最新",
       "popular": "熱門",
-      "newest": "最新"
+      "trending": "趨勢"
     },
     "downloads": {
       "other": "{count} 次下載"

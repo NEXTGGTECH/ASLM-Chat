@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from Services import downloads_bridge
+from Services import downloads_bridge, huggingface_catalog
 
 
 pytestmark = [pytest.mark.unit]
@@ -52,12 +52,12 @@ DETAIL_PAGE_HTML = """
 <span class="flex items-center">18.7M Downloads</span>
 <span class="flex items-center">Updated 2 weeks ago</span>
 <a class="sm:hidden" href="/library/llama3.2:1b">
-  <p>1B</p><p class="text-neutral-500">1.3GB | text | 1B params</p>
+  <p>1B</p><p class="text-neutral-500">1.3GB | 64K context window | 1B params</p>
 </a>
 <div class="group sm:grid">
   <a href="/library/llama3.2:3b">3b</a>
   <p class="col-span-2">2.0GB</p>
-  <p class="col-span-2">instructions</p>
+  <p class="col-span-2">128K</p>
   <p class="col-span-2">3B params</p>
 </div>
 <div class="group sm:grid">
@@ -84,31 +84,27 @@ def _variant(key: str, title: str) -> dict:
 
 # Query normalization
 
-# Verify that mixed filter keys are split into one sort key and a de-duplicated, sorted capability
-# tuple, and that unknown keys are ignored.
-def test_normalize_search_query_splits_sort_and_capability_filters():
+# Verify that capabilities are normalized, deduplicated and sorted, and that stale sort keys are ignored.
+def test_normalize_search_query_keeps_supported_capabilities():
     query = downloads_bridge._normalize_search_query(
         "  code models  ",
-        ["capability:vision", "sort:popular", "capability:tools", "capability:vision", "junk"],
+        ["Capability:Vision", "sort:popular", "capability:tools", "capability:vision", "capability:decision"],
     )
 
     assert query.query_text == "code models"
-    assert query.sort_key == "popular"
     assert query.capabilities == ("tools", "vision")
 
 
-# Verify that an empty query without filters normalizes to the default sort and no capabilities.
-def test_normalize_search_query_defaults_to_recent_sort():
+# Verify that an empty query without filters has neither search text nor capabilities.
+def test_normalize_search_query_defaults_to_empty_query():
     query = downloads_bridge._normalize_search_query("", [])
 
     assert query.query_text == ""
-    assert query.sort_key == downloads_bridge.DEFAULT_SORT_KEY
     assert query.capabilities == ()
 
 
-# Verify that search parameters encode the query text, each capability and a non-default sort, and
-# that the default sort is not sent.
-def test_build_search_params_encodes_query_filters_and_sort():
+# Verify that search parameters encode the query text and each capability without a sort parameter.
+def test_build_search_params_encodes_query_and_capabilities():
     params = downloads_bridge._build_search_params(
         downloads_bridge._normalize_search_query(
             "code", ["sort:newest", "capability:tools", "capability:vision"]
@@ -119,14 +115,7 @@ def test_build_search_params_encodes_query_filters_and_sort():
         ("q", "code"),
         ("c", "tools"),
         ("c", "vision"),
-        ("o", "newest"),
     ]
-
-    # The default sort is not sent explicitly.
-    default_params = downloads_bridge._build_search_params(
-        downloads_bridge._normalize_search_query("code", [])
-    )
-    assert ("o", "popular") not in default_params
 
 
 # Resource keys
@@ -234,10 +223,12 @@ def test_parse_search_items_returns_empty_for_foreign_markup():
 
 # Model page parsing
 
-# Verify that the model page parses into the item meta, its variants (with the mobile-row fallback
-# for missing columns) and the readme markdown block.
-def test_parse_item_detail_extracts_meta_variants_and_readme():
-    detail = downloads_bridge._parse_item_detail("llama3.2", DETAIL_PAGE_HTML)
+# Verify that the card includes metadata, the context range from desktop and mobile rows, and its readme.
+def test_parse_item_detail_extracts_meta_variants_and_readme(monkeypatch):
+    monkeypatch.setattr(downloads_bridge, "_host_wants_mlx_variants", lambda: False)
+    detail = downloads_bridge._sanitize_detail_payload(
+        downloads_bridge._parse_item_detail("llama3.2", DETAIL_PAGE_HTML)
+    )
 
     # Item meta.
     assert detail["resourceKey"] == "ollama:llama3.2"
@@ -263,6 +254,7 @@ def test_parse_item_detail_extracts_meta_variants_and_readme():
     details_text = json.dumps(detail["details"])
     assert "18.7M" in details_text
     assert "2 weeks ago" in details_text
+    assert {"text": "64K - 128K", "labelKey": "parameters.num_ctx.label"} in detail["details"]
 
     readme_block = next(block for block in detail["blocks"] if block["id"] == "readme")
     assert readme_block["format"] == "markdown"
@@ -325,14 +317,93 @@ def test_build_manifest_requires_resource_key():
 
 # Dispatch contract
 
-# Verify that the list_categories operation answers with the single static Ollama category.
+# Verify that the bridge exposes the official Ollama library before Hugging Face.
 def test_dispatch_lists_categories():
     response = downloads_bridge.dispatch({"operation": "list_categories"})
 
     assert response["success"] is True
     categories = response["categories"]
-    assert len(categories) == 1
-    assert categories[0]["id"] == downloads_bridge.OLLAMA_CATEGORY_ID
+    assert categories == [
+        {
+            "id": "ollama-ollama",
+            "title": "ASLM Chat - Ollama",
+            "description": "Models published in the official Ollama library",
+            "groupKey": "ollama-ollama",
+            "targetRef": "ollama_models",
+            "sortOrder": 10,
+        },
+        {
+            "id": "ollama-huggingface",
+            "title": "ASLM Chat - Ollama (HF)",
+            "groupKey": "ollama-huggingface",
+            "targetRef": "ollama_models",
+            "sortOrder": 20,
+        },
+    ]
+
+
+# Verify that a filtered Hub search follows the listing cursor and requires both selected capabilities.
+def test_huggingface_search_matches_capabilities_across_pages(monkeypatch, tmp_path):
+    monkeypatch.setattr(huggingface_catalog, "CACHE_DIR", tmp_path)
+    params_used = []
+
+    # Simulate a first page with no match and a second page with the full capability set.
+    def request(path, params, response_type, timeout):
+        values = dict(params)
+        params_used.append(values)
+        if "cursor" not in values:
+            return [{"id": "owner/vision-only", "tags": ["vision"]}], "https://huggingface.co/api/models?cursor=more"
+        return [{
+            "id": "owner/multimodal",
+            "pipeline_tag": "image-text-to-text",
+            "gguf": {"chat_template": "{% if tools %}", "architecture": "llama", "context_length": 8192},
+            "tags": ["license:apache-2.0"],
+            "downloads": 1200,
+            "createdAt": "2026-03-01T10:00:00.000Z",
+            "lastModified": "2026-04-01T10:00:00.000Z",
+        }], ""
+
+    monkeypatch.setattr(huggingface_catalog, "_request_json", request)
+    filter_keys = ["sort:recentlyUpdated", "capability:vision", "capability:tools"]
+    response = huggingface_catalog.list_items("multi", filter_keys, prefer_cached=True)
+    assert huggingface_catalog.list_items("multi", filter_keys, prefer_cached=True) == response
+
+    assert [params["sort"] for params in params_used] == ["trendingScore", "trendingScore"]
+    assert params_used[-1]["cursor"] == "more"
+    assert [entry["key"] for entry in response["filters"] if entry["selected"]] == [
+        "sort:trending", "capability:vision", "capability:tools",
+    ]
+    assert [item["resourceKey"] for item in response["items"]] == ["hf:owner/multimodal"]
+    assert [entry["key"] for entry in response["filters"] if entry["kind"] == "sort"] == [
+        "sort:trending", "sort:mostLikes", "sort:mostDownloads",
+    ]
+    assert [entry["title"] for entry in response["filters"] if entry["kind"] == "capability"] == [
+        "Vision", "Tools", "Thinking",
+    ]
+    item = response["items"][0]
+    assert item["provider"] == "owner"
+    assert item["details"] == [
+        {"text": "1.2K downloads", "icon": "downloads"},
+        {"text": "2026-04-01T10:00:00.000Z", "icon": "update"},
+        {"text": "8192", "labelKey": "parameters.num_ctx.label"},
+        {"text": "apache-2.0"},
+    ]
+
+
+# Verify that a badge inside a raw HTML block becomes a link and that Markdown examples stay literal.
+def test_huggingface_readme_renders_badges_inside_html():
+    markdown = (
+        '<div align="center">\n\n[![Badge](image.svg)](about.md)\n\n</div>\n\n'
+        '```markdown\n[![Example](literal.svg)](example.md)\n```\n'
+    )
+    output = huggingface_catalog._render_markdown(
+        markdown, "https://huggingface.co/owner/model/blob/main/", "https://huggingface.co/owner/model/resolve/main/",
+    )
+
+    assert 'href="https://huggingface.co/owner/model/blob/main/about.md"' in output
+    assert 'src="https://huggingface.co/owner/model/resolve/main/image.svg"' in output
+    assert "[![Example](literal.svg)](example.md)" in output
+
 
 
 # Verify that an unknown operation and an unknown category id each fail with an explicit error.
@@ -430,7 +501,9 @@ def test_run_cli_answers_single_request(monkeypatch, capsys):
     assert exit_code == 0
     response = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert response["success"] is True
-    assert response["categories"][0]["id"] == downloads_bridge.OLLAMA_CATEGORY_ID
+    assert [category["id"] for category in response["categories"]] == [
+        downloads_bridge.OLLAMA_CATEGORY_ID, huggingface_catalog.CATEGORY_ID,
+    ]
 
 
 # Verify that run_cli reports an unsupported operation as a failed response with exit code 0 instead

@@ -3,7 +3,7 @@
     "id": "aslm-chat",
     "name": "ASLM Chat",
     "description": "ASLM Chat Module",
-    "version": "0.11.0.2",
+    "version": "0.11.1.4",
     "is_beta": false,
     "is_experemental": false,
     "author": "NEXTGGTECH",
@@ -1187,12 +1187,19 @@
         ],
         "categories": [
             {
-                "id": "ollama-library",
-                "title": "Ollama Models",
+                "id": "ollama-ollama",
+                "title": "ASLM Chat - Ollama",
                 "description": "Models published in the official Ollama library",
-                "groupKey": "ollama-models",
+                "groupKey": "ollama-ollama",
                 "targetRef": "ollama_models",
                 "sortOrder": 10
+            },
+            {
+                "id": "ollama-huggingface",
+                "title": "ASLM Chat - Ollama (HF)",
+                "groupKey": "ollama-huggingface",
+                "targetRef": "ollama_models",
+                "sortOrder": 20
             }
         ],
         "targets": {

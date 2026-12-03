@@ -303,8 +303,12 @@
     "downloadsBridge": {
         "categories": [
             {
-                "id": "ollama-library",
-                "title": "Ollama-modellen",
+                "id": "ollama-huggingface",
+                "title": "ASLM Chat - Ollama (HF)"
+            },
+            {
+                "id": "ollama-ollama",
+                "title": "ASLM Chat - Ollama",
                 "description": "Modellen gepubliceerd in de officiële Ollama-bibliotheek."
             }
         ]

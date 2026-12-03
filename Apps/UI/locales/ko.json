@@ -1,8 +1,11 @@
 {
   "downloadsBridge": {
     "filters": {
+      "mostDownloads": "다운로드 많은 순",
+      "mostLikes": "좋아요 많은 순",
+      "newest": "최신순",
       "popular": "인기순",
-      "newest": "최신순"
+      "trending": "인기 급상승"
     },
     "downloads": {
       "other": "{count}회 다운로드"

@@ -1,8 +1,11 @@
 {
   "downloadsBridge": {
     "filters": {
+      "mostDownloads": "الأكثر تنزيلًا",
+      "mostLikes": "الأكثر إعجابًا",
+      "newest": "الأحدث",
       "popular": "الأكثر رواجًا",
-      "newest": "الأحدث"
+      "trending": "الرائجة"
     },
     "downloads": {
       "zero": "لا تنزيلات",

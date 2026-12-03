@@ -1,8 +1,11 @@
 {
   "downloadsBridge": {
     "filters": {
+      "mostDownloads": "En çok indirilenler",
+      "mostLikes": "En çok beğenilenler",
+      "newest": "En yeni",
       "popular": "Popüler",
-      "newest": "En yeni"
+      "trending": "Trend olanlar"
     },
     "downloads": {
       "one": "{count} indirme",

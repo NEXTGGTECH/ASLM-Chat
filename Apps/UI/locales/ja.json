@@ -1,8 +1,11 @@
 {
   "downloadsBridge": {
     "filters": {
+      "mostDownloads": "ダウンロード数順",
+      "mostLikes": "いいねが多い順",
+      "newest": "新着順",
       "popular": "人気順",
-      "newest": "新着順"
+      "trending": "トレンド"
     },
     "downloads": {
       "other": "{count} 回のダウンロード"

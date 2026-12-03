@@ -1,8 +1,11 @@
 {
   "downloadsBridge": {
     "filters": {
+      "mostDownloads": "सबसे ज़्यादा डाउनलोड किए गए",
+      "mostLikes": "सबसे ज़्यादा पसंद किए गए",
+      "newest": "सबसे नए",
       "popular": "लोकप्रिय",
-      "newest": "सबसे नए"
+      "trending": "रुझान में"
     },
     "downloads": {
       "one": "{count} डाउनलोड",
