@@ -60,7 +60,7 @@
     }
   },
   "tools": {
-    "requiresDocker": "Cet outil nécessite Docker.",
+    "requiresDocker": "Cet outil nécessite Docker",
     "refreshDocker": "Revérifier Docker",
     "unsupportedByModel": "Le modèle ne prend pas en charge les outils",
     "dockerRequiredShort": "Docker requis"
@@ -170,17 +170,16 @@
     "modelSettings": "Paramètres du modèle",
     "collapse": "Réduire les paramètres",
     "expand": "Développer les paramètres",
-    "connection": "Connexion",
     "engine": "Moteur",
     "address": "Adresse",
     "saved": "Enregistré",
     "engineAddressPlaceholder": "Adresse du moteur",
-    "engineAddressHint": "Configurez le point de terminaison du moteur sélectionné.",
+    "engineAddressHint": "Configurez le point de terminaison du moteur sélectionné",
     "apiKey": "Clé API",
     "off": "Désactivé",
     "useSavedKey": "Utiliser la clé enregistrée",
     "pasteApiKey": "Coller la clé API",
-    "apiKeyHint": "Nécessaire uniquement pour les points de terminaison sécurisés.",
+    "apiKeyHint": "Nécessaire uniquement pour les points de terminaison sécurisés",
     "model": "Modèle",
     "modelsLoadOnDemand": "Les modèles se chargent à la demande",
     "visionModel": "Modèle de vision",
@@ -196,7 +195,7 @@
     "skills": "Compétences",
     "paramInfo": "Détails du paramètre",
     "systemPrompt": "Invite système",
-    "systemPromptPlaceholder": "p. ex. « Répondre uniquement en rimes »",
+    "systemPromptPlaceholder": "Définissez le rôle du modèle, le ton ou le format de ses réponses",
     "load": "Charger",
     "customFields": "Champs personnalisés",
     "settings": "Paramètres",
@@ -397,23 +396,23 @@
     },
     "num_ctx": {
       "label": "Longueur du contexte",
-      "note": "Fenêtre de contexte en jetons."
+      "note": "Fenêtre de contexte en jetons"
     },
     "num_predict": {
       "label": "Jetons de sortie max.",
-      "note": "Nombre maximal de jetons générés."
+      "note": "Nombre maximal de jetons générés"
     },
     "numa": {
       "label": "NUMA",
-      "note": "Placement mémoire compatible NUMA."
+      "note": "Placement mémoire compatible NUMA"
     },
     "num_batch": {
       "label": "Taille du lot",
-      "note": "Taille du lot pour l'invite."
+      "note": "Taille du lot pour l'invite"
     },
     "num_gpu": {
       "label": "Couches GPU",
-      "note": "Couches déchargées sur le GPU."
+      "note": "Couches déchargées sur le GPU"
     },
     "main_gpu": {
       "label": "GPU principal",
@@ -421,31 +420,31 @@
     },
     "low_vram": {
       "label": "VRAM faible",
-      "note": "Réduit l'utilisation de la VRAM."
+      "note": "Réduit l'utilisation de la VRAM"
     },
     "f16_kv": {
       "label": "Cache KV en FP16",
-      "note": "Utiliser le cache KV en FP16."
+      "note": "Utiliser le cache KV en FP16"
     },
     "logits_all": {
       "label": "Logits complets",
-      "note": "Renvoyer les logits pour tous les jetons."
+      "note": "Renvoyer les logits pour tous les jetons"
     },
     "vocab_only": {
       "label": "Vocabulaire uniquement",
-      "note": "Chargement du vocabulaire uniquement."
+      "note": "Chargement du vocabulaire uniquement"
     },
     "use_mmap": {
       "label": "Mappage mémoire",
-      "note": "Utiliser le mappage mémoire."
+      "note": "Utiliser le mappage mémoire"
     },
     "use_mlock": {
       "label": "Verrouillage mémoire",
-      "note": "Verrouiller les pages du modèle en RAM."
+      "note": "Verrouiller les pages du modèle en RAM"
     },
     "embedding_only": {
       "label": "Embeddings uniquement",
-      "note": "Chargement des embeddings uniquement."
+      "note": "Chargement des embeddings uniquement"
     },
     "num_thread": {
       "label": "Threads CPU",
@@ -453,11 +452,11 @@
     },
     "num_keep": {
       "label": "Jetons d'invite conservés",
-      "note": "-1 conserve tout, 0 est automatique."
+      "note": "-1 conserve tout, 0 est automatique"
     },
     "seed": {
       "label": "Graine",
-      "note": "Graine déterministe."
+      "note": "Graine déterministe"
     },
     "top_p": {
       "label": "Top P"
@@ -476,7 +475,7 @@
     },
     "tfs_z": {
       "label": "TFS Z",
-      "note": "Échantillonnage tail-free."
+      "note": "Échantillonnage tail-free"
     },
     "typical_p": {
       "label": "Typical P"
@@ -504,19 +503,19 @@
     },
     "top_logprobs": {
       "label": "Top Logprobs",
-      "note": "Logprobs des jetons alternatifs."
+      "note": "Logprobs des jetons alternatifs"
     },
     "keep_alive": {
       "label": "Maintien actif",
-      "note": "Durée de maintien du modèle en mémoire."
+      "note": "Durée de maintien du modèle en mémoire"
     },
     "format": {
       "label": "Format de réponse",
-      "note": "Mode JSON ou schéma JSON."
+      "note": "Mode JSON ou schéma JSON"
     },
     "penalize_newline": {
       "label": "Pénaliser les retours à la ligne",
-      "note": "Pénaliser également les jetons de retour à la ligne."
+      "note": "Pénaliser également les jetons de retour à la ligne"
     },
     "maxTokens": {
       "label": "Jetons de sortie max."

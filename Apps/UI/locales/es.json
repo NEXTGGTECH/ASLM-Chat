@@ -60,7 +60,7 @@
     }
   },
   "tools": {
-    "requiresDocker": "Esta herramienta requiere Docker.",
+    "requiresDocker": "Esta herramienta requiere Docker",
     "refreshDocker": "Volver a comprobar Docker",
     "unsupportedByModel": "El modelo no admite herramientas",
     "dockerRequiredShort": "Se requiere Docker"
@@ -170,17 +170,16 @@
     "modelSettings": "Configuración del modelo",
     "collapse": "Contraer configuración",
     "expand": "Expandir configuración",
-    "connection": "Conexión",
     "engine": "Motor",
     "address": "Dirección",
     "saved": "Guardado",
     "engineAddressPlaceholder": "Dirección del motor",
-    "engineAddressHint": "Configura el punto de conexión del motor seleccionado.",
+    "engineAddressHint": "Configura el punto de conexión del motor seleccionado",
     "apiKey": "Clave API",
     "off": "Desactivado",
     "useSavedKey": "Usar clave guardada",
     "pasteApiKey": "Pegar clave API",
-    "apiKeyHint": "Solo necesaria para puntos de conexión seguros.",
+    "apiKeyHint": "Solo necesaria para puntos de conexión seguros",
     "model": "Modelo",
     "modelsLoadOnDemand": "Los modelos se cargan bajo demanda",
     "visionModel": "Modelo de visión",
@@ -196,7 +195,7 @@
     "skills": "Habilidades",
     "paramInfo": "Detalles del parámetro",
     "systemPrompt": "Indicación del sistema",
-    "systemPromptPlaceholder": "p. ej. «Responde solo en rimas»",
+    "systemPromptPlaceholder": "Define el rol del modelo, el tono o el formato de las respuestas",
     "load": "Cargar",
     "customFields": "Campos personalizados",
     "settings": "Configuración",
@@ -397,23 +396,23 @@
     },
     "num_ctx": {
       "label": "Longitud del contexto",
-      "note": "Ventana de contexto en tokens."
+      "note": "Ventana de contexto en tokens"
     },
     "num_predict": {
       "label": "Máx. tokens de salida",
-      "note": "Máximo de tokens generados."
+      "note": "Máximo de tokens generados"
     },
     "numa": {
       "label": "NUMA",
-      "note": "Ubicación de memoria consciente de NUMA."
+      "note": "Ubicación de memoria consciente de NUMA"
     },
     "num_batch": {
       "label": "Tamaño de lote",
-      "note": "Tamaño del lote del prompt."
+      "note": "Tamaño del lote del prompt"
     },
     "num_gpu": {
       "label": "Capas en GPU",
-      "note": "Capas descargadas en la GPU."
+      "note": "Capas descargadas en la GPU"
     },
     "main_gpu": {
       "label": "GPU principal",
@@ -421,31 +420,31 @@
     },
     "low_vram": {
       "label": "VRAM baja",
-      "note": "Menor uso de VRAM."
+      "note": "Menor uso de VRAM"
     },
     "f16_kv": {
       "label": "Usar caché KV FP16",
-      "note": "Usar caché KV en FP16."
+      "note": "Usar caché KV en FP16"
     },
     "logits_all": {
       "label": "Devolver logits completos",
-      "note": "Devolver logits de todos los tokens."
+      "note": "Devolver logits de todos los tokens"
     },
     "vocab_only": {
       "label": "Solo vocabulario",
-      "note": "Carga solo de vocabulario."
+      "note": "Carga solo de vocabulario"
     },
     "use_mmap": {
       "label": "Usar mapa de memoria",
-      "note": "Usar mapeo de memoria."
+      "note": "Usar mapeo de memoria"
     },
     "use_mlock": {
       "label": "Usar bloqueo de memoria",
-      "note": "Bloquear páginas del modelo en RAM."
+      "note": "Bloquear páginas del modelo en RAM"
     },
     "embedding_only": {
       "label": "Solo embeddings",
-      "note": "Carga solo de embeddings."
+      "note": "Carga solo de embeddings"
     },
     "num_thread": {
       "label": "Hilos de CPU",
@@ -453,11 +452,11 @@
     },
     "num_keep": {
       "label": "Conservar tokens del prompt",
-      "note": "-1 conserva todos, 0 es automático."
+      "note": "-1 conserva todos, 0 es automático"
     },
     "seed": {
       "label": "Semilla",
-      "note": "Semilla determinista."
+      "note": "Semilla determinista"
     },
     "top_p": {
       "label": "Top P"
@@ -476,7 +475,7 @@
     },
     "tfs_z": {
       "label": "TFS Z",
-      "note": "Muestreo tail-free."
+      "note": "Muestreo tail-free"
     },
     "typical_p": {
       "label": "Typical P"
@@ -504,19 +503,19 @@
     },
     "top_logprobs": {
       "label": "Top Logprobs",
-      "note": "Logprobs de tokens alternativos."
+      "note": "Logprobs de tokens alternativos"
     },
     "keep_alive": {
       "label": "Mantener activo",
-      "note": "Cuánto tiempo mantener el modelo cargado."
+      "note": "Cuánto tiempo mantener el modelo cargado"
     },
     "format": {
       "label": "Formato de respuesta",
-      "note": "Modo JSON o esquema JSON."
+      "note": "Modo JSON o esquema JSON"
     },
     "penalize_newline": {
       "label": "Penalizar salto de línea",
-      "note": "Penalizar también los tokens de salto de línea."
+      "note": "Penalizar también los tokens de salto de línea"
     },
     "maxTokens": {
       "label": "Máx. tokens de salida"

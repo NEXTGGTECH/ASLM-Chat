@@ -44,7 +44,7 @@
     }
   },
   "tools": {
-    "requiresDocker": "此工具需要 Docker。",
+    "requiresDocker": "此工具需要 Docker",
     "refreshDocker": "重新檢查 Docker",
     "unsupportedByModel": "此模型不支援工具",
     "dockerRequiredShort": "需要 Docker"
@@ -154,17 +154,16 @@
     "modelSettings": "模型設定",
     "collapse": "收合設定",
     "expand": "展開設定",
-    "connection": "連線",
     "engine": "引擎",
     "address": "位址",
     "saved": "已儲存",
     "engineAddressPlaceholder": "引擎位址",
-    "engineAddressHint": "設定所選引擎的端點。",
+    "engineAddressHint": "設定所選引擎的端點",
     "apiKey": "API 金鑰",
     "off": "關閉",
     "useSavedKey": "使用已儲存的金鑰",
     "pasteApiKey": "貼上 API 金鑰",
-    "apiKeyHint": "僅在需要安全端點時才需要。",
+    "apiKeyHint": "僅在需要安全端點時才需要",
     "model": "模型",
     "modelsLoadOnDemand": "模型隨需載入",
     "visionModel": "視覺模型",
@@ -180,7 +179,7 @@
     "skills": "技能",
     "paramInfo": "參數詳細資料",
     "systemPrompt": "系統提示詞",
-    "systemPromptPlaceholder": "例如：「只用韻文回答」",
+    "systemPromptPlaceholder": "指定模型的角色、回答語氣或輸出格式",
     "load": "載入",
     "customFields": "自訂欄位",
     "settings": "設定",
@@ -381,23 +380,23 @@
     },
     "num_ctx": {
       "label": "上下文長度",
-      "note": "以 token 為單位的上下文視窗。"
+      "note": "以 token 為單位的上下文視窗"
     },
     "num_predict": {
       "label": "最大輸出 Token 數",
-      "note": "最多產生的 token 數量。"
+      "note": "最多產生的 token 數量"
     },
     "numa": {
       "label": "NUMA",
-      "note": "NUMA 感知的記憶體配置。"
+      "note": "NUMA 感知的記憶體配置"
     },
     "num_batch": {
       "label": "批次大小",
-      "note": "提示詞批次大小。"
+      "note": "提示詞批次大小"
     },
     "num_gpu": {
       "label": "GPU 層數",
-      "note": "卸載至 GPU 的層數。"
+      "note": "卸載至 GPU 的層數"
     },
     "main_gpu": {
       "label": "主要 GPU",
@@ -405,31 +404,31 @@
     },
     "low_vram": {
       "label": "低 VRAM",
-      "note": "降低 VRAM 使用量。"
+      "note": "降低 VRAM 使用量"
     },
     "f16_kv": {
       "label": "使用 FP16 KV 快取",
-      "note": "使用 FP16 KV 快取。"
+      "note": "使用 FP16 KV 快取"
     },
     "logits_all": {
       "label": "回傳完整 Logits",
-      "note": "回傳所有 token 的 logits。"
+      "note": "回傳所有 token 的 logits"
     },
     "vocab_only": {
       "label": "僅詞彙表",
-      "note": "僅載入詞彙表。"
+      "note": "僅載入詞彙表"
     },
     "use_mmap": {
       "label": "使用記憶體對應",
-      "note": "使用記憶體對應。"
+      "note": "使用記憶體對應"
     },
     "use_mlock": {
       "label": "使用記憶體鎖定",
-      "note": "將模型頁面鎖定在 RAM 中。"
+      "note": "將模型頁面鎖定在 RAM 中"
     },
     "embedding_only": {
       "label": "僅嵌入",
-      "note": "僅載入嵌入。"
+      "note": "僅載入嵌入"
     },
     "num_thread": {
       "label": "CPU 執行緒",
@@ -437,11 +436,11 @@
     },
     "num_keep": {
       "label": "保留提示詞 Token",
-      "note": "-1 表示全部保留，0 為自動。"
+      "note": "-1 表示全部保留，0 為自動"
     },
     "seed": {
       "label": "種子值",
-      "note": "決定性的種子值。"
+      "note": "決定性的種子值"
     },
     "top_p": {
       "label": "Top P"
@@ -460,7 +459,7 @@
     },
     "tfs_z": {
       "label": "TFS Z",
-      "note": "尾部自由取樣。"
+      "note": "尾部自由取樣"
     },
     "typical_p": {
       "label": "Typical P"
@@ -488,19 +487,19 @@
     },
     "top_logprobs": {
       "label": "Top Logprobs",
-      "note": "替代 token 的 logprobs。"
+      "note": "替代 token 的 logprobs"
     },
     "keep_alive": {
       "label": "保持載入",
-      "note": "模型保持載入的時間。"
+      "note": "模型保持載入的時間"
     },
     "format": {
       "label": "回應格式",
-      "note": "JSON 模式或 JSON 結構描述。"
+      "note": "JSON 模式或 JSON 結構描述"
     },
     "penalize_newline": {
       "label": "懲罰換行",
-      "note": "同時懲罰換行 token。"
+      "note": "同時懲罰換行 token"
     },
     "maxTokens": {
       "label": "最大輸出 Token 數"

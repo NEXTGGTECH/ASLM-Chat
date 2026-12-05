@@ -44,7 +44,7 @@
     }
   },
   "tools": {
-    "requiresDocker": "Alat ini memerlukan Docker.",
+    "requiresDocker": "Alat ini memerlukan Docker",
     "refreshDocker": "Periksa ulang Docker",
     "unsupportedByModel": "Model tidak mendukung alat",
     "dockerRequiredShort": "Docker diperlukan"
@@ -154,17 +154,16 @@
     "modelSettings": "Pengaturan Model",
     "collapse": "Tutup pengaturan",
     "expand": "Buka pengaturan",
-    "connection": "Koneksi",
     "engine": "Mesin",
     "address": "Alamat",
     "saved": "Tersimpan",
     "engineAddressPlaceholder": "Alamat mesin",
-    "engineAddressHint": "Atur endpoint mesin yang dipilih.",
+    "engineAddressHint": "Atur endpoint mesin yang dipilih",
     "apiKey": "Kunci API",
     "off": "Nonaktif",
     "useSavedKey": "Gunakan kunci tersimpan",
     "pasteApiKey": "Tempel kunci API",
-    "apiKeyHint": "Hanya diperlukan untuk endpoint yang diamankan.",
+    "apiKeyHint": "Hanya diperlukan untuk endpoint yang diamankan",
     "model": "Model AI",
     "modelsLoadOnDemand": "Model dimuat sesuai permintaan",
     "visionModel": "Model visi",
@@ -180,7 +179,7 @@
     "skills": "Keterampilan",
     "paramInfo": "Rincian parameter",
     "systemPrompt": "Prompt Sistem",
-    "systemPromptPlaceholder": "mis. \"Hanya jawab dengan sajak\"",
+    "systemPromptPlaceholder": "Tentukan peran model, nada, atau format jawabannya",
     "load": "Muat",
     "customFields": "Field Kustom",
     "settings": "Pengaturan",
@@ -381,23 +380,23 @@
     },
     "num_ctx": {
       "label": "Panjang Konteks",
-      "note": "Jendela konteks dalam token."
+      "note": "Jendela konteks dalam token"
     },
     "num_predict": {
       "label": "Token Output Maksimum",
-      "note": "Token yang dihasilkan maksimum."
+      "note": "Token yang dihasilkan maksimum"
     },
     "numa": {
       "label": "NUMA",
-      "note": "Penempatan memori aware NUMA."
+      "note": "Penempatan memori aware NUMA"
     },
     "num_batch": {
       "label": "Ukuran Batch",
-      "note": "Ukuran batch prompt."
+      "note": "Ukuran batch prompt"
     },
     "num_gpu": {
       "label": "Lapisan GPU",
-      "note": "Lapisan yang di-offload ke GPU."
+      "note": "Lapisan yang di-offload ke GPU"
     },
     "main_gpu": {
       "label": "GPU Utama",
@@ -405,31 +404,31 @@
     },
     "low_vram": {
       "label": "VRAM Rendah",
-      "note": "Penggunaan VRAM lebih rendah."
+      "note": "Penggunaan VRAM lebih rendah"
     },
     "f16_kv": {
       "label": "Gunakan Cache KV FP16",
-      "note": "Gunakan cache KV FP16."
+      "note": "Gunakan cache KV FP16"
     },
     "logits_all": {
       "label": "Kembalikan Logits Lengkap",
-      "note": "Kembalikan logits untuk semua token."
+      "note": "Kembalikan logits untuk semua token"
     },
     "vocab_only": {
       "label": "Hanya Kosakata",
-      "note": "Muat hanya kosakata."
+      "note": "Muat hanya kosakata"
     },
     "use_mmap": {
       "label": "Gunakan Memory Map",
-      "note": "Gunakan memory mapping."
+      "note": "Gunakan memory mapping"
     },
     "use_mlock": {
       "label": "Gunakan Memory Lock",
-      "note": "Kunci halaman model di RAM."
+      "note": "Kunci halaman model di RAM"
     },
     "embedding_only": {
       "label": "Hanya Embedding",
-      "note": "Muat hanya embedding."
+      "note": "Muat hanya embedding"
     },
     "num_thread": {
       "label": "Thread CPU",
@@ -437,11 +436,11 @@
     },
     "num_keep": {
       "label": "Pertahankan Token Prompt",
-      "note": "-1 mempertahankan semua, 0 otomatis."
+      "note": "-1 mempertahankan semua, 0 otomatis"
     },
     "seed": {
       "label": "Seed",
-      "note": "Seed deterministik."
+      "note": "Seed deterministik"
     },
     "top_p": {
       "label": "Top P"
@@ -460,7 +459,7 @@
     },
     "tfs_z": {
       "label": "TFS Z",
-      "note": "Sampling tail-free."
+      "note": "Sampling tail-free"
     },
     "typical_p": {
       "label": "Typical P"
@@ -488,19 +487,19 @@
     },
     "top_logprobs": {
       "label": "Top Logprobs",
-      "note": "Logprobs token alternatif."
+      "note": "Logprobs token alternatif"
     },
     "keep_alive": {
       "label": "Keep Alive",
-      "note": "Berapa lama model tetap dimuat."
+      "note": "Berapa lama model tetap dimuat"
     },
     "format": {
       "label": "Format Respons",
-      "note": "Mode JSON atau skema JSON."
+      "note": "Mode JSON atau skema JSON"
     },
     "penalize_newline": {
       "label": "Penalti Baris Baru",
-      "note": "Juga beri penalti pada token baris baru."
+      "note": "Juga beri penalti pada token baris baru"
     },
     "maxTokens": {
       "label": "Token Output Maksimum"

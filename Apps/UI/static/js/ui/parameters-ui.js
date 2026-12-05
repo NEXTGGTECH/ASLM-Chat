@@ -105,7 +105,7 @@ export function createParametersUi(context) {
 
   // Build the "requires Docker" info affordance, mirroring the settings help icon.
   function buildDockerHelp() {
-    const text = t('tools.requiresDocker', null, 'This tool requires Docker.');
+    const text = t('tools.requiresDocker', null, 'This tool requires Docker');
     const $help = $('<span class="setting-help composer-tool-help" tabindex="0" role="button">').attr('aria-label', text);
     $help.append('<span class="setting-help-icon" aria-hidden="true"></span>');
     $('<span class="setting-help-popover" role="tooltip">')
@@ -532,13 +532,11 @@ export function createParametersUi(context) {
   function resetDynamicPanels() {
     $('.settings-section').filter(function filterPanels() {
       return this.id.startsWith('group-')
-        && this.id !== 'group-connection'
         && this.id !== 'group-system'
-        && this.id !== 'group-model'
         && this.id !== 'group-sandbox-default';
     }).hide().find('.settings-section-content').empty();
 
-    $('.settings-divider[id^="divider-"]').not('#divider-connection, #divider-sandbox-default').hide();
+    $('.settings-divider[id^="divider-"]').not('#divider-sandbox-default').hide();
   }
 
 
@@ -1293,11 +1291,11 @@ export function createParametersUi(context) {
 
       if (key === 'num_ctx' && data.context_length) {
         renderedConfig.max = data.context_length;
-        renderedConfig.note = `Context window. Model limit: ${data.context_length}.`;
+        renderedConfig.note = `Context window. Model limit: ${data.context_length}`;
       }
       if (key === 'num_predict') {
         renderedConfig.max = Math.max(1024, Math.min(32768, data.context_length || renderedConfig.max || 32768));
-        renderedConfig.note = `Maximum generated tokens. Limit: ${renderedConfig.max}.`;
+        renderedConfig.note = `Maximum generated tokens. Limit: ${renderedConfig.max}`;
       }
       // OpenAI max completion tokens: same stepped token-range UI as num_predict,
       // with max capped by provider output limit or context window when known.
@@ -1310,15 +1308,15 @@ export function createParametersUi(context) {
             Math.min(32768, data.context_length || renderedConfig.max || 32768)
           );
         }
-        renderedConfig.note = `Maximum generated tokens. Limit: ${renderedConfig.max}.`;
+        renderedConfig.note = `Maximum generated tokens. Limit: ${renderedConfig.max}`;
       }
       if (key === 'max_output_tokens' && runtimeLimits.output_token_limit) {
         renderedConfig.max = runtimeLimits.output_token_limit;
-        renderedConfig.note = `Maximum generated tokens. Model limit: ${runtimeLimits.output_token_limit}.`;
+        renderedConfig.note = `Maximum generated tokens. Model limit: ${runtimeLimits.output_token_limit}`;
       }
       if (key === 'num_gpu' && runtimeLimits.model_layers) {
         renderedConfig.max = runtimeLimits.model_layers;
-        renderedConfig.note = `GPU layers. Model layers: ${runtimeLimits.model_layers}.`;
+        renderedConfig.note = `GPU layers. Model layers: ${runtimeLimits.model_layers}`;
       }
       if (key === 'main_gpu') {
         const gpuDevices = Array.isArray(runtimeLimits.gpu_devices) ? runtimeLimits.gpu_devices : [];
@@ -1332,12 +1330,12 @@ export function createParametersUi(context) {
         );
         renderedConfig.max = runtimeLimits.main_gpu_max || 0;
         renderedConfig.note = runtimeLimits.gpu_count > 0
-          ? 'Primary GPU.'
-          : 'No NVIDIA GPU detected by the local runtime.';
+          ? 'Primary GPU'
+          : 'No NVIDIA GPU detected by the local runtime';
       }
       if (key === 'num_thread' && runtimeLimits.cpu_threads) {
         renderedConfig.max = runtimeLimits.cpu_threads;
-        renderedConfig.note = `CPU threads. Detected: ${runtimeLimits.cpu_threads}.`;
+        renderedConfig.note = `CPU threads. Detected: ${runtimeLimits.cpu_threads}`;
       }
 
       const value = remainingDefaults[key] !== undefined ? remainingDefaults[key] : renderedConfig.fallback;

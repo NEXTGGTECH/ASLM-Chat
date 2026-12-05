@@ -44,7 +44,7 @@
     }
   },
   "tools": {
-    "requiresDocker": "このツールには Docker が必要です。",
+    "requiresDocker": "このツールには Docker が必要です",
     "refreshDocker": "Docker を再確認",
     "unsupportedByModel": "モデルはツールに対応していません",
     "dockerRequiredShort": "Docker が必要"
@@ -154,17 +154,16 @@
     "modelSettings": "モデル設定",
     "collapse": "設定を折りたたむ",
     "expand": "設定を展開",
-    "connection": "接続",
     "engine": "エンジン",
     "address": "アドレス",
     "saved": "保存済み",
     "engineAddressPlaceholder": "エンジンのアドレス",
-    "engineAddressHint": "選択したエンジンのエンドポイントを設定します。",
+    "engineAddressHint": "選択したエンジンのエンドポイントを設定します",
     "apiKey": "API キー",
     "off": "オフ",
     "useSavedKey": "保存済みのキーを使用",
     "pasteApiKey": "API キーを貼り付け",
-    "apiKeyHint": "保護されたエンドポイントでのみ必要です。",
+    "apiKeyHint": "保護されたエンドポイントでのみ必要です",
     "model": "モデル",
     "modelsLoadOnDemand": "モデルは必要時に読み込まれます",
     "visionModel": "ビジョンモデル",
@@ -180,7 +179,7 @@
     "skills": "スキル",
     "paramInfo": "パラメーターの詳細",
     "systemPrompt": "システムプロンプト",
-    "systemPromptPlaceholder": "例: 「韻文だけで答えて」",
+    "systemPromptPlaceholder": "モデルの役割や、回答の口調・形式を指定",
     "load": "読み込む",
     "customFields": "カスタムフィールド",
     "settings": "設定",
@@ -381,23 +380,23 @@
     },
     "num_ctx": {
       "label": "コンテキスト長",
-      "note": "コンテキストウィンドウ（トークン数）。"
+      "note": "コンテキストウィンドウ（トークン数）"
     },
     "num_predict": {
       "label": "最大出力トークン数",
-      "note": "生成されるトークンの上限。"
+      "note": "生成されるトークンの上限"
     },
     "numa": {
       "label": "NUMA",
-      "note": "NUMA 対応のメモリ配置。"
+      "note": "NUMA 対応のメモリ配置"
     },
     "num_batch": {
       "label": "バッチサイズ",
-      "note": "プロンプトのバッチサイズ。"
+      "note": "プロンプトのバッチサイズ"
     },
     "num_gpu": {
       "label": "GPU レイヤー数",
-      "note": "GPU にオフロードするレイヤー数。"
+      "note": "GPU にオフロードするレイヤー数"
     },
     "main_gpu": {
       "label": "メイン GPU",
@@ -405,31 +404,31 @@
     },
     "low_vram": {
       "label": "低 VRAM",
-      "note": "VRAM の使用量を抑えます。"
+      "note": "VRAM の使用量を抑えます"
     },
     "f16_kv": {
       "label": "FP16 KV キャッシュを使用",
-      "note": "FP16 KV キャッシュを使用します。"
+      "note": "FP16 KV キャッシュを使用します"
     },
     "logits_all": {
       "label": "全 Logits を返す",
-      "note": "すべてのトークンの logits を返します。"
+      "note": "すべてのトークンの logits を返します"
     },
     "vocab_only": {
       "label": "語彙のみ",
-      "note": "語彙のみを読み込みます。"
+      "note": "語彙のみを読み込みます"
     },
     "use_mmap": {
       "label": "メモリマップを使用",
-      "note": "メモリマッピングを使用します。"
+      "note": "メモリマッピングを使用します"
     },
     "use_mlock": {
       "label": "メモリロックを使用",
-      "note": "モデルページを RAM に固定します。"
+      "note": "モデルページを RAM に固定します"
     },
     "embedding_only": {
       "label": "埋め込みのみ",
-      "note": "埋め込みのみを読み込みます。"
+      "note": "埋め込みのみを読み込みます"
     },
     "num_thread": {
       "label": "CPU スレッド数",
@@ -437,11 +436,11 @@
     },
     "num_keep": {
       "label": "プロンプトトークン保持数",
-      "note": "-1 はすべて保持、0 は自動。"
+      "note": "-1 はすべて保持、0 は自動"
     },
     "seed": {
       "label": "シード",
-      "note": "再現性のあるシード値。"
+      "note": "再現性のあるシード値"
     },
     "top_p": {
       "label": "Top P"
@@ -460,7 +459,7 @@
     },
     "tfs_z": {
       "label": "TFS Z",
-      "note": "テイルフリー・サンプリング。"
+      "note": "テイルフリー・サンプリング"
     },
     "typical_p": {
       "label": "Typical P"
@@ -488,19 +487,19 @@
     },
     "top_logprobs": {
       "label": "Top Logprobs",
-      "note": "代替トークンの logprobs。"
+      "note": "代替トークンの logprobs"
     },
     "keep_alive": {
       "label": "Keep Alive",
-      "note": "モデルをメモリに保持する時間。"
+      "note": "モデルをメモリに保持する時間"
     },
     "format": {
       "label": "応答形式",
-      "note": "JSON モードまたは JSON スキーマ。"
+      "note": "JSON モードまたは JSON スキーマ"
     },
     "penalize_newline": {
       "label": "改行をペナルティ",
-      "note": "改行トークンにもペナルティを適用します。"
+      "note": "改行トークンにもペナルティを適用します"
     },
     "maxTokens": {
       "label": "最大出力トークン数"

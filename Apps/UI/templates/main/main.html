@@ -45,7 +45,7 @@
                                     <div class="composer-menu-popover" id="composerMenuPopover" role="menu" aria-label="{% t "composer.menu" %}" style="display:none;">
                                         <button class="composer-menu-action attach-btn" id="attachBtn" type="button" style="display:none;" role="menuitem" title="{% t "composer.attachFiles" %}" aria-label="{% t "composer.attachFiles" %}">
                                             <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><use href="{% static 'img/ui/paperclip.svg' %}#icon"></use></svg>
-                                            <span>Attach files</span>
+                                            <span>{% t "composer.attachFiles" %}</span>
                                         </button>
                                         <div class="composer-menu-tools" data-tool-menu style="display:none;">
                                             <div class="composer-menu-section-title">{% t "composer.tools" %}</div>
@@ -98,7 +98,7 @@
                         <div class="composer-menu-popover" id="composerMenuPopoverConv" role="menu" aria-label="{% t "composer.menu" %}" style="display:none;">
                             <button class="composer-menu-action attach-btn" id="attachBtnConv" type="button" style="display:none;" role="menuitem" title="{% t "composer.attachFiles" %}" aria-label="{% t "composer.attachFiles" %}">
                                 <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><use href="{% static 'img/ui/paperclip.svg' %}#icon"></use></svg>
-                                <span>Attach files</span>
+                                <span>{% t "composer.attachFiles" %}</span>
                             </button>
                             <div class="composer-menu-tools" data-tool-menu style="display:none;">
                                 <div class="composer-menu-section-title">{% t "composer.tools" %}</div>
@@ -179,54 +179,40 @@
         </div>
 
         <div class="settings-panel">
-            <div class="settings-section" id="group-connection">
-                <div class="settings-section-header">
-                    {% t "settings.connection" %}
-                    <svg class="chevron" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><use href="{% static 'img/ui/chevron-down-markup.svg' %}#icon"></use></svg>
+            <div class="settings-section-content">
+                <div class="setting-group">
+                    <label class="setting-label" for="engineSelector">{% t "settings.engine" %}</label>
+                    <select class="model-selector" id="engineSelector">
+                        {% for engine in engine_options %}
+                            <option value="{{ engine.id }}" {% if llm_engine == engine.id %}selected{% endif %}>{{ engine.label }}</option>
+                        {% endfor %}
+                    </select>
                 </div>
-                <div class="settings-section-content">
-                    <div class="setting-group">
-                        <label class="setting-label" for="engineSelector">{% t "settings.engine" %}</label>
-                        <select class="model-selector" id="engineSelector">
-                            {% for engine in engine_options %}
-                                <option value="{{ engine.id }}" {% if llm_engine == engine.id %}selected{% endif %}>{{ engine.label }}</option>
-                            {% endfor %}
-                        </select>
-                    </div>
-                    <div class="setting-group" id="engineAddressGroup">
-                        <label class="setting-label" for="engineAddressInput">
-                            {% t "settings.address" %}
-                            <span class="setting-value" id="engineAddressStatus">{% t "settings.saved" %}</span>
-                        </label>
-                        <input class="setting-input" id="engineAddressInput" type="text" value="{{ runtime_settings.active_url|default:'' }}" placeholder="{% t "settings.engineAddressPlaceholder" %}">
-                        <p class="setting-note" id="engineAddressHint">{% t "settings.engineAddressHint" %}</p>
-                    </div>
-                    <div class="setting-group" id="engineApiKeyGroup">
-                        <label class="setting-label" for="engineApiKeyEnabled">
-                            {% t "settings.apiKey" %}
-                            <span class="setting-value" id="engineApiKeyStatus">{% t "settings.off" %}</span>
-                        </label>
-                        <label class="setting-switch-row" id="engineApiKeyToggleRow" for="engineApiKeyEnabled">
-                            <span class="setting-switch-text">{% t "settings.useSavedKey" %}</span>
-                            <span class="setting-switch-control">
-                                <input class="setting-switch-input" id="engineApiKeyEnabled" type="checkbox" {% if runtime_settings.active_has_api_key %}checked{% endif %}>
-                                <span class="setting-switch-slider" aria-hidden="true"></span>
-                            </span>
-                        </label>
-                        <input class="setting-input" id="engineApiKeyInput" type="password" placeholder="{% t "settings.pasteApiKey" %}" autocomplete="off">
-                        <p class="setting-note" id="engineApiKeyHint">{% t "settings.apiKeyHint" %}</p>
-                    </div>
+                <div class="setting-group" id="engineAddressGroup">
+                    <label class="setting-label" for="engineAddressInput">
+                        {% t "settings.address" %}
+                        <span class="setting-value" id="engineAddressStatus">{% t "settings.saved" %}</span>
+                    </label>
+                    <input class="setting-input" id="engineAddressInput" type="text" value="{{ runtime_settings.active_url|default:'' }}" placeholder="{% t "settings.engineAddressPlaceholder" %}">
+                    <p class="setting-note" id="engineAddressHint">{% t "settings.engineAddressHint" %}</p>
                 </div>
-            </div>
-
-            <div class="settings-divider" id="divider-connection"></div>
-
-            <div class="settings-section" id="group-model">
-                <div class="settings-section-header">
-                    {% t "settings.model" %}
-                    <svg class="chevron" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><use href="{% static 'img/ui/chevron-down-markup.svg' %}#icon"></use></svg>
+                <div class="setting-group" id="engineApiKeyGroup">
+                    <label class="setting-label" for="engineApiKeyEnabled">
+                        {% t "settings.apiKey" %}
+                        <span class="setting-value" id="engineApiKeyStatus">{% t "settings.off" %}</span>
+                    </label>
+                    <label class="setting-switch-row" id="engineApiKeyToggleRow" for="engineApiKeyEnabled">
+                        <span class="setting-switch-text">{% t "settings.useSavedKey" %}</span>
+                        <span class="setting-switch-control">
+                            <input class="setting-switch-input" id="engineApiKeyEnabled" type="checkbox" {% if runtime_settings.active_has_api_key %}checked{% endif %}>
+                            <span class="setting-switch-slider" aria-hidden="true"></span>
+                        </span>
+                    </label>
+                    <input class="setting-input" id="engineApiKeyInput" type="password" placeholder="{% t "settings.pasteApiKey" %}" autocomplete="off">
+                    <p class="setting-note" id="engineApiKeyHint">{% t "settings.apiKeyHint" %}</p>
                 </div>
-                <div class="settings-section-content">
+                <div class="setting-group">
+                    <label class="setting-label" for="modelSelector">{% t "settings.model" %}</label>
                     <div class="model-selector-wrap">
                         <select class="model-selector" id="modelSelector">
                             {% if models %}
@@ -238,16 +224,16 @@
                             {% endif %}
                         </select>
                     </div>
-                    <div class="setting-group" id="ollamaPresetGroup" style="display:none;">
-                        <label class="setting-label" for="ollamaPresetSelector">{% t "settings.preset" %}</label>
-                        <select class="model-selector" id="ollamaPresetSelector">
-                            <option value="">{% t "settings.default" %}</option>
-                        </select>
-                        <div class="preset-actions">
-                            <button class="preset-action-btn" id="ollamaPresetCreateBtn" type="button">{% t "settings.presetNew" %}</button>
-                            <button class="preset-action-btn" id="ollamaPresetRenameBtn" type="button">{% t "settings.presetRename" %}</button>
-                            <button class="preset-action-btn preset-action-btn-danger" id="ollamaPresetDeleteBtn" type="button">{% t "settings.presetDelete" %}</button>
-                        </div>
+                </div>
+                <div class="setting-group" id="ollamaPresetGroup" style="display:none;">
+                    <label class="setting-label" for="ollamaPresetSelector">{% t "settings.preset" %}</label>
+                    <select class="model-selector" id="ollamaPresetSelector">
+                        <option value="">{% t "settings.default" %}</option>
+                    </select>
+                    <div class="preset-actions">
+                        <button class="preset-action-btn" id="ollamaPresetCreateBtn" type="button">{% t "settings.presetNew" %}</button>
+                        <button class="preset-action-btn" id="ollamaPresetRenameBtn" type="button">{% t "settings.presetRename" %}</button>
+                        <button class="preset-action-btn preset-action-btn-danger" id="ollamaPresetDeleteBtn" type="button">{% t "settings.presetDelete" %}</button>
                     </div>
                 </div>
             </div>

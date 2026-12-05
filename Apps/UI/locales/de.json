@@ -52,7 +52,7 @@
     }
   },
   "tools": {
-    "requiresDocker": "Dieses Tool benötigt Docker.",
+    "requiresDocker": "Dieses Tool benötigt Docker",
     "refreshDocker": "Docker erneut prüfen",
     "unsupportedByModel": "Das Modell unterstützt keine Tools",
     "dockerRequiredShort": "Docker erforderlich"
@@ -162,17 +162,16 @@
     "modelSettings": "Modelleinstellungen",
     "collapse": "Einstellungen einklappen",
     "expand": "Einstellungen ausklappen",
-    "connection": "Verbindung",
     "engine": "Engine",
     "address": "Adresse",
     "saved": "Gespeichert",
     "engineAddressPlaceholder": "Engine-Adresse",
-    "engineAddressHint": "Endpunkt der ausgewählten Engine konfigurieren.",
+    "engineAddressHint": "Endpunkt der ausgewählten Engine konfigurieren",
     "apiKey": "API-Schlüssel",
     "off": "Aus",
     "useSavedKey": "Gespeicherten Schlüssel verwenden",
     "pasteApiKey": "API-Schlüssel einfügen",
-    "apiKeyHint": "Nur für gesicherte Endpunkte erforderlich.",
+    "apiKeyHint": "Nur für gesicherte Endpunkte erforderlich",
     "model": "Modell",
     "modelsLoadOnDemand": "Modelle werden bei Bedarf geladen",
     "visionModel": "Vision-Modell",
@@ -188,7 +187,7 @@
     "skills": "Fähigkeiten",
     "paramInfo": "Parameterdetails",
     "systemPrompt": "System-Prompt",
-    "systemPromptPlaceholder": "z. B. „Nur in Reimen antworten“",
+    "systemPromptPlaceholder": "Rolle, Ton oder Antwortformat des Modells festlegen",
     "load": "Laden",
     "customFields": "Benutzerdefinierte Felder",
     "settings": "Einstellungen",
@@ -389,23 +388,23 @@
     },
     "num_ctx": {
       "label": "Kontextlänge",
-      "note": "Kontextfenster in Token."
+      "note": "Kontextfenster in Token"
     },
     "num_predict": {
       "label": "Max. Ausgabe-Token",
-      "note": "Maximale Anzahl generierter Token."
+      "note": "Maximale Anzahl generierter Token"
     },
     "numa": {
       "label": "NUMA",
-      "note": "NUMA-bewusste Speicherplatzierung."
+      "note": "NUMA-bewusste Speicherplatzierung"
     },
     "num_batch": {
       "label": "Batch-Größe",
-      "note": "Batch-Größe für Prompts."
+      "note": "Batch-Größe für Prompts"
     },
     "num_gpu": {
       "label": "GPU-Schichten",
-      "note": "Auf die GPU ausgelagerte Schichten."
+      "note": "Auf die GPU ausgelagerte Schichten"
     },
     "main_gpu": {
       "label": "Haupt-GPU",
@@ -413,31 +412,31 @@
     },
     "low_vram": {
       "label": "Wenig VRAM",
-      "note": "Geringerer VRAM-Verbrauch."
+      "note": "Geringerer VRAM-Verbrauch"
     },
     "f16_kv": {
       "label": "FP16-KV-Cache verwenden",
-      "note": "FP16-KV-Cache verwenden."
+      "note": "FP16-KV-Cache verwenden"
     },
     "logits_all": {
       "label": "Vollständige Logits zurückgeben",
-      "note": "Logits für alle Token zurückgeben."
+      "note": "Logits für alle Token zurückgeben"
     },
     "vocab_only": {
       "label": "Nur Vokabular",
-      "note": "Nur Vokabular laden."
+      "note": "Nur Vokabular laden"
     },
     "use_mmap": {
       "label": "Memory Map verwenden",
-      "note": "Memory Mapping verwenden."
+      "note": "Memory Mapping verwenden"
     },
     "use_mlock": {
       "label": "Memory Lock verwenden",
-      "note": "Modellseiten im RAM sperren."
+      "note": "Modellseiten im RAM sperren"
     },
     "embedding_only": {
       "label": "Nur Embeddings",
-      "note": "Nur Embeddings laden."
+      "note": "Nur Embeddings laden"
     },
     "num_thread": {
       "label": "CPU-Threads",
@@ -445,11 +444,11 @@
     },
     "num_keep": {
       "label": "Prompt-Token behalten",
-      "note": "-1 behält alle, 0 ist automatisch."
+      "note": "-1 behält alle, 0 ist automatisch"
     },
     "seed": {
       "label": "Seed",
-      "note": "Deterministischer Seed."
+      "note": "Deterministischer Seed"
     },
     "top_p": {
       "label": "Top P"
@@ -468,7 +467,7 @@
     },
     "tfs_z": {
       "label": "TFS Z",
-      "note": "Tail-Free-Sampling."
+      "note": "Tail-Free-Sampling"
     },
     "typical_p": {
       "label": "Typical P"
@@ -496,19 +495,19 @@
     },
     "top_logprobs": {
       "label": "Top Logprobs",
-      "note": "Alternative Token-Logprobs."
+      "note": "Alternative Token-Logprobs"
     },
     "keep_alive": {
       "label": "Keep Alive",
-      "note": "Wie lange das Modell geladen bleibt."
+      "note": "Wie lange das Modell geladen bleibt"
     },
     "format": {
       "label": "Antwortformat",
-      "note": "JSON-Modus oder JSON-Schema."
+      "note": "JSON-Modus oder JSON-Schema"
     },
     "penalize_newline": {
       "label": "Zeilenumbrüche bestrafen",
-      "note": "Zeilenumbruch-Token ebenfalls bestrafen."
+      "note": "Zeilenumbruch-Token ebenfalls bestrafen"
     },
     "maxTokens": {
       "label": "Max. Ausgabe-Token"

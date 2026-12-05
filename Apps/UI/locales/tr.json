@@ -52,7 +52,7 @@
     }
   },
   "tools": {
-    "requiresDocker": "Bu araç Docker gerektirir.",
+    "requiresDocker": "Bu araç Docker gerektirir",
     "refreshDocker": "Docker'ı yeniden denetle",
     "unsupportedByModel": "Model araçları desteklemiyor",
     "dockerRequiredShort": "Docker gerekli"
@@ -162,17 +162,16 @@
     "modelSettings": "Model Ayarları",
     "collapse": "Ayarları daralt",
     "expand": "Ayarları genişlet",
-    "connection": "Bağlantı",
     "engine": "Motor",
     "address": "Adres",
     "saved": "Kaydedildi",
     "engineAddressPlaceholder": "Motor adresi",
-    "engineAddressHint": "Seçili motor uç noktasını yapılandırın.",
+    "engineAddressHint": "Seçili motor uç noktasını yapılandırın",
     "apiKey": "API Anahtarı",
     "off": "Kapalı",
     "useSavedKey": "Kayıtlı anahtarı kullan",
     "pasteApiKey": "API anahtarını yapıştır",
-    "apiKeyHint": "Yalnızca güvenli uç noktalar için gereklidir.",
+    "apiKeyHint": "Yalnızca güvenli uç noktalar için gereklidir",
     "model": "Model",
     "modelsLoadOnDemand": "Modeller isteğe bağlı yüklenir",
     "visionModel": "Görü modeli",
@@ -188,7 +187,7 @@
     "skills": "Beceriler",
     "paramInfo": "Parametre ayrıntıları",
     "systemPrompt": "Sistem İstemi",
-    "systemPromptPlaceholder": "ör. \"Yalnızca kafiyeli yanıt ver\"",
+    "systemPromptPlaceholder": "Modelin rolünü, yanıt üslubunu veya biçimini belirleyin",
     "load": "Yükle",
     "customFields": "Özel Alanlar",
     "settings": "Ayarlar",
@@ -389,23 +388,23 @@
     },
     "num_ctx": {
       "label": "Bağlam Uzunluğu",
-      "note": "Jeton cinsinden bağlam penceresi."
+      "note": "Jeton cinsinden bağlam penceresi"
     },
     "num_predict": {
       "label": "Maks. Çıktı Jetonu",
-      "note": "Üretilebilecek maksimum jeton sayısı."
+      "note": "Üretilebilecek maksimum jeton sayısı"
     },
     "numa": {
       "label": "NUMA",
-      "note": "NUMA uyumlu bellek yerleşimi."
+      "note": "NUMA uyumlu bellek yerleşimi"
     },
     "num_batch": {
       "label": "Toplu İş Boyutu",
-      "note": "İstem toplu iş boyutu."
+      "note": "İstem toplu iş boyutu"
     },
     "num_gpu": {
       "label": "GPU Katmanları",
-      "note": "GPU'ya aktarılan katmanlar."
+      "note": "GPU'ya aktarılan katmanlar"
     },
     "main_gpu": {
       "label": "Ana GPU",
@@ -413,31 +412,31 @@
     },
     "low_vram": {
       "label": "Düşük VRAM",
-      "note": "Daha düşük VRAM kullanımı."
+      "note": "Daha düşük VRAM kullanımı"
     },
     "f16_kv": {
       "label": "FP16 KV Önbelleği Kullan",
-      "note": "FP16 KV önbelleği kullan."
+      "note": "FP16 KV önbelleği kullan"
     },
     "logits_all": {
       "label": "Tam Logit Döndür",
-      "note": "Tüm jetonlar için logit döndür."
+      "note": "Tüm jetonlar için logit döndür"
     },
     "vocab_only": {
       "label": "Yalnızca Sözlük",
-      "note": "Yalnızca sözlük yükleme."
+      "note": "Yalnızca sözlük yükleme"
     },
     "use_mmap": {
       "label": "Bellek Eşlemesi Kullan",
-      "note": "Bellek eşlemesi kullan."
+      "note": "Bellek eşlemesi kullan"
     },
     "use_mlock": {
       "label": "Bellek Kilidi Kullan",
-      "note": "Model sayfalarını RAM'de kilitle."
+      "note": "Model sayfalarını RAM'de kilitle"
     },
     "embedding_only": {
       "label": "Yalnızca Gömme",
-      "note": "Yalnızca gömme yükleme."
+      "note": "Yalnızca gömme yükleme"
     },
     "num_thread": {
       "label": "CPU İş Parçacıkları",
@@ -445,11 +444,11 @@
     },
     "num_keep": {
       "label": "İstem Jetonlarını Koru",
-      "note": "-1 hepsini korur, 0 otomatiktir."
+      "note": "-1 hepsini korur, 0 otomatiktir"
     },
     "seed": {
       "label": "Tohum",
-      "note": "Deterministik tohum."
+      "note": "Deterministik tohum"
     },
     "top_p": {
       "label": "Top P"
@@ -468,7 +467,7 @@
     },
     "tfs_z": {
       "label": "TFS Z",
-      "note": "Kuyruksuz örnekleme."
+      "note": "Kuyruksuz örnekleme"
     },
     "typical_p": {
       "label": "Typical P"
@@ -496,19 +495,19 @@
     },
     "top_logprobs": {
       "label": "Top Logprobs",
-      "note": "Alternatif jeton logprobs değerleri."
+      "note": "Alternatif jeton logprobs değerleri"
     },
     "keep_alive": {
       "label": "Canlı Tut",
-      "note": "Modelin yüklü kalma süresi."
+      "note": "Modelin yüklü kalma süresi"
     },
     "format": {
       "label": "Yanıt Biçimi",
-      "note": "JSON modu veya JSON şeması."
+      "note": "JSON modu veya JSON şeması"
     },
     "penalize_newline": {
       "label": "Satır Sonunu Cezalandır",
-      "note": "Satır sonu jetonlarını da cezalandır."
+      "note": "Satır sonu jetonlarını da cezalandır"
     },
     "maxTokens": {
       "label": "Maks. Çıktı Jetonu"

@@ -52,7 +52,7 @@
     }
   },
   "tools": {
-    "requiresDocker": "इस टूल के लिए Docker आवश्यक है।",
+    "requiresDocker": "इस टूल के लिए Docker आवश्यक है",
     "refreshDocker": "Docker फिर से जाँचें",
     "unsupportedByModel": "यह मॉडल टूल का समर्थन नहीं करता",
     "dockerRequiredShort": "Docker आवश्यक"
@@ -162,17 +162,16 @@
     "modelSettings": "मॉडल सेटिंग्स",
     "collapse": "सेटिंग्स संक्षिप्त करें",
     "expand": "सेटिंग्स विस्तृत करें",
-    "connection": "कनेक्शन",
     "engine": "इंजन",
     "address": "पता",
     "saved": "सहेजा गया",
     "engineAddressPlaceholder": "इंजन पता",
-    "engineAddressHint": "चयनित इंजन एंडपॉइंट कॉन्फ़िगर करें।",
+    "engineAddressHint": "चयनित इंजन एंडपॉइंट कॉन्फ़िगर करें",
     "apiKey": "API कुंजी",
     "off": "बंद",
     "useSavedKey": "सहेजी कुंजी उपयोग करें",
     "pasteApiKey": "API कुंजी चिपकाएँ",
-    "apiKeyHint": "केवल सुरक्षित एंडपॉइंट के लिए आवश्यक।",
+    "apiKeyHint": "केवल सुरक्षित एंडपॉइंट के लिए आवश्यक",
     "model": "मॉडल",
     "modelsLoadOnDemand": "मॉडल आवश्यकता पर लोड होते हैं",
     "visionModel": "विज़न मॉडल",
@@ -188,7 +187,7 @@
     "skills": "कौशल",
     "paramInfo": "पैरामीटर विवरण",
     "systemPrompt": "सिस्टम प्रॉम्प्ट",
-    "systemPromptPlaceholder": "उदा. \"केवल तुकबंदी में उत्तर दें\"",
+    "systemPromptPlaceholder": "मॉडल की भूमिका, जवाब देने का लहजा या जवाब का प्रारूप तय करें",
     "load": "लोड करें",
     "customFields": "कस्टम फ़ील्ड",
     "settings": "सेटिंग्स",
@@ -389,23 +388,23 @@
     },
     "num_ctx": {
       "label": "संदर्भ लंबाई",
-      "note": "टोकन में संदर्भ विंडो।"
+      "note": "टोकन में संदर्भ विंडो"
     },
     "num_predict": {
       "label": "अधिकतम आउटपुट टोकन",
-      "note": "अधिकतम उत्पन्न टोकन।"
+      "note": "अधिकतम उत्पन्न टोकन"
     },
     "numa": {
       "label": "NUMA",
-      "note": "NUMA-जागरूक मेमोरी प्लेसमेंट।"
+      "note": "NUMA-जागरूक मेमोरी प्लेसमेंट"
     },
     "num_batch": {
       "label": "बैच आकार",
-      "note": "प्रॉम्प्ट बैच आकार।"
+      "note": "प्रॉम्प्ट बैच आकार"
     },
     "num_gpu": {
       "label": "GPU परतें",
-      "note": "GPU पर ऑफ़लोड की गई परतें।"
+      "note": "GPU पर ऑफ़लोड की गई परतें"
     },
     "main_gpu": {
       "label": "मुख्य GPU",
@@ -413,31 +412,31 @@
     },
     "low_vram": {
       "label": "कम VRAM",
-      "note": "कम VRAM उपयोग।"
+      "note": "कम VRAM उपयोग"
     },
     "f16_kv": {
       "label": "FP16 KV कैश उपयोग करें",
-      "note": "FP16 KV कैश उपयोग करें।"
+      "note": "FP16 KV कैश उपयोग करें"
     },
     "logits_all": {
       "label": "पूर्ण लॉजिट्स लौटाएँ",
-      "note": "सभी टोकन के लिए लॉजिट्स लौटाएँ।"
+      "note": "सभी टोकन के लिए लॉजिट्स लौटाएँ"
     },
     "vocab_only": {
       "label": "केवल शब्दावली",
-      "note": "केवल शब्दावली लोड।"
+      "note": "केवल शब्दावली लोड"
     },
     "use_mmap": {
       "label": "मेमोरी मैप उपयोग करें",
-      "note": "मेमोरी मैपिंग उपयोग करें।"
+      "note": "मेमोरी मैपिंग उपयोग करें"
     },
     "use_mlock": {
       "label": "मेमोरी लॉक उपयोग करें",
-      "note": "मॉडल पेज RAM में लॉक करें।"
+      "note": "मॉडल पेज RAM में लॉक करें"
     },
     "embedding_only": {
       "label": "केवल एम्बेडिंग",
-      "note": "केवल एम्बेडिंग लोड।"
+      "note": "केवल एम्बेडिंग लोड"
     },
     "num_thread": {
       "label": "CPU थ्रेड",
@@ -445,11 +444,11 @@
     },
     "num_keep": {
       "label": "प्रॉम्प्ट टोकन रखें",
-      "note": "-1 सभी रखता है, 0 स्वचालित है।"
+      "note": "-1 सभी रखता है, 0 स्वचालित है"
     },
     "seed": {
       "label": "सीड",
-      "note": "निर्धारक सीड।"
+      "note": "निर्धारक सीड"
     },
     "top_p": {
       "label": "Top P"
@@ -468,7 +467,7 @@
     },
     "tfs_z": {
       "label": "TFS Z",
-      "note": "टेल-फ्री सैंपलिंग।"
+      "note": "टेल-फ्री सैंपलिंग"
     },
     "typical_p": {
       "label": "Typical P"
@@ -496,19 +495,19 @@
     },
     "top_logprobs": {
       "label": "Top Logprobs",
-      "note": "वैकल्पिक टोकन logprobs।"
+      "note": "वैकल्पिक टोकन logprobs"
     },
     "keep_alive": {
       "label": "Keep Alive",
-      "note": "मॉडल कितने समय तक लोड रखना है।"
+      "note": "मॉडल कितने समय तक लोड रखना है"
     },
     "format": {
       "label": "प्रतिक्रिया प्रारूप",
-      "note": "JSON मोड या JSON स्कीमा।"
+      "note": "JSON मोड या JSON स्कीमा"
     },
     "penalize_newline": {
       "label": "नई पंक्ति दंडित करें",
-      "note": "नई पंक्ति टोकन पर भी दंड।"
+      "note": "नई पंक्ति टोकन पर भी दंड"
     },
     "maxTokens": {
       "label": "अधिकतम आउटपुट टोकन"

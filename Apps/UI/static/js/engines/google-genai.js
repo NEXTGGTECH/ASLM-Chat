@@ -10,7 +10,7 @@ export const googleGenAiAdapter = {
   apiKeyKey: 'google_genai_api_key',
   // Gemini always needs an API key, so show the key field without an on/off toggle.
   apiKeyRequired: true,
-  addressHint: 'Gemini uses generativelanguage.googleapis.com.',
+  addressHint: 'Gemini uses generativelanguage.googleapis.com',
   supportsPresets: true,
   presetApiBase: '/api/google_genai_presets',
 

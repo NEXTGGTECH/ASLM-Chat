@@ -21,7 +21,7 @@ export const ollamaServiceAdapter = {
   aliases: ['ollama', 'ollama-service'],
   addressKey: null,
   apiKeyKey: null,
-  addressHint: 'Ollama uses the local service managed by ASLM.',
+  addressHint: 'Ollama uses the local service managed by ASLM',
   supportsPresets: true,
   presetApiBase: '/api/ollama_presets',
 

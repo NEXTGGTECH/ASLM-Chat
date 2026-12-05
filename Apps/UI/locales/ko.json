@@ -44,7 +44,7 @@
     }
   },
   "tools": {
-    "requiresDocker": "이 도구에는 Docker가 필요합니다.",
+    "requiresDocker": "이 도구에는 Docker가 필요합니다",
     "refreshDocker": "Docker 다시 확인",
     "unsupportedByModel": "이 모델은 도구를 지원하지 않습니다",
     "dockerRequiredShort": "Docker 필요"
@@ -154,17 +154,16 @@
     "modelSettings": "모델 설정",
     "collapse": "설정 접기",
     "expand": "설정 펼치기",
-    "connection": "연결",
     "engine": "엔진",
     "address": "주소",
     "saved": "저장됨",
     "engineAddressPlaceholder": "엔진 주소",
-    "engineAddressHint": "선택한 엔진 엔드포인트를 구성합니다.",
+    "engineAddressHint": "선택한 엔진 엔드포인트를 구성합니다",
     "apiKey": "API 키",
     "off": "끔",
     "useSavedKey": "저장된 키 사용",
     "pasteApiKey": "API 키 붙여넣기",
-    "apiKeyHint": "보안 엔드포인트에서만 필요합니다.",
+    "apiKeyHint": "보안 엔드포인트에서만 필요합니다",
     "model": "모델",
     "modelsLoadOnDemand": "모델은 필요 시 로드됩니다",
     "visionModel": "비전 모델",
@@ -180,7 +179,7 @@
     "skills": "스킬",
     "paramInfo": "매개변수 세부 정보",
     "systemPrompt": "시스템 프롬프트",
-    "systemPromptPlaceholder": "예: \"항상 운율로만 답하기\"",
+    "systemPromptPlaceholder": "모델의 역할, 답변의 말투 또는 형식을 지정하세요",
     "load": "불러오기",
     "customFields": "사용자 정의 필드",
     "settings": "설정",
@@ -381,67 +380,67 @@
     },
     "num_ctx": {
       "label": "컨텍스트 길이",
-      "note": "토큰 단위의 컨텍스트 창 크기입니다."
+      "note": "토큰 단위의 컨텍스트 창 크기입니다"
     },
     "num_predict": {
       "label": "최대 출력 토큰",
-      "note": "생성할 수 있는 최대 토큰 수입니다."
+      "note": "생성할 수 있는 최대 토큰 수입니다"
     },
     "numa": {
       "label": "NUMA",
-      "note": "NUMA 인식 메모리 배치입니다."
+      "note": "NUMA 인식 메모리 배치입니다"
     },
     "num_batch": {
       "label": "배치 크기",
-      "note": "프롬프트 배치 크기입니다."
+      "note": "프롬프트 배치 크기입니다"
     },
     "num_gpu": {
       "label": "GPU 레이어",
-      "note": "GPU로 오프로드할 레이어 수입니다."
+      "note": "GPU로 오프로드할 레이어 수입니다"
     },
     "main_gpu": {
       "label": "주 GPU",
-      "note": "기본 GPU입니다."
+      "note": "기본 GPU입니다"
     },
     "low_vram": {
       "label": "낮은 VRAM",
-      "note": "VRAM 사용량을 줄입니다."
+      "note": "VRAM 사용량을 줄입니다"
     },
     "f16_kv": {
       "label": "FP16 KV 캐시 사용",
-      "note": "FP16 KV 캐시를 사용합니다."
+      "note": "FP16 KV 캐시를 사용합니다"
     },
     "logits_all": {
       "label": "전체 Logits 반환",
-      "note": "모든 토큰에 대한 logits를 반환합니다."
+      "note": "모든 토큰에 대한 logits를 반환합니다"
     },
     "vocab_only": {
       "label": "어휘만",
-      "note": "어휘만 로드합니다."
+      "note": "어휘만 로드합니다"
     },
     "use_mmap": {
       "label": "메모리 맵 사용",
-      "note": "메모리 매핑을 사용합니다."
+      "note": "메모리 매핑을 사용합니다"
     },
     "use_mlock": {
       "label": "메모리 잠금 사용",
-      "note": "모델 페이지를 RAM에 고정합니다."
+      "note": "모델 페이지를 RAM에 고정합니다"
     },
     "embedding_only": {
       "label": "임베딩만",
-      "note": "임베딩만 로드합니다."
+      "note": "임베딩만 로드합니다"
     },
     "num_thread": {
       "label": "CPU 스레드",
-      "note": "CPU 스레드 수입니다."
+      "note": "CPU 스레드 수입니다"
     },
     "num_keep": {
       "label": "프롬프트 토큰 유지",
-      "note": "-1은 모두 유지, 0은 자동입니다."
+      "note": "-1은 모두 유지, 0은 자동입니다"
     },
     "seed": {
       "label": "시드",
-      "note": "결정론적 시드입니다."
+      "note": "결정론적 시드입니다"
     },
     "top_p": {
       "label": "Top P"
@@ -460,7 +459,7 @@
     },
     "tfs_z": {
       "label": "TFS Z",
-      "note": "테일 프리 샘플링입니다."
+      "note": "테일 프리 샘플링입니다"
     },
     "typical_p": {
       "label": "Typical P"
@@ -488,19 +487,19 @@
     },
     "top_logprobs": {
       "label": "Top Logprobs",
-      "note": "대체 토큰 logprobs입니다."
+      "note": "대체 토큰 logprobs입니다"
     },
     "keep_alive": {
       "label": "Keep Alive",
-      "note": "모델을 메모리에 유지하는 시간입니다."
+      "note": "모델을 메모리에 유지하는 시간입니다"
     },
     "format": {
       "label": "응답 형식",
-      "note": "JSON 모드 또는 JSON 스키마입니다."
+      "note": "JSON 모드 또는 JSON 스키마입니다"
     },
     "penalize_newline": {
       "label": "줄바꿈 페널티",
-      "note": "줄바꿈 토큰에도 페널티를 적용합니다."
+      "note": "줄바꿈 토큰에도 페널티를 적용합니다"
     },
     "maxTokens": {
       "label": "최대 출력 토큰"

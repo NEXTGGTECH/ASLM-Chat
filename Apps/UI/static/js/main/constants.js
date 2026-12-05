@@ -50,7 +50,7 @@ export const PARAMETER_DEFINITIONS = {
     step: 128,
     decimals: 0,
     fallback: 32768,
-    note: 'Context window in tokens.'
+    note: 'Context window in tokens'
   },
   num_predict: {
     label: 'Max Output Tokens',
@@ -62,7 +62,7 @@ export const PARAMETER_DEFINITIONS = {
     step: 128,
     decimals: 0,
     fallback: 8192,
-    note: 'Maximum generated tokens.'
+    note: 'Maximum generated tokens'
   },
   numa: {
     label: 'NUMA',
@@ -70,7 +70,7 @@ export const PARAMETER_DEFINITIONS = {
     group: 'load',
     engines: ['ollama-service'],
     fallback: false,
-    note: 'NUMA-aware memory placement.'
+    note: 'NUMA-aware memory placement'
   },
   num_batch: {
     label: 'Batch Size',
@@ -82,7 +82,7 @@ export const PARAMETER_DEFINITIONS = {
     step: 1,
     decimals: 0,
     fallback: null,
-    note: 'Prompt batch size.'
+    note: 'Prompt batch size'
   },
   num_gpu: {
     label: 'GPU Layers',
@@ -94,7 +94,7 @@ export const PARAMETER_DEFINITIONS = {
     step: 1,
     decimals: 0,
     fallback: null,
-    note: 'Layers offloaded to GPU.'
+    note: 'Layers offloaded to GPU'
   },
   main_gpu: {
     label: 'Main GPU',
@@ -118,7 +118,7 @@ export const PARAMETER_DEFINITIONS = {
     group: 'load',
     engines: ['ollama-service'],
     fallback: false,
-    note: 'Lower VRAM usage.'
+    note: 'Lower VRAM usage'
   },
   f16_kv: {
     label: 'Use FP16 KV Cache',
@@ -126,7 +126,7 @@ export const PARAMETER_DEFINITIONS = {
     group: 'load',
     engines: ['ollama-service'],
     fallback: false,
-    note: 'Use FP16 KV cache.'
+    note: 'Use FP16 KV cache'
   },
   logits_all: {
     label: 'Return Full Logits',
@@ -134,7 +134,7 @@ export const PARAMETER_DEFINITIONS = {
     group: 'load',
     engines: ['ollama-service'],
     fallback: false,
-    note: 'Return logits for all tokens.'
+    note: 'Return logits for all tokens'
   },
   vocab_only: {
     label: 'Vocabulary Only',
@@ -142,7 +142,7 @@ export const PARAMETER_DEFINITIONS = {
     group: 'load',
     engines: ['ollama-service'],
     fallback: false,
-    note: 'Vocabulary-only load.'
+    note: 'Vocabulary-only load'
   },
   use_mmap: {
     label: 'Use Memory Map',
@@ -150,7 +150,7 @@ export const PARAMETER_DEFINITIONS = {
     group: 'load',
     engines: ['ollama-service'],
     fallback: false,
-    note: 'Use memory mapping.'
+    note: 'Use memory mapping'
   },
   use_mlock: {
     label: 'Use Memory Lock',
@@ -158,7 +158,7 @@ export const PARAMETER_DEFINITIONS = {
     group: 'load',
     engines: ['ollama-service'],
     fallback: false,
-    note: 'Lock model pages in RAM.'
+    note: 'Lock model pages in RAM'
   },
   embedding_only: {
     label: 'Embedding Only',
@@ -166,7 +166,7 @@ export const PARAMETER_DEFINITIONS = {
     group: 'load',
     engines: ['ollama-service'],
     fallback: false,
-    note: 'Embedding-only load.'
+    note: 'Embedding-only load'
   },
   num_thread: {
     label: 'CPU Threads',
@@ -190,7 +190,7 @@ export const PARAMETER_DEFINITIONS = {
     step: 1,
     decimals: 0,
     fallback: 0,
-    note: '-1 keeps all, 0 is automatic.'
+    note: '-1 keeps all, 0 is automatic'
   },
   seed: {
     label: 'Seed',
@@ -202,7 +202,7 @@ export const PARAMETER_DEFINITIONS = {
     step: 1,
     decimals: 0,
     fallback: null,
-    note: 'Deterministic seed.'
+    note: 'Deterministic seed'
   },
   top_p: {
     label: 'Top P',
@@ -269,7 +269,7 @@ export const PARAMETER_DEFINITIONS = {
     step: 0.01,
     decimals: 2,
     fallback: 1.0,
-    note: 'Tail-free sampling.'
+    note: 'Tail-free sampling'
   },
   typical_p: {
     label: 'Typical P',
@@ -363,7 +363,7 @@ export const PARAMETER_DEFINITIONS = {
     step: 1,
     decimals: 0,
     fallback: 0,
-    note: 'Alternative token logprobs.'
+    note: 'Alternative token logprobs'
   },
   keep_alive: {
     label: 'Keep Alive',
@@ -371,7 +371,7 @@ export const PARAMETER_DEFINITIONS = {
     group: 'load',
     engines: ['ollama-service'],
     fallback: '',
-    note: 'How long to keep the model loaded.',
+    note: 'How long to keep the model loaded',
     example: '5m, 30s, 1h, -1'
   },
   format: {
@@ -380,7 +380,7 @@ export const PARAMETER_DEFINITIONS = {
     group: 'advanced',
     engines: ['ollama-service'],
     fallback: null,
-    note: 'JSON mode or JSON schema.'
+    note: 'JSON mode or JSON schema'
   },
   penalize_newline: {
     label: 'Penalize Newline',
@@ -388,7 +388,7 @@ export const PARAMETER_DEFINITIONS = {
     group: 'advanced',
     engines: ['ollama-service'],
     fallback: false,
-    note: 'Penalize newline tokens too.'
+    note: 'Penalize newline tokens too'
   },
 
   // LM Studio parameters.
@@ -581,7 +581,7 @@ export const PARAMETER_DEFINITIONS = {
     step: 128,
     decimals: 0,
     fallback: 4096,
-    note: 'Maximum generated tokens.'
+    note: 'Maximum generated tokens'
   },
   n: {
     label: 'Candidates',

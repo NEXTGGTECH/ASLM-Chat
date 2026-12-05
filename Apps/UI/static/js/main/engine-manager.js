@@ -208,7 +208,7 @@ export function createEngineManager(context, dependencies) {
     const hasStoredApiKey = hasApiKeySupport && hasStoredEngineApiKey(adapter.id);
 
     dom.$engineAddressGroup.toggle(hasEditableAddress);
-    dom.$engineAddressHint.text(adapter.addressHint || 'Configure the selected engine endpoint.');
+    dom.$engineAddressHint.text(adapter.addressHint || t('settings.engineAddressHint'));
     dom.$engineApiKeyGroup.toggle(hasApiKeySupport);
 
     if (!hasEditableAddress) {
