@@ -101,9 +101,21 @@ export function isLocalHostname(hostname) {
 
 
 // Formatting helpers.
-// Format one timestamp in chat-friendly HH:MM form.
-export function timeNow(dateInput) {
-  const date = dateInput ? new Date(dateInput) : new Date();
+// Format an assistant timestamp with the local date when the message predates today.
+export function timeNow(dateInput, includePastDate = false) {
+  const now = new Date();
+  const date = dateInput ? new Date(dateInput) : now;
+  if (includePastDate) {
+    const hours = String(date.getHours()).padStart(2, '0');
+    const minutes = String(date.getMinutes()).padStart(2, '0');
+    const time = `${hours}:${minutes}`;
+    if (date.toDateString() === now.toDateString()) {
+      return time;
+    }
+    const day = String(date.getDate()).padStart(2, '0');
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    return `${time} ${day}.${month}.${date.getFullYear()}`;
+  }
   return date.toLocaleTimeString(intlLocaleTag(), { hour: '2-digit', minute: '2-digit' });
 }
 

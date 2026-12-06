@@ -524,6 +524,9 @@ export function createChatController(context, dependencies) {
                   return;
                 }
                 generation.status = update.status;
+                if (update.assistant) {
+                  messagesUi.updateAssistantHeader($assistantRow, update.assistant);
+                }
                 if (update.status === 'running') {
                   $assistantRow.show();
                   messagesUi.setQueuedMessageState($userRow, false);
@@ -683,8 +686,9 @@ export function createChatController(context, dependencies) {
         messageId: generation.user_message_id,
         queued: generation.status === 'queued'
       });
-      const $assistantRow = messagesUi.appendMessage('assistant', '', [], null, {
+      const $assistantRow = messagesUi.appendMessage('assistant', '', [], accepted.assistant?.created_at, {
         messageId: generation.assistant_message_id,
+        assistant: accepted.assistant,
         generation
       });
       $assistantRow.data('reasoningModeEnabled', requestWantsReasoning(payload.options));
@@ -1362,6 +1366,7 @@ export function createChatController(context, dependencies) {
             reasoningMode: message.reasoning_mode === true,
             messageId: message.id,
             branchLinks: message.branch_links || [],
+            assistant: message.role === 'assistant' ? message : null,
             generation: message.generation
           }
         };

@@ -26,6 +26,7 @@ from django.utils import timezone
 
 from API import llm_api, mcp as tool_registry
 from API import ollama as ollama_api
+from API.generation_metrics import GenerationMetrics
 from Apps.Data import model_capabilities
 from Apps.Data.ollama_presets import get_ollama_preset_payload
 from Apps.Data.lms_presets import get_lms_preset_payload
@@ -2172,6 +2173,16 @@ def _message_has_reasoning_segments(message: Message) -> bool:
     )
 
 
+# Return the committed identity used by both queued and completed assistant rows.
+def _serialize_assistant_header(message: Message) -> dict[str, Any]:
+    return {
+        "created_at": message.created_at.isoformat(),
+        "engine": message.engine_id,
+        "engine_label": _get_engine_label(message.engine_id),
+        "model": message.model_name,
+    }
+
+
 # Serialize one stored message into the frontend payload, including its activity segments,
 # attachments and the image list derived from them.
 def _serialize_message(message: Message, *, include_attachment_data: bool = True) -> dict[str, Any]:
@@ -2181,6 +2192,10 @@ def _serialize_message(message: Message, *, include_attachment_data: bool = True
         "content": message.content,
         "created_at": message.created_at.isoformat(),
     }
+    if message.role == "assistant":
+        payload.update(_serialize_assistant_header(message))
+        if message.generation_metrics:
+            payload["generation_metrics"] = message.generation_metrics
 
     # Activity segments are only present for assistant messages with a stored transcript.
     activity_segments = _build_activity_segments(message)
@@ -4591,6 +4606,8 @@ def _stream_chat_response(
     recorded_visible_parts = 0
     recorded_thinking_parts = 0
     usage_snapshot: dict[str, Any] = {}
+    metrics = job.metrics if job is not None else GenerationMetrics()
+    initial_round_count = len(metrics.rounds)
     is_thinking = False
     failed = False
     restart_after_stream_compression = False
@@ -4795,7 +4812,8 @@ def _stream_chat_response(
         llm_api.prepare_runtime(engine)
         if job is not None and job.cancelled.is_set():
             return
-        response_iterator = llm_api.generate(**generate_kwargs)
+        metrics_kwargs = {"metrics": metrics} if persist_messages else {}
+        response_iterator = llm_api.generate(**generate_kwargs, **metrics_kwargs)
         for chunk in response_iterator:
             if job is not None and job.cancelled.is_set():
                 break
@@ -5039,7 +5057,8 @@ def _stream_chat_response(
             if should_persist_message:
                 assistant_message_record.content = visible_content
                 assistant_message_record.llm_transcript = transcript_entries
-                assistant_message_record.save(update_fields=["content", "llm_transcript"])
+                assistant_message_record.generation_metrics = metrics.snapshot()
+                assistant_message_record.save(update_fields=["content", "llm_transcript", "generation_metrics"])
 
                 # Bump chat ordering so sidebar reflects the latest activity.
                 Chat.objects.filter(pk=chat.pk).update(updated_at=timezone.now())
@@ -5049,6 +5068,14 @@ def _stream_chat_response(
 
         # Record the reported token usage of this chat together with the measured chars-per-token
         # ratio, then log the completion.
+        if len(metrics.rounds) > initial_round_count:
+            latest_usage = metrics.rounds[-1].usage
+            for metric, context_key in (
+                ("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens"),
+                ("total_tokens", "total_tokens"),
+            ):
+                if metric in latest_usage:
+                    usage_snapshot[context_key] = latest_usage[metric]
         duration_seconds = time.perf_counter() - started_at
         if usage_snapshot and tracking_id:
             prompt_tokens_observed = _coerce_positive_int(usage_snapshot.get("prompt_tokens"))

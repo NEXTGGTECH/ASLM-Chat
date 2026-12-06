@@ -40,6 +40,9 @@ class Message(models.Model):
     # Ordered list of LLM transcript entries (tool calls, uploaded file context and similar) replayed
     # into later prompts.
     llm_transcript = models.JSONField(default=list, blank=True)
+    engine_id = models.CharField(max_length=32, blank=True, default="")
+    model_name = models.CharField(max_length=255, blank=True, default="")
+    generation_metrics = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     # Configure chronological message ordering.

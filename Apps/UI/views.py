@@ -72,6 +72,7 @@ from Apps.API.views import (
     _resolve_request_engine_or_response,
     _resolve_tool_servers,
     _selected_tools_include_sandbox,
+    _serialize_assistant_header,
     _serialize_message,
     _serialize_tool_call_marker,
     _serialize_tool_result_marker,
@@ -966,7 +967,12 @@ def _generation_payload(record: ChatGeneration) -> dict[str, Any]:
 # Return the committed chat and turn IDs even if the submitting page missed its first acknowledgement.
 def _generation_ack(record: ChatGeneration) -> dict[str, Any]:
     chat = record.user_message.chat
-    return {"chat_id": str(chat.pk), "title": chat.title, "generation": _generation_payload(record)}
+    return {
+        "chat_id": str(chat.pk),
+        "title": chat.title,
+        "generation": _generation_payload(record),
+        "assistant": _serialize_assistant_header(record.assistant_message),
+    }
 
 
 # Commit a UI turn and its reply placeholder before any network-bound preparation starts.
@@ -1013,7 +1019,10 @@ def _submit_chat_generation(data: dict[str, Any], engine: str, *, regenerate_cha
             _store_message_attachments(user_message, attachments)
 
         # Reserve the assistant's position now so queued turns keep their chronological order.
-        assistant = Message.objects.create(chat=chat, role="assistant", content="")
+        assistant = Message.objects.create(
+            chat=chat, role="assistant", content="", engine_id=engine,
+            model_name=str(data.get("model") or "").strip(),
+        )
         record = ChatGeneration.objects.create(
             id=generation_id, user_message=user_message, assistant_message=assistant,
         )
@@ -1066,8 +1075,14 @@ def chat_generation_events_api(request, generation_id):
     def events():
         job = chat_generation.find_job(generation_id)
         if job is not None:
+            previous_model = None
             for event in job.events(cursor):
                 if event["status"] in chat_generation.ACTIVE_STATUSES:
+                    assistant = job.record.assistant_message
+                    if assistant.model_name != previous_model:
+                        header = _serialize_assistant_header(assistant)
+                        event["assistant"] = header
+                        previous_model = header["model"]
                     yield chat_generation.encode_event(event)
 
         record = ChatGeneration.objects.select_related("assistant_message", "user_message__chat").filter(
@@ -1137,6 +1152,8 @@ def _prepare_chat_response(
         model_name = next(iter(_load_models_for_engine(engine)), "")
         if not model_name:
             raise ValueError(f"No models available for {engine}.")
+        Message.objects.filter(pk=record.assistant_message_id).update(model_name=model_name)
+        record.assistant_message.model_name = model_name
 
     # Collect the requested tool server ids; Deep Research is a separate flag, not a tool server.
     # Slash commands in the message may select further tools in the command plan below.
@@ -1423,6 +1440,8 @@ def _prepare_chat_response(
         role="assistant",
         content="",
         llm_transcript=[],
+        engine_id=engine,
+        model_name=model_name,
     )
 
     if job is not None and job.cancelled.is_set():
@@ -2111,6 +2130,9 @@ def branch_message_api(request, message_id):
                     role=original.role,
                     content=original.content,
                     llm_transcript=copy.deepcopy(original.llm_transcript),
+                    engine_id=original.engine_id,
+                    model_name=original.model_name,
+                    generation_metrics=copy.deepcopy(original.generation_metrics),
                 )
                 Message.objects.filter(id=cloned.id).update(created_at=original.created_at)
                 cloned.created_at = original.created_at
@@ -2335,6 +2357,8 @@ def regenerate_chat_api(request, chat_id):
             role="assistant",
             content="",
             llm_transcript=[],
+            engine_id=engine,
+            model_name=model_name,
         )
 
         # Stream the new reply and expose the chat, message and generation ids in response headers.

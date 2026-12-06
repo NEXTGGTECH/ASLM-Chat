@@ -12,6 +12,7 @@ import ollama
 
 from API import mcp as tool_registry
 from API.generation_cancellation import CancellationSignal
+from API.generation_metrics import GenerationMetrics, InferenceRound
 from Settings import settings
 
 logger = logging.getLogger(__name__)
@@ -458,6 +459,8 @@ def _stream_round(
     conversation: list[dict[str, Any]],
     base_kwargs: dict[str, Any],
     tools: list[dict[str, Any]] | None = None,
+    *,
+    metrics: GenerationMetrics | None = None,
 ):
     assistant_message: dict[str, Any] = {"role": "assistant", "content": ""}
     thinking_buffer = ""
@@ -470,9 +473,9 @@ def _stream_round(
 
     # Keep a full assistant message in parallel with streamed chunks so the
     # caller receives both incremental UI updates and one final transcript.
-    for raw_chunk in client.chat(model=model_name, messages=conversation, stream=True, **stream_kwargs):
-        if _abort_event.is_set():
-            break
+    round_metrics = InferenceRound(metrics)
+    response = client.chat(model=model_name, messages=conversation, stream=True, **stream_kwargs)
+    for raw_chunk in _iter_with_abort(response, round_metrics):
         normalized_chunk = _normalize_message(_get_field(raw_chunk, "message", default=raw_chunk))
         thinking_part = normalized_chunk.get("thinking", "") or ""
         content_part = normalized_chunk.get("content", "") or ""
@@ -536,6 +539,8 @@ def _run_tool_loop(
     call_kwargs: dict[str, Any],
     tool_server_ids: list[str],
     tool_context: dict[str, Any],
+    *,
+    metrics: GenerationMetrics | None = None,
 ):
     # Build the tool definitions for the selected servers; without tools this is a plain streamed round.
     tools, tool_lookup = tool_registry.build_ollama_tools(
@@ -548,9 +553,10 @@ def _run_tool_loop(
         instant_search_batch_size=tool_context.get("instant_search_batch_size") if isinstance(tool_context, dict) else None,
     )
     base_kwargs = {key: value for key, value in call_kwargs.items() if key != "stream"}
+    round_kwargs = {"metrics": metrics} if metrics is not None else {}
 
     if not tools:
-        yield from _yield_stream_round(_stream_round(client, model_name, messages, base_kwargs))
+        yield from _yield_stream_round(_stream_round(client, model_name, messages, base_kwargs, **round_kwargs))
         return
 
     # Report the prepared loop in the debug console.
@@ -582,7 +588,7 @@ def _run_tool_loop(
     for round_index in range(max_tool_rounds):
         round_started_at = time.perf_counter()
         assistant_message = yield from _yield_stream_round(
-            _stream_round(client, model_name, conversation, base_kwargs, tools=tools)
+            _stream_round(client, model_name, conversation, base_kwargs, tools=tools, **round_kwargs)
         )
         conversation.append(assistant_message)
 
@@ -793,7 +799,7 @@ def _run_tool_loop(
                 }
             )
             assistant_message = yield from _yield_stream_round(
-                _stream_round(client, model_name, conversation, base_kwargs)
+                _stream_round(client, model_name, conversation, base_kwargs, **round_kwargs)
             )
             yield {"transcript_message": assistant_message}
             return
@@ -809,11 +815,22 @@ def _run_tool_loop(
 
 # Generation
 
-# Yield the chunks of an iterator until a cancellation request arrives.
-def _iter_with_abort(iterator):
+# Yield raw chunks until cancellation, recording Ollama's counters and first generated fragment.
+def _iter_with_abort(iterator, round_metrics: InferenceRound):
     for chunk in iterator:
         if _abort_event.is_set():
             break
+        message = _get_field(chunk, "message")
+        if any(_get_field(message, name) for name in ("content", "thinking", "tool_calls")):
+            round_metrics.observe_output()
+
+        if _get_field(chunk, "done") is True:
+            duration_ns = _get_field(chunk, "eval_duration")
+            round_metrics.record_tokens(
+                input_tokens=_get_field(chunk, "prompt_eval_count"), output_tokens=_get_field(chunk, "eval_count"),
+            )
+            if type(duration_ns) is int and duration_ns > 0:
+                round_metrics.record_timings(decode_seconds=duration_ns / 1_000_000_000)
         yield chunk
 
 
@@ -823,6 +840,7 @@ def _iter_with_abort(iterator):
 # logged and re-raised.
 def generate(model_name: str, messages: list[dict[str, Any]], **kwargs: Any) -> Any:
     client = get_client()
+    metrics = kwargs.pop("metrics", None)
 
     # Normalize legacy single-id tool inputs into one shared list format.
     raw_ids = kwargs.pop("tool_server_ids", None) or kwargs.pop("tool_server_id", None) or kwargs.pop("tool_id", None)
@@ -843,9 +861,12 @@ def generate(model_name: str, messages: list[dict[str, Any]], **kwargs: Any) -> 
         # Tool-enabled flows stay inside the local tool loop; plain chats can
         # stream directly from the Ollama client iterator.
         if tool_server_ids:
-            return _run_tool_loop(client, model_name, messages, call_kwargs, tool_server_ids, tool_context)
+            return _run_tool_loop(
+                client, model_name, messages, call_kwargs, tool_server_ids, tool_context, metrics=metrics,
+            )
 
-        return _iter_with_abort(client.chat(model=model_name, messages=messages, **call_kwargs))
+        round_metrics = InferenceRound(metrics, stream=bool(call_kwargs.get("stream")))
+        return _iter_with_abort(client.chat(model=model_name, messages=messages, **call_kwargs), round_metrics)
     except Exception as exc:
         logger.error("[Ollama API] Error generating response from %s: %s", model_name, exc)
         raise

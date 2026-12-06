@@ -14,6 +14,7 @@ from django.db import close_old_connections, connections, transaction
 from django.utils import timezone
 
 from API.generation_cancellation import cancellation_scope
+from API.generation_metrics import GenerationMetrics
 from Apps.Data.models import Chat, ChatGeneration, Message
 
 logger = logging.getLogger(__name__)
@@ -37,6 +38,7 @@ class ChatJob:
         self.cancelled = threading.Event()
         self.error = ""
         self.result: tuple[str, list[dict[str, Any]]] | None = None
+        self.metrics = GenerationMetrics()
         self.compression: dict[str, Any] | None = None
         self.research_session_id = ""
         self._changed = threading.Condition()
@@ -67,7 +69,7 @@ class ChatJob:
     def save_checkpoint(self, content: str, transcript: list[dict[str, Any]]) -> None:
         with submission_lock:
             Message.objects.filter(pk=self.record.assistant_message_id).update(
-                content=content, llm_transcript=transcript,
+                content=content, llm_transcript=transcript, generation_metrics=self.metrics.snapshot(),
             )
 
     # Bind the research checkpoint to the job so startup recovery can close its old controls.
@@ -172,7 +174,7 @@ def _execute(job: ChatJob, run: Callable[[ChatJob], Iterator[str]]) -> None:
         if changed and job.result is not None:
             content, transcript = job.result
             Message.objects.filter(pk=record.assistant_message_id).update(
-                content=content, llm_transcript=transcript,
+                content=content, llm_transcript=transcript, generation_metrics=job.metrics.snapshot(),
             )
         if changed:
             Chat.objects.filter(pk=record.user_message.chat_id).update(updated_at=timezone.now())

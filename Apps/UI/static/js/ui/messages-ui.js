@@ -14,7 +14,7 @@ import {
 } from './citations-ui.js';
 import { bindCitationPreviewCards } from './citation-preview-ui.js';
 import { messageDialog } from './dialogs.js';
-import { t } from '../main/i18n.js';
+import { intlLocaleTag, t } from '../main/i18n.js';
 
 // marked's default GFM `del` allows single-tilde pairs (~x~), which breaks ~ for "approximately".
 // GitHub-style strikethrough is ~~ only; install tokenizer override once.
@@ -7627,7 +7627,7 @@ export function createMessagesUi(context, dependencies) {
     const viewOptions = options || {};
     const isUser = role === 'user';
     const label = isUser ? 'You' : 'ASLM';
-    const timeStr = timeNow(timestamp);
+    const timeStr = timeNow(timestamp, !isUser);
     const messageKey = viewOptions.messageKey || '';
     const messageId = viewOptions.messageId || '';
 
@@ -7675,12 +7675,12 @@ export function createMessagesUi(context, dependencies) {
         <div class="msg-avatar">${isUser ? 'U' : 'A'}</div>
         <div class="msg-body">
           <div class="msg-meta">
-            <span>${label}</span>
-            <span>${timeStr}</span>
+            <span class="msg-author">${label}</span>
+            <span class="msg-time">${timeStr}</span>
           </div>
           ${!isUser ? '<div class="msg-activity-stream" style="display:none;"></div>' : ''}
           <div class="msg-bubble${userBubbleAttachmentClass}">${attachmentsHtml}</div>
-          ${icons.buildMessageActionsHtml(isUser)}
+          ${icons.buildMessageActionsHtml(isUser, messageId)}
         </div>
         ${branchLinksHtml ? `<div class="msg-branch-divider"><span></span><div>${branchLinksHtml}</div><span></span></div>` : ''}
       </div>
@@ -7705,6 +7705,8 @@ export function createMessagesUi(context, dependencies) {
       }
     } else {
       renderStoredAssistant($row, {
+        ...viewOptions.assistant,
+        created_at: timestamp,
         content: text,
         activity_segments: normalizedActivitySegments,
         reasoning_mode: viewOptions.reasoningMode
@@ -7775,6 +7777,51 @@ export function createMessagesUi(context, dependencies) {
     }
   }
 
+  // Refresh only the header when a queued response has resolved its model.
+  function updateAssistantHeader($row, message) {
+    const $meta = $row.children('.msg-body').children('.msg-meta');
+    const label = ['ASLM', message.engine_label || message.engine, message.model].filter(Boolean).join(' / ');
+    $meta.children('.msg-author').text(label);
+    if (message.created_at) {
+      $meta.children('.msg-time').text(timeNow(message.created_at, true));
+    }
+  }
+
+  // Keep the timing summary compact and use the shared help popover for the full metrics.
+  function renderGenerationMetrics($row, metrics = {}) {
+    const $actions = $row.children('.msg-body').children('.msg-actions');
+    const locale = intlLocaleTag();
+    const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
+    const duration = new Intl.NumberFormat(locale, { style: 'unit', unit: 'millisecond', unitDisplay: 'narrow' });
+    const tps = Number.isFinite(metrics.tokens_per_second) ? number.format(metrics.tokens_per_second) : null;
+    const ttft = Number.isFinite(metrics.ttft_ms) ? duration.format(metrics.ttft_ms) : null;
+    const ttftLabel = metrics.ttft_source === 'engine' ? 'TTFT (Native)' : 'TTFT';
+    const timings = [['TPS', tps], [ttftLabel, ttft]];
+    const $summary = $actions.children('.msg-generation-metrics').empty();
+    const $details = $actions.children('.msg-generation-info').find('.setting-help-metrics').empty();
+
+    // Reserve room in the action bar only for timings that are available.
+    for (const [label, value] of timings) {
+      if (value !== null) {
+        $summary.append($('<span>').text(`${label} ${value}`));
+      }
+    }
+
+    // Include every field in the popover, including values the engine did not provide.
+    const tokenCounts = [
+      ['input_tokens', 'generationInputTokens'],
+      ['output_tokens', 'generationOutputTokens'],
+      ['reasoning_tokens', 'generationReasoningTokens'],
+      ['total_tokens', 'generationTotalTokens']
+    ].map(([field, key]) => [
+      t(`messages.${key}`),
+      Number.isFinite(metrics[field]) ? number.format(metrics[field]) : null
+    ]);
+    for (const [label, value] of [...timings, ...tokenCounts]) {
+      $details.append($('<span class="setting-help-metric">').text(`${label}: ${value ?? 'N/A'}`));
+    }
+  }
+
   // Render a persisted answer and its outcome on the row already used by the live stream.
   function renderStoredAssistant($row, message, generation) {
     const text = message.content || '';
@@ -7785,6 +7832,7 @@ export function createMessagesUi(context, dependencies) {
     clearPreToolTextHold($row);
     clearStreamingTextReveal($row);
     $row.find('.msg-generation-error, .msg-generation-status').remove();
+    updateAssistantHeader($row, message);
 
     if (segments.length) {
       $row.find('.msg-bubble').attr('data-raw', text);
@@ -7817,6 +7865,9 @@ export function createMessagesUi(context, dependencies) {
     }
     $row.find('.msg-actions').toggle(!pending);
     syncMessageSourcesButton($row);
+    if (!pending) {
+      renderGenerationMetrics($row, message.generation_metrics);
+    }
   }
 
 
@@ -8430,6 +8481,7 @@ export function createMessagesUi(context, dependencies) {
     revealSharedFile,
     scrollBottom,
     setQueuedMessageState,
+    updateAssistantHeader,
     toggleSearchSources,
     toggleEditCard,
     toggleSandboxCard,

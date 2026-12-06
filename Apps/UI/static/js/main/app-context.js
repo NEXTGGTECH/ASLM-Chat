@@ -146,12 +146,20 @@ export function createAppContext() {
   };
 
   // Build the shared action buttons used by assistant and user rows.
-  icons.buildMessageActionsHtml = function buildMessageActionsHtml(isUser) {
+  icons.buildMessageActionsHtml = function buildMessageActionsHtml(isUser, messageId) {
     const sourcesLabel = t('sources.title', null, 'Sources');
     const sourcesLabelAttr = escapeAttributeValue(sourcesLabel);
     const branchLabel = escapeAttributeValue(t('messages.branch', null, 'Branch from here'));
     const editLabel = escapeAttributeValue(t('messages.editMessage', null, 'Edit message'));
+    const infoLabel = escapeAttributeValue(t('messages.generationInfo', null, 'Response statistics'));
+    const tooltipId = messageId ? escapeAttributeValue(`generation-info-${messageId}`) : '';
     return `<div class="msg-actions">
+      ${isUser ? '' : `<button type="button" class="msg-action-btn msg-generation-info setting-help" aria-label="${infoLabel}"${tooltipId ? ` aria-describedby="${tooltipId}"` : ''}>
+        <span class="msg-generation-info-icon" aria-hidden="true"></span>
+        <span class="setting-help-popover" role="tooltip"${tooltipId ? ` id="${tooltipId}"` : ''}>
+          <span class="setting-help-metrics"></span>
+        </span>
+      </button>`}
       <button class="msg-action-btn msg-copy-btn" title="Copy" aria-label="Copy message">${icons.COPY_MESSAGE_ICON}</button>
       ${isUser ? '' : `<button class="msg-action-btn msg-branch-btn" title="${branchLabel}" aria-label="${branchLabel}">${icons.BRANCH_ICON}</button>`}
       ${isUser ? `<button class="msg-action-btn msg-edit-btn" title="${editLabel}" aria-label="${editLabel}">${icons.EDIT_MESSAGE_ICON}</button>` : ''}
@@ -161,6 +169,7 @@ export function createAppContext() {
         <span class="msg-sources-btn-icons" aria-hidden="true">${icons.GLOBE_ICON}</span>
         <span class="msg-sources-btn-label">${escHtml(sourcesLabel)}</span>
       </button>
+      ${isUser ? '' : '<div class="msg-generation-metrics"></div>'}
     </div>`;
   };
 
