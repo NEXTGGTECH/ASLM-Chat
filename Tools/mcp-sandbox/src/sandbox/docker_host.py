@@ -171,20 +171,11 @@ def _auto_start_docker_enabled() -> bool:
 # Returns (launched, message); launched=True means a start was triggered and the
 # caller should poll the daemon, False means nothing could be started here.
 def _launch_docker_desktop() -> tuple[bool, str]:
-    # Windows: start the first Docker Desktop executable found.
+    # Windows: ask Explorer to launch Desktop outside the tool worker's process tree and job.
     if sys.platform == "win32":
         for path in WINDOWS_DOCKER_DESKTOP_PATHS:
-            if not os.path.isfile(path):
-                continue
-
-            # 0x00000008 is DETACHED_PROCESS: Docker Desktop must outlive this process.
-            subprocess.Popen(
-                [path],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=0x00000008,
-            )
-            return True, "Docker Desktop is starting."
+            if os.path.isfile(path):
+                return _launch_windows_docker_desktop(path)
         return False, "Docker Desktop not found. Install or start it manually."
 
     # macOS: open the Docker app bundle (found on disk, or by name).
@@ -231,6 +222,33 @@ def _launch_docker_desktop() -> tuple[bool, str]:
         )
 
     return False, "Docker daemon is not running. Start Docker and try again."
+
+
+# Delegate the launch to the desktop's Explorer automation object, which belongs to the interactive shell.
+def _launch_windows_docker_desktop(path: str) -> tuple[bool, str]:
+    script = (
+        "$ErrorActionPreference = 'Stop'; "
+        "$shell = New-Object -ComObject Shell.Application; "
+        "$handle = 0; "
+        "$desktop = $shell.Windows().FindWindowSW(0, 0, 8, [ref]$handle, 1); "
+        "if (-not $desktop) { throw 'Explorer desktop is unavailable' }; "
+        "$desktop.Document.Application.ShellExecute($env:ASLM_SANDBOX_DESKTOP_EXE, '', '', 'open', 1)"
+    )
+    try:
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-Command", script],
+            env={**os.environ, "ASLM_SANDBOX_DESKTOP_EXE": path},
+            capture_output=True,
+            text=True,
+            errors="replace",
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"Could not launch Docker Desktop through Explorer: {exc}"
+    if result.returncode != 0:
+        return False, f"Could not launch Docker Desktop through Explorer: {result.stderr.strip()}"
+    return True, "Docker Desktop is starting."
 
 
 # Ensure the Docker daemon is available, launching Docker Desktop and waiting up to
@@ -357,7 +375,7 @@ def _build_run_command(
     *,
     container_name: str = CONTAINER_NAME,
     task_host_path: str | None = None,
-    restart_policy: str | None = "unless-stopped",
+    restart_policy: str | None = None,
     auto_remove: bool = False,
 ) -> list[str]:
     # Resource limits (CPU, memory, swap, process count) common to every sandbox container.
@@ -553,16 +571,16 @@ def _inspect_container() -> dict | None:
         state_dict = info.get("State", {})
         running = state_dict.get("Running", False)
         status = state_dict.get("Status", "unknown")
-        mounts = " ".join(m.get("Source", "") for m in info.get("Mounts", []))
         expected_mount = os.path.normcase(
             os.path.normpath(os.path.join(HOST_WORKSPACE, DEFAULT_TASK_DIR))
         )
-        actual_mount = os.path.normcase(os.path.normpath(mounts))
+        # Docker reports each mount separately. A workspace path can contain spaces.
+        actual_mounts = [os.path.normcase(os.path.normpath(m.get("Source", ""))) for m in info.get("Mounts", [])]
         return {
             "exists": True,
             "running": running,
             "status": status,
-            "volume_ok": expected_mount in actual_mount.split(),
+            "volume_ok": expected_mount in actual_mounts,
         }
     except Exception:
         # Unparseable inspect output is treated like a missing container so the caller recreates it.

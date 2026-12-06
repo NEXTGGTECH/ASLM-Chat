@@ -1,8 +1,8 @@
 ﻿// Copyright NEXTGGTECH. Elastic License 2.0.
 
-import { deleteJson, getCsrfToken, getJson, patchJson, postJson } from './api.js';
+import { deleteJson, getJson, patchJson, postJson } from './api.js';
 import { intlLocaleTag, t } from './i18n.js';
-import { confirmDialog, largeTextDialog, textDialog } from '../ui/dialogs.js';
+import { confirmDialog, largeTextDialog, messageDialog, textDialog } from '../ui/dialogs.js';
 
 // Chat controller.
 // Create the chat workflow controller for sending, loading, and mutating chats.
@@ -20,9 +20,14 @@ export function createChatController(context, dependencies) {
   let contextUsageTimer = null;
   let contextUsagePollTimer = null;
   let contextUsageRefreshPromise = null;
-  let contextAutoCompressionAt = 0;
   let contextCompressionInFlight = false;
-  let activeGenerationId = '';
+  const savedChatKey = 'aslm-chat.open-chat';
+  const pendingRequestKey = 'aslm-chat.pending-first-message';
+  const visibleGenerations = new Map();
+  let viewVersion = 0;
+  let navigationVersion = 0;
+  let submissionView = -1;
+  let streamController = null;
   let hideCompressedIndicator = false;
   let clearCompressedIndicatorAfterNextAssistant = false;
   let sendCooldownUntil = 0;
@@ -38,17 +43,11 @@ export function createChatController(context, dependencies) {
   };
 
   // Chat lifecycle helpers.
-  // Build a short title from the first user prompt.
-  function buildChatTitle(text, hasAttachments) {
-    if (text) {
-      return text.substring(0, 40) + (text.length > 40 ? '...' : '');
-    }
-
-    return hasAttachments ? t('chat.attachmentChat', {}, 'Attachment chat') : t('chat.newChat', {}, 'New Chat');
-  }
-
   // Reset the page into a fresh chat state.
   function startNewChat(pushState) {
+    resetVisibleGenerations();
+    sessionStorage.removeItem(savedChatKey);
+    sessionStorage.removeItem(pendingRequestKey);
     dom.$chatTitle.text(t('chat.newChat', {}, 'New Chat'));
     document.title = t('meta.appTitle', {}, 'ASLM Chat');
     dom.$messagesInner.find('.msg').remove();
@@ -308,34 +307,6 @@ export function createChatController(context, dependencies) {
     }
   }
 
-  // Auto-compress context when usage crosses the server threshold before send.
-  async function maybeAutoCompressContextBeforeSend(draftText) {
-    const freshUsage = await refreshContextUsageNow({
-      draftText,
-      force: true
-    });
-    const usage = freshUsage && typeof freshUsage === 'object'
-      ? freshUsage
-      : (state.contextUsage && typeof state.contextUsage === 'object' ? state.contextUsage : {});
-    const ratio = Number(usage.ratio || 0);
-    const threshold = Number(usage.threshold_ratio || 0.8);
-    const shouldCompress = ratio >= Math.max(0.8, threshold);
-    if (!shouldCompress) {
-      return;
-    }
-    const now = Date.now();
-    if (now - contextAutoCompressionAt < 20000) {
-      return;
-    }
-    contextAutoCompressionAt = now;
-    try {
-      await triggerContextCompression(false);
-      await refreshContextUsageNow({ autoCompress: false });
-    } catch (_error) {
-      // ignore compression failures in send path
-    }
-  }
-
   // Debounce context usage refresh while the user types in the composer.
   function scheduleContextUsageRefresh() {
     if (contextUsageTimer !== null) {
@@ -415,320 +386,176 @@ export function createChatController(context, dependencies) {
   }
 
 
-  // Model resolution.
-  // Resolve the model that should be used for one queued request.
-  async function resolveModelForRequest(request) {
-    const preferredModel = String(request.model || request.preferredModel || '').trim();
-
-    if (preferredModel) {
-      return preferredModel;
+  // Live generation subscriptions.
+  // Detach the visible chat and invalidate callbacks that still refer to its old rows.
+  function resetVisibleGenerations() {
+    navigationVersion += 1;
+    viewVersion += 1;
+    if (streamController) {
+      streamController.abort();
+      streamController = null;
     }
-
-    if (Array.isArray(state.modelsCache[request.engine]) && state.modelsCache[request.engine].length > 0) {
-      return state.modelsCache[request.engine][0] || '';
-    }
-
-    const models = await engineManager.fetchModelsForEngine(request.engine);
-    state.modelsCache[request.engine] = models;
-    return models[0] || '';
+    visibleGenerations.clear();
+    syncGenerationControls();
   }
 
+  // Drive the composer from the accepted turns in the visible chat.
+  function syncGenerationControls() {
+    state.isChatGenerating = visibleGenerations.size > 0;
+    messagesUi.updateSendButtons();
+    messagesUi.updateRegenButtons();
+    syncContextCompressionButtons();
+  }
 
-  // Streaming requests.
-  // Stream one chat request into the provided assistant row.
-  async function streamChat(request, $msgRow) {
-    const $bubbleContent = $msgRow.find('.msg-bubble');
+  // Update the sidebar without changing the selected chat when a background submission completes.
+  function updateChatTitle(chatId, title) {
+    const $item = dom.$historyList.find(`.chat-item[data-chat-id="${chatId}"]`);
+    if ($item.length) {
+      $item.find('.chat-item-title').text(title);
+    } else {
+      historyUi.prependChatItem(chatId, title, 'just now');
+      historyUi.setActiveChat(state.currentChatId || '');
+    }
+    if (chatId === state.currentChatId) {
+      dom.$chatTitle.text(title);
+      document.title = `${title} - ASLM`;
+    }
+  }
 
-    try {
-      const selectedModel = await resolveModelForRequest(request);
-      if (!selectedModel) {
-        throw new Error(`No models available for ${request.engine}`);
+  // Track one committed assistant row until its generation reaches a terminal state.
+  function trackGeneration(generation, $assistantRow) {
+    const $userRow = dom.$messagesInner.find(`.msg.user[data-message-id="${generation.user_message_id}"]`);
+    const queued = generation.status === 'queued';
+    $assistantRow.toggle(!queued);
+    messagesUi.setQueuedMessageState($userRow, queued);
+    visibleGenerations.set(generation.id, { generation, $assistantRow, $userRow });
+  }
+
+  // Monitor the first unfinished turn in the visible chat. Later turns are ordered on the server.
+  function subscribeToVisibleGeneration() {
+    if (streamController || !visibleGenerations.size) {
+      return;
+    }
+    const controller = new AbortController();
+    streamController = controller;
+    const entry = visibleGenerations.values().next().value;
+    void readGeneration(entry, controller).finally(function finishSubscription() {
+      if (streamController === controller) {
+        streamController = null;
+        subscribeToVisibleGeneration();
       }
+    });
+  }
 
-      request.model = selectedModel;
+  // Read newline-delimited updates, resuming from the last rendered generation cursor after a disconnect.
+  async function readGeneration(entry, controller) {
+    const { generation, $assistantRow, $userRow } = entry;
+    const signal = controller.signal;
+    let cursor = 0;
+    let draft = '';
+    let paintTimer = null;
 
-      const isRegenerate = !!request.regenerate;
-      const targetChatId = request.chatId || state.currentChatId;
-
-      const payload = {
-        engine: request.engine,
-        model: selectedModel,
-        system_prompt: request.systemPrompt,
-        options: request.options || {}
-      };
-
-      if (!isRegenerate) {
-        payload.message = request.text;
-        payload.chat_id = targetChatId;
-      } else if (request.userMessageId) {
-        payload.user_message_id = request.userMessageId;
-      }
-      if (isRegenerate && request.preserveContextCompression) {
-        payload.preserve_context_compression = true;
-      }
-
-      if (request.toolServerIds && request.toolServerIds.length > 0) {
-        payload.tool_server_ids = request.toolServerIds;
-      }
-      if (!isRegenerate && request.deepResearch === true) {
-        payload.deep_research = true;
-      }
-      if (!isRegenerate) {
-        const attachmentPayloads = await buildAttachmentPayloads(request.attachments);
-        if (attachmentPayloads.length > 0) {
-          payload.attachments = attachmentPayloads;
-        }
-        const uploadedFileIds = collectUploadedFileIds(request.attachments);
-        if (uploadedFileIds.length > 0) {
-          payload.uploaded_file_ids = uploadedFileIds;
-        }
-      }
-
-      const url = isRegenerate
-        ? `/api/chat/${targetChatId}/regenerate/`
-        : '/api/chat/';
-
-      state.currentAbortController = new AbortController();
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-CSRFToken': getCsrfToken()
-        },
-        body: JSON.stringify(payload),
-        signal: state.currentAbortController.signal
-      });
-
-      $bubbleContent.empty();
-
-      if (!response.ok) {
-        try {
-          const errorData = await response.json();
-          $bubbleContent.html(`[Error: ${errorData.error || 'Server error'}]`);
-        } catch (_error) {
-          $bubbleContent.html(`[Error: ${response.status} ${response.statusText}]`);
-        }
-
+    // Batch markdown and tools without delaying the server's progress.
+    function schedulePaint() {
+      if (paintTimer !== null) {
         return;
       }
-
-      // Stamp backend message IDs on the DOM so delete/regenerate target the
-      // real DB rows instead of falling back to DOM-only removal.
-      const userMessageId = response.headers.get('X-User-Message-ID');
-      const assistantMessageId = response.headers.get('X-Assistant-Message-ID');
-      activeGenerationId = String(response.headers.get('X-Generation-ID') || '').trim();
-      if (userMessageId && request.$userRow && request.$userRow.length) {
-        request.$userRow.attr('data-message-id', userMessageId);
-        request.userMessageId = userMessageId;
-      }
-      if (assistantMessageId && $msgRow && $msgRow.length) {
-        $msgRow.attr('data-message-id', assistantMessageId);
-      }
-
-      // The backend can create a chat lazily. When that happens, patch the
-      // queued requests so every follow-up stays inside the same thread.
-      const returnedChatId = response.headers.get('X-Chat-ID');
-      if (returnedChatId && state.currentChatId !== returnedChatId) {
-        let chatTitle = buildChatTitle(request.text, request.attachments.length > 0);
-        const encodedChatTitle = response.headers.get('X-Chat-Title');
-        if (encodedChatTitle) {
-          try {
-            chatTitle = decodeURIComponent(encodedChatTitle);
-          } catch (_error) {
-            // Keep the local fallback when a non-ASLM proxy rewrites the header.
-          }
-        }
-
-        state.currentChatId = returnedChatId;
-        request.chatId = returnedChatId;
-
-        state.chatRequestQueue.forEach(function patchQueuedRequest(queuedRequest) {
-          if (!queuedRequest.chatId) {
-            queuedRequest.chatId = returnedChatId;
-          }
-        });
-
-        if (!dom.$historyList.find(`.chat-item[data-chat-id="${state.currentChatId}"]`).length) {
-          historyUi.prependChatItem(state.currentChatId, chatTitle, 'just now');
-        } else {
-          historyUi.setActiveChat(state.currentChatId);
-        }
-
-        dom.$chatTitle.text(chatTitle);
-        document.title = `${chatTitle} - ASLM`;
-        history.pushState({ chatId: state.currentChatId }, chatTitle, `/chat/${state.currentChatId}/`);
-      }
-
-      // Read the response stream chunk by chunk. The custom read helper lets
-      // us stop promptly when the user aborts generation.
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let fullText = '';
-      let lastRenderedText = '';
-      let streamRenderTimer = null;
-      let streamRenderLastAt = 0;
-      const streamRenderIntervalMs = 80;
-      const signal = state.currentAbortController ? state.currentAbortController.signal : null;
-
-      // Batch expensive timeline/markdown work while chunks are arriving.
-      function renderStreamFrame(finalRender) {
-        if (streamRenderTimer !== null) {
-          window.clearTimeout(streamRenderTimer);
-          streamRenderTimer = null;
-        }
-
-        if (lastRenderedText === fullText && !finalRender) {
+      paintTimer = window.setTimeout(function paintStream() {
+        paintTimer = null;
+        if (signal.aborted) {
           return;
         }
-
         const area = dom.$messagesArea[0];
-        const isNearBottom = area.scrollHeight - area.clientHeight <= area.scrollTop + 50;
-
-        if (finalRender) {
-          messagesUi.renderMessageHtml($msgRow, fullText);
-        } else {
-          messagesUi.renderMessageStream($msgRow, fullText);
-        }
-
-        lastRenderedText = fullText;
-        streamRenderLastAt = performance.now();
-
-        if (isNearBottom) {
+        const atBottom = area.scrollHeight - area.clientHeight <= area.scrollTop + 50;
+        messagesUi.renderMessageStream($assistantRow, draft);
+        if (atBottom) {
           messagesUi.scrollBottom();
         }
-      }
-
-      // Schedule a streaming paint within a small latency budget.
-      function scheduleStreamRender() {
-        if (streamRenderTimer !== null) {
-          return;
-        }
-
-        const now = performance.now();
-        const delay = Math.max(0, streamRenderIntervalMs - (now - streamRenderLastAt));
-
-        streamRenderTimer = window.setTimeout(function onStreamRenderTimer() {
-          window.requestAnimationFrame(function onStreamRenderFrame() {
-            streamRenderTimer = null;
-            renderStreamFrame(false);
-          });
-        }, delay);
-      }
-
-      // Read one chunk or fail immediately on abort.
-      function readOrAbort() {
-        if (!signal) {
-          return reader.read();
-        }
-
-        if (signal.aborted) {
-          return Promise.reject(new DOMException('Aborted', 'AbortError'));
-        }
-
-        return Promise.race([
-          reader.read(),
-          new Promise(function rejectOnAbort(_, reject) {
-            signal.addEventListener('abort', function abortListener() {
-              reject(new DOMException('Aborted', 'AbortError'));
-            }, { once: true });
-          })
-        ]);
-      }
-
-      try {
-        while (true) {
-          const { done, value } = await readOrAbort();
-          if (done) {
-            break;
-          }
-
-          const chunk = decoder.decode(value, { stream: true });
-          fullText += chunk;
-          scheduleStreamRender();
-        }
-        // Flush decoder tail so split multibyte UTF-8 chars
-        // are not dropped at the end of the stream.
-        const tail = decoder.decode();
-        if (tail) {
-          fullText += tail;
-        }
-      } catch (readError) {
-        if (readError.name !== 'AbortError') {
-          throw readError;
-        }
-      } finally {
-        renderStreamFrame(true);
-        try {
-          await reader.cancel();
-        } catch (_error) {
-          // Ignore cancellation races after the stream has already closed.
-        }
-        reader.releaseLock();
-      }
-      return {
-        restartAfterCompression: /"restart_generation"\s*:\s*true/.test(fullText)
-      };
-    } catch (error) {
-      if (error.name !== 'AbortError') {
-        $bubbleContent.html(`[Error: failed to connect to server - ${error.message}]`);
-      }
-    } finally {
-      state.currentAbortController = null;
-      activeGenerationId = '';
-    }
-    return { restartAfterCompression: false };
-  }
-
-  // Process the next queued request if generation is idle.
-  async function processChatQueue() {
-    if (state.isChatGenerating || state.chatRequestQueue.length === 0) {
-      return;
+      }, 80);
     }
 
-    const request = state.chatRequestQueue.shift();
-    if (!request) {
-      return;
+    // Finalize this row from the committed snapshot and move on to the next accepted turn.
+    function finish(update) {
+      window.clearTimeout(paintTimer);
+      if (update.removed) {
+        $assistantRow.remove();
+      } else {
+        $assistantRow.show();
+        messagesUi.renderStoredAssistant($assistantRow, update.message, update.generation);
+        updateChatTitle(update.chat_id, update.title);
+      }
+      messagesUi.setQueuedMessageState($userRow, false);
+      visibleGenerations.delete(generation.id);
+      syncGenerationControls();
+      refreshContextUsageNow();
     }
-
-    state.isChatGenerating = true;
-    messagesUi.setQueuedMessageState(request.$userRow, false);
-    messagesUi.updateSendButtons();
-    syncContextCompressionButtons();
-
-    const $assistantRow = messagesUi.appendTyping();
-    $assistantRow.data('reasoningModeEnabled', !!request.reasoningModeEnabled);
-    messagesUi.scrollBottom();
 
     try {
-      const streamResult = await streamChat(request, $assistantRow);
-      if (streamResult && streamResult.restartAfterCompression && request.$userRow && request.$userRow.length) {
-        const continuationRequest = buildQueuedRequest('', []);
-        continuationRequest.regenerate = true;
-        continuationRequest.preserveContextCompression = true;
-        continuationRequest.chatId = state.currentChatId;
-        continuationRequest.userMessageId = request.userMessageId || request.$userRow.attr('data-message-id') || null;
-        continuationRequest.$userRow = request.$userRow;
-        state.chatRequestQueue.unshift(continuationRequest);
+      while (!signal.aborted) {
+        try {
+          const response = await fetch(`/api/chat/generations/${generation.id}/events/?after=${cursor}`, { signal });
+          if (response.status === 404) {
+            finish({ removed: true });
+            return;
+          }
+          if (!response.ok || !response.body) {
+            throw new Error(`Generation stream returned ${response.status}`);
+          }
+
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let pending = '';
+          try {
+            while (!signal.aborted) {
+              const { done, value } = await reader.read();
+              if (done || signal.aborted) {
+                break;
+              }
+              pending += decoder.decode(value, { stream: true });
+              const lines = pending.split('\n');
+              pending = lines.pop();
+              for (const line of lines) {
+                if (!line) {
+                  continue;
+                }
+                const update = JSON.parse(line);
+                if (update.message || update.removed) {
+                  finish(update);
+                  return;
+                }
+                generation.status = update.status;
+                if (update.assistant) {
+                  messagesUi.updateAssistantHeader($assistantRow, update.assistant);
+                }
+                if (update.status === 'running') {
+                  $assistantRow.show();
+                  messagesUi.setQueuedMessageState($userRow, false);
+                }
+                cursor = update.cursor;
+                if (update.reset) {
+                  draft = '';
+                }
+                if (update.text || update.reset) {
+                  draft += update.text;
+                  schedulePaint();
+                }
+              }
+            }
+          } finally {
+            await reader.cancel().catch(function ignoreClosedStream() {});
+            reader.releaseLock();
+          }
+        } catch (error) {
+          if (!signal.aborted) {
+            console.debug('Reconnecting to chat generation:', error);
+          }
+        }
+        if (!signal.aborted) {
+          await new Promise(function waitToReconnect(resolve) { window.setTimeout(resolve, 300); });
+        }
       }
     } finally {
-      if ($assistantRow.find('.msg-actions').length === 0) {
-        $assistantRow.find('.msg-body').append(context.icons.buildMessageActionsHtml());
-      }
-      messagesUi.syncMessageSourcesButton($assistantRow);
-
-      messagesUi.updateRegenButtons();
-      state.isChatGenerating = false;
-      messagesUi.updateSendButtons();
-      syncContextCompressionButtons();
-      if (clearCompressedIndicatorAfterNextAssistant) {
-        hideCompressedIndicator = true;
-        clearCompressedIndicatorAfterNextAssistant = false;
-        refreshContextUsageNow();
-      }
-
-      if (state.chatRequestQueue.length > 0) {
-        processChatQueue();
-      }
+      window.clearTimeout(paintTimer);
     }
   }
 
@@ -775,155 +602,183 @@ export function createChatController(context, dependencies) {
     return false;
   }
 
-  // Snapshot the current UI state into one queued chat request.
-  function buildQueuedRequest(text, attachmentsToSend) {
-    const options = parametersUi.collectOptionsPayload();
+  // Capture the engine and options before sending, so a later settings change cannot affect a queued turn.
+  function buildSubmission() {
+    const engine = engineManager.getActiveEngine();
     const deepResearch = state.deepResearchEnabled === true;
-
     return {
-      id: `queued-${++state.queuedMessageCounter}`,
-      text,
-      attachments: clonePendingAttachments(attachmentsToSend),
-      engine: engineManager.getActiveEngine(),
-      preferredModel: engineManager.getSelectedModelName(),
-      systemPrompt: dom.$systemPrompt.val(),
-      options,
-      reasoningModeEnabled: requestWantsReasoning(options),
-      toolServerIds: !deepResearch && state.toolState.supported ? parametersUi.getSelectedToolServerIds() : [],
-      deepResearch,
-      chatId: state.currentChatId
+      request_id: crypto.randomUUID(),
+      engine,
+      model: engineManager.getSelectedModelName() || state.modelsCache[engine]?.[0] || '',
+      options: parametersUi.collectOptionsPayload(),
+      system_prompt: dom.$systemPrompt.val(),
+      tool_server_ids: !deepResearch && state.toolState.supported ? parametersUi.getSelectedToolServerIds() : [],
+      deep_research: deepResearch
     };
   }
 
-  // Queue one user message for generation.
+  // Recover a committed acknowledgement if the connection closed after the server accepted the turn.
+  async function submitTurn(url, payload) {
+    try {
+      return await postJson(url, payload);
+    } catch (error) {
+      if (error.response) {
+        throw error;
+      }
+      try {
+        return await getJson(`/api/chat/generations/${payload.request_id}/`);
+      } catch (_lookupError) {
+        // The server can deduplicate another attempt with the same request ID.
+        return await postJson(url, payload);
+      }
+    }
+  }
+
+  // Commit a new user turn and keep its streaming subscription separate from the send request.
   async function sendMessage(text, $input) {
-    if (Date.now() < sendCooldownUntil) {
-      return;
-    }
-    const rawText = String(text || '');
-    const messageText = rawText.trim() ? rawText : '';
-    if (!messageText && state.attachmentState.pending.length === 0) {
-      return;
-    }
-    if (state.attachmentState.pending.some(function isBlocked(attachment) {
-      return attachment && (attachment.status === 'uploading' || attachment.status === 'error');
-    })) {
+    const message = String(text || '');
+    const pending = state.attachmentState.pending.slice();
+    if (submissionView === viewVersion || Date.now() < sendCooldownUntil
+        || (!message.trim() && !pending.length)
+        || pending.some(attachment => attachment && ['uploading', 'error'].includes(attachment.status))) {
       return;
     }
 
+    const version = viewVersion;
+    submissionView = version;
     sendCooldownUntil = Date.now() + sendCooldownMs;
-    if (state.contextUsage && state.contextUsage.compressed_context_active === true) {
-      // UI rule: compression highlight is one-shot. Once the user sends the
-      // next message, return the indicator to normal immediately.
-      hideCompressedIndicator = true;
-      clearCompressedIndicatorAfterNextAssistant = false;
-      setContextUsageUi(state.contextUsage || {});
-    }
-    await maybeAutoCompressContextBeforeSend(messageText);
-
-    const attachmentsToSend = clonePendingAttachments(state.attachmentState.pending);
-    const queued = state.isChatGenerating || state.chatRequestQueue.length > 0;
-
-    if (dom.$welcomeScreen.is(':visible')) {
-      dom.$welcomeScreen.hide();
-      dom.$conversationInput.show();
-      dom.$chatInputConv.val('').css('height', 'auto').focus();
+    const payload = buildSubmission();
+    payload.chat_id = state.currentChatId;
+    payload.message = message.trim() ? message : '';
+    const attachments = clonePendingAttachments(pending);
+    if (!payload.chat_id) {
+      sessionStorage.setItem(pendingRequestKey, payload.request_id);
     }
 
-    const request = buildQueuedRequest(messageText, attachmentsToSend);
-    request.$userRow = messagesUi.appendMessage('user', messageText, attachmentsToSend, null, {
-      queued,
-      messageKey: request.id
-    });
+    try {
+      payload.attachments = await buildAttachmentPayloads(attachments);
+      payload.uploaded_file_ids = collectUploadedFileIds(attachments);
+      const accepted = await submitTurn('/api/chat/', payload);
+      if (sessionStorage.getItem(pendingRequestKey) === payload.request_id) {
+        sessionStorage.removeItem(pendingRequestKey);
+      }
 
-    $input.val('').css('height', 'auto');
-    attachmentUi.clearPendingAttachments();
-    messagesUi.updateSendButtons();
-    refreshContextUsageNow();
-
-    state.chatRequestQueue.push(request);
-    processChatQueue();
-  }
-
-  // Abort the active generation locally and on the backend.
-  function abortGeneration() {
-    if (state.currentAbortController) {
-      state.currentAbortController.abort();
-    }
-
-    state.isChatGenerating = false;
-    messagesUi.updateSendButtons();
-    syncContextCompressionButtons();
-
-    fetch('/api/chat/abort/', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-CSRFToken': getCsrfToken()
-      },
-      body: JSON.stringify({
-        engine: engineManager.getActiveEngine(),
-        generation_id: activeGenerationId || ''
-      })
-    }).catch(function ignoreAbortError() {});
-  }
-
-  // Queue a regeneration request that targets an existing user message in the chat.
-  function queueRegenerationRequest($userRow, $assistantRow) {
-    const request = buildQueuedRequest('', []);
-    request.regenerate = true;
-    request.chatId = state.currentChatId;
-    request.userMessageId = $userRow && $userRow.length ? $userRow.attr('data-message-id') : null;
-    request.$userRow = $userRow && $userRow.length ? $userRow : { length: 0 };
-    request.$existingAssistantRow = $assistantRow && $assistantRow.length ? $assistantRow : null;
-    state.chatRequestQueue.push(request);
-    processChatQueue();
-  }
-
-
-  // Regeneration helpers.
-  // Regenerate the most recent assistant response.
-  function regenerateLastResponse() {
-    if (!state.currentChatId) {
-      return;
-    }
-
-    function startRegen() {
-      const $lastUser = dom.$messagesInner.find('.msg.user').last();
-      const $lastAssistant = dom.$messagesInner.find('.msg.assistant').last();
-      if (!$lastUser.length) {
+      updateChatTitle(accepted.chat_id, accepted.title);
+      if (version !== viewVersion) {
+        if (state.currentChatId === accepted.chat_id
+            && !dom.$messagesInner.find(`.msg.user[data-message-id="${accepted.generation.user_message_id}"]`).length) {
+          await loadChat(accepted.chat_id, false, true);
+        }
         return;
       }
-      if ($lastAssistant.length) {
-        $lastAssistant.remove();
+      if (!state.currentChatId) {
+        state.currentChatId = accepted.chat_id;
+        historyUi.setActiveChat(accepted.chat_id);
+        sessionStorage.setItem(savedChatKey, accepted.chat_id);
+        updateChatTitle(accepted.chat_id, accepted.title);
+        history.pushState({ chatId: accepted.chat_id }, accepted.title, `/chat/${accepted.chat_id}/`);
+        dom.$welcomeScreen.hide();
+        dom.$conversationInput.show();
       }
-      messagesUi.updateSendButtons();
-      queueRegenerationRequest($lastUser, null);
-    }
 
-    if (state.isChatGenerating) {
-      abortGeneration();
-      setTimeout(startRegen, 300);
-      return;
-    }
+      const { generation } = accepted;
+      messagesUi.appendMessage('user', payload.message, attachments, null, {
+        messageId: generation.user_message_id,
+        queued: generation.status === 'queued'
+      });
+      const $assistantRow = messagesUi.appendMessage('assistant', '', [], accepted.assistant?.created_at, {
+        messageId: generation.assistant_message_id,
+        assistant: accepted.assistant,
+        generation
+      });
+      $assistantRow.data('reasoningModeEnabled', requestWantsReasoning(payload.options));
+      if (generation.status === 'queued' || generation.status === 'running') {
+        trackGeneration(generation, $assistantRow);
+        subscribeToVisibleGeneration();
+      } else {
+        await loadChat(accepted.chat_id, false, true);
+      }
 
-    startRegen();
+      if ($input.val() === text) {
+        $input.val('').css('height', 'auto');
+      }
+      state.attachmentState.pending = state.attachmentState.pending.filter(item => !pending.includes(item));
+      attachmentUi.rebuildPreviewStrips();
+      if ($input[0] === dom.$chatInput[0]) {
+        dom.$chatInputConv.focus();
+      }
+      syncGenerationControls();
+      refreshContextUsageNow();
+    } catch (error) {
+      if (error.response && sessionStorage.getItem(pendingRequestKey) === payload.request_id) {
+        sessionStorage.removeItem(pendingRequestKey);
+      }
+      if (version === viewVersion) {
+        await showSubmissionError(error);
+      }
+    } finally {
+      if (submissionView === version) {
+        submissionView = -1;
+      }
+    }
   }
 
-  // Regenerate the assistant response attached to one user row.
+  // Show request-level failures without creating a fake response in the conversation.
+  async function showSubmissionError(error) {
+    await messageDialog(t('messages.generationFailed'), error.message || t('errors.network'));
+  }
+
+  // Stop the visible generation by its accepted ID while keeping the result subscription open.
+  async function abortGeneration() {
+    const entry = visibleGenerations.values().next().value;
+    if (!entry || entry.stopping) {
+      return;
+    }
+    entry.stopping = true;
+    try {
+      await deleteJson(`/api/chat/generations/${entry.generation.id}/`);
+    } catch (error) {
+      entry.stopping = false;
+      console.error('Failed to stop generation:', error);
+    }
+  }
+
+  // Regenerate the selected turn on the server and display its new persistent reply row.
+  async function queueRegenerationRequest($userRow) {
+    const chatId = state.currentChatId;
+    const version = viewVersion;
+    if (!chatId || state.isChatGenerating || submissionView === version || !$userRow.length) {
+      return;
+    }
+
+    submissionView = version;
+    const payload = buildSubmission();
+    payload.user_message_id = $userRow.attr('data-message-id');
+    payload.deep_research = false;
+    try {
+      await submitTurn(`/api/chat/${chatId}/regenerate/`, payload);
+      if (viewVersion === version) {
+        await loadChat(chatId, false, true);
+      }
+    } catch (error) {
+      if (viewVersion === version) {
+        await showSubmissionError(error);
+      }
+    } finally {
+      if (submissionView === version) {
+        submissionView = -1;
+      }
+    }
+  }
+
+  // Regenerate the most recent user turn.
+  function regenerateLastResponse() {
+    return queueRegenerationRequest(dom.$messagesInner.find('.msg.user').last());
+  }
+
+  // Regenerate a particular user turn.
   function regenerateFromUserMessage($userMsg) {
-    if (!state.currentChatId || state.isChatGenerating) {
-      return;
-    }
-
-    const $nextAssistant = $userMsg.next('.msg.assistant');
-    if (!$nextAssistant.length) {
-      return;
-    }
-
-    $nextAssistant.remove();
-    messagesUi.updateRegenButtons();
-    queueRegenerationRequest($userMsg, null);
+    return queueRegenerationRequest($userMsg);
   }
 
 
@@ -1425,7 +1280,7 @@ export function createChatController(context, dependencies) {
     });
 
     $button.on('click', function onClick() {
-      if ($button.hasClass('stop-btn') && state.isChatGenerating && state.currentAbortController) {
+      if ($button.hasClass('stop-btn') && state.isChatGenerating) {
         abortGeneration();
         return;
       }
@@ -1439,30 +1294,60 @@ export function createChatController(context, dependencies) {
 
 
   // Chat history loading.
-  // Load one stored chat into the current page.
+  // Restore a chat on page reload or when ASLM revisits the WebView at the module root.
+  async function restoreOpenChat(preloadChatId) {
+    const version = navigationVersion;
+    let chatId = preloadChatId ? String(preloadChatId) : sessionStorage.getItem(savedChatKey);
+    const pendingId = sessionStorage.getItem(pendingRequestKey);
+
+    // A reloaded document can ask about the first turn before its commit is visible.
+    if (!preloadChatId && pendingId) {
+      for (let attempt = 0; attempt < 4 && navigationVersion === version; attempt += 1) {
+        try {
+          const accepted = await getJson(`/api/chat/generations/${pendingId}/`);
+          chatId = accepted.chat_id;
+          break;
+        } catch (error) {
+          if (error.response?.status !== 404) {
+            break;
+          }
+          await new Promise(resolve => window.setTimeout(resolve, 150));
+        }
+      }
+    }
+    if (chatId && navigationVersion === version && await loadChat(chatId, false)) {
+      history.replaceState({ chatId }, document.title, `/chat/${chatId}/`);
+    }
+  }
+
+  // Load the persisted conversation and attach its unfinished turns to the visible message rows.
   async function loadChat(chatId, pushState, forceReload) {
-    if (!chatId || (state.currentChatId === chatId && !forceReload)) {
-      return;
+    if (!chatId) {
+      return false;
+    }
+    const version = ++navigationVersion;
+    if (state.currentChatId === chatId && !forceReload) {
+      return true;
     }
 
     try {
       const data = await getJson(`/api/chat/${chatId}/`);
-      if (data.messages === undefined) {
-        return;
+      if (version !== navigationVersion || !Array.isArray(data.messages)) {
+        return false;
       }
 
+      resetVisibleGenerations();
+      sessionStorage.removeItem(pendingRequestKey);
       state.currentChatId = chatId;
+      sessionStorage.setItem(savedChatKey, chatId);
       hideCompressedIndicator = false;
       clearCompressedIndicatorAfterNextAssistant = false;
       historyUi.setActiveChat(chatId);
       parametersUi.applySelectedToolServerIds(data.active_tool_server_ids || []);
-
-      const title = data.title || 'Chat';
-      dom.$chatTitle.text(title);
-      document.title = `${title} - ASLM`;
+      updateChatTitle(chatId, data.title);
 
       if (pushState !== false) {
-        history.pushState({ chatId }, title, `/chat/${chatId}/`);
+        history.pushState({ chatId }, data.title, `/chat/${chatId}/`);
       }
 
       dom.$messagesInner.find('.msg').remove();
@@ -1477,23 +1362,35 @@ export function createChatController(context, dependencies) {
           attachments: (message.attachments || message.images || []).map(attachmentUi.normalizeAttachment).filter(Boolean),
           timestamp: message.created_at,
           options: {
-            activitySegments: Array.isArray(message.activity_segments) ? message.activity_segments : [],
+            activitySegments: message.activity_segments || [],
             reasoningMode: message.reasoning_mode === true,
             messageId: message.id,
-            branchLinks: Array.isArray(message.branch_links) ? message.branch_links : []
+            branchLinks: message.branch_links || [],
+            assistant: message.role === 'assistant' ? message : null,
+            generation: message.generation
           }
         };
       });
 
-      messagesUi.appendMessages(storedMessages);
+      const rows = messagesUi.appendMessages(storedMessages);
+      data.messages.forEach(function resumeUnfinishedTurn(message, index) {
+        const generation = message.generation;
+        if (generation && ['queued', 'running'].includes(generation.status)) {
+          trackGeneration(generation, rows[index]);
+        }
+      });
+      syncGenerationControls();
+      subscribeToVisibleGeneration();
       refreshContextUsageNow();
+      return true;
     } catch (error) {
-      console.error('Failed to load chat history:', error);
+      if (version === navigationVersion) {
+        console.error('Failed to load chat history:', error);
+      }
+      return false;
     }
   }
 
-
-  // Chat mutations.
   // Rename the chat currently targeted by the history menu.
   async function renameActiveMenuChat() {
     const $item = historyUi.getActiveMenuTarget();
@@ -1562,7 +1459,7 @@ export function createChatController(context, dependencies) {
 
       historyUi.removeChatItem(chatId);
       if (chatId === state.currentChatId) {
-        startNewChat();
+        startNewChat(true);
       }
     } catch (error) {
       console.error('Failed to delete chat:', error);
@@ -1637,7 +1534,7 @@ export function createChatController(context, dependencies) {
       await loadChat(chatId, false, true);
       const $updatedRow = dom.$messagesInner.find(`.msg.user[data-message-id="${messageId}"]`).first();
       if ($updatedRow.length) {
-        queueRegenerationRequest($updatedRow, null);
+        queueRegenerationRequest($updatedRow);
       }
     } catch (error) {
       console.error('Failed to edit user message:', error);
@@ -1672,7 +1569,7 @@ export function createChatController(context, dependencies) {
     downloadActiveMenuChat,
     editUserMessage,
     loadChat,
-    processChatQueue,
+    restoreOpenChat,
     regenerateFromUserMessage,
     regenerateLastResponse,
     renameActiveMenuChat,

@@ -1,5 +1,6 @@
 // Copyright NEXTGGTECH. Elastic License 2.0.
 
+import { t } from '../main/i18n.js';
 import { escHtml, escapeAttributeValue } from '../main/utils.js';
 
 // Chat history UI.
@@ -18,7 +19,7 @@ export function createChatHistoryUi(context) {
           <span class="chat-item-title">${escHtml(title)}</span>
           <span class="chat-item-date">${escHtml(dateStr)}</span>
         </div>
-        <button class="chat-item-menu-btn" aria-label="Chat options">
+        <button class="chat-item-menu-btn" aria-label="${escapeAttributeValue(t('sidebar.chatOptions'))}">
           ${icons.CHAT_ITEM_MENU_ICON}
         </button>
       </a>
@@ -66,7 +67,9 @@ export function createChatHistoryUi(context) {
       return;
     }
 
-    dom.$historyList.append('<div class="chat-item empty-state"><span class="chat-item-title">No previous chats</span></div>');
+    const $empty = $('<div class="chat-item empty-state"><span class="chat-item-title"></span></div>');
+    $empty.find('.chat-item-title').text(t('sidebar.noPreviousChats'));
+    dom.$historyList.append($empty);
   }
 
 

@@ -170,6 +170,7 @@ def cmd_runserver(port: int, log: bool) -> None:
 
     # Import Django before opening its listening socket.
     from ASLM.wsgi import application
+    from Apps.UI.chat_generation import recover_interrupted
 
     app = application
     with make_server(
@@ -179,6 +180,7 @@ def cmd_runserver(port: int, log: bool) -> None:
         server_class=ThreadedWSGIServer,
         handler_class=RequestHandler,
     ) as httpd:
+        recover_interrupted()
         _probe_docker_status_async(log=log)
         print(f"[ASLM-Chat] UI server listening at http://127.0.0.1:{httpd.server_port}/", flush=True)
         httpd.serve_forever()

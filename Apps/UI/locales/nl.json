@@ -52,7 +52,7 @@
     }
   },
   "tools": {
-    "requiresDocker": "Voor deze tool is Docker vereist.",
+    "requiresDocker": "Voor deze tool is Docker vereist",
     "refreshDocker": "Docker opnieuw controleren",
     "unsupportedByModel": "Het model ondersteunt geen tools",
     "dockerRequiredShort": "Docker vereist"
@@ -162,17 +162,16 @@
     "modelSettings": "Modelinstellingen",
     "collapse": "Instellingen inklappen",
     "expand": "Instellingen uitklappen",
-    "connection": "Verbinding",
     "engine": "Engine",
     "address": "Adres",
     "saved": "Opgeslagen",
     "engineAddressPlaceholder": "Engine-adres",
-    "engineAddressHint": "Configureer het eindpunt van de geselecteerde engine.",
+    "engineAddressHint": "Configureer het eindpunt van de geselecteerde engine",
     "apiKey": "API-sleutel",
     "off": "Uit",
     "useSavedKey": "Opgeslagen sleutel gebruiken",
     "pasteApiKey": "API-sleutel plakken",
-    "apiKeyHint": "Alleen nodig voor beveiligde eindpunten.",
+    "apiKeyHint": "Alleen nodig voor beveiligde eindpunten",
     "model": "Model",
     "modelsLoadOnDemand": "Modellen worden op aanvraag geladen",
     "visionModel": "Visionmodel",
@@ -188,7 +187,7 @@
     "skills": "Vaardigheden",
     "paramInfo": "Parameterdetails",
     "systemPrompt": "Systeemprompt",
-    "systemPromptPlaceholder": "bijv. \"Antwoord alleen in rijm\"",
+    "systemPromptPlaceholder": "Bepaal de rol van het model, de toon of de vorm van de antwoorden",
     "load": "Laden",
     "customFields": "Aangepaste velden",
     "settings": "Instellingen",
@@ -242,6 +241,15 @@
     "noContent": "Geen inhoud.",
     "noDiff": "Geen diff.",
     "file": "Bestand",
+    "generationFailed": "Antwoord genereren mislukt",
+    "generationInterrupted": "Antwoordgeneratie onderbroken",
+    "generationQueued": "In de wachtrij",
+    "generationStopped": "Antwoordgeneratie gestopt",
+    "generationInfo": "Antwoordstatistieken",
+    "generationInputTokens": "Invoertokens",
+    "generationOutputTokens": "Uitvoertokens",
+    "generationReasoningTokens": "Redeneertokens",
+    "generationTotalTokens": "Totaal aantal tokens",
     "audio": "Geluid",
     "video": "Beeld",
     "image": "Afbeelding",
@@ -389,23 +397,23 @@
     },
     "num_ctx": {
       "label": "Contextlengte",
-      "note": "Contextvenster in tokens."
+      "note": "Contextvenster in tokens"
     },
     "num_predict": {
       "label": "Max. uitvoertokens",
-      "note": "Maximaal aantal gegenereerde tokens."
+      "note": "Maximaal aantal gegenereerde tokens"
     },
     "numa": {
       "label": "NUMA",
-      "note": "NUMA-bewuste geheugenplaatsing."
+      "note": "NUMA-bewuste geheugenplaatsing"
     },
     "num_batch": {
       "label": "Batchgrootte",
-      "note": "Batchgrootte voor prompts."
+      "note": "Batchgrootte voor prompts"
     },
     "num_gpu": {
       "label": "GPU-lagen",
-      "note": "Lagen naar GPU uitgeladen."
+      "note": "Lagen naar GPU uitgeladen"
     },
     "main_gpu": {
       "label": "Hoofd-GPU",
@@ -413,31 +421,31 @@
     },
     "low_vram": {
       "label": "Weinig VRAM",
-      "note": "Lager VRAM-gebruik."
+      "note": "Lager VRAM-gebruik"
     },
     "f16_kv": {
       "label": "FP16 KV-cache gebruiken",
-      "note": "FP16 KV-cache gebruiken."
+      "note": "FP16 KV-cache gebruiken"
     },
     "logits_all": {
       "label": "Volledige logits retourneren",
-      "note": "Logits voor alle tokens retourneren."
+      "note": "Logits voor alle tokens retourneren"
     },
     "vocab_only": {
       "label": "Alleen vocabulaire",
-      "note": "Alleen vocabulaire laden."
+      "note": "Alleen vocabulaire laden"
     },
     "use_mmap": {
       "label": "Geheugenmapping gebruiken",
-      "note": "Geheugenmapping gebruiken."
+      "note": "Geheugenmapping gebruiken"
     },
     "use_mlock": {
       "label": "Geheugenvergrendeling gebruiken",
-      "note": "Modelpagina's in RAM vergrendelen."
+      "note": "Modelpagina's in RAM vergrendelen"
     },
     "embedding_only": {
       "label": "Alleen embeddings",
-      "note": "Alleen embeddings laden."
+      "note": "Alleen embeddings laden"
     },
     "num_thread": {
       "label": "CPU-threads",
@@ -445,11 +453,11 @@
     },
     "num_keep": {
       "label": "Prompttokens behouden",
-      "note": "-1 behoudt alles, 0 is automatisch."
+      "note": "-1 behoudt alles, 0 is automatisch"
     },
     "seed": {
       "label": "Seed",
-      "note": "Deterministische seed."
+      "note": "Deterministische seed"
     },
     "top_p": {
       "label": "Top P"
@@ -468,7 +476,7 @@
     },
     "tfs_z": {
       "label": "TFS Z",
-      "note": "Sampling zonder staart."
+      "note": "Sampling zonder staart"
     },
     "typical_p": {
       "label": "Typical P"
@@ -496,19 +504,19 @@
     },
     "top_logprobs": {
       "label": "Top logprobs",
-      "note": "Alternatieve token-logprobs."
+      "note": "Alternatieve token-logprobs"
     },
     "keep_alive": {
       "label": "Actief houden",
-      "note": "Hoe lang het model geladen blijft."
+      "note": "Hoe lang het model geladen blijft"
     },
     "format": {
       "label": "Antwoordformaat",
-      "note": "JSON-modus of JSON-schema."
+      "note": "JSON-modus of JSON-schema"
     },
     "penalize_newline": {
       "label": "Nieuwe regel bestraffen",
-      "note": "Ook tokens voor nieuwe regels bestraffen."
+      "note": "Ook tokens voor nieuwe regels bestraffen"
     },
     "maxTokens": {
       "label": "Max. uitvoertokens"

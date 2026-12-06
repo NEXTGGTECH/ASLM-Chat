@@ -40,6 +40,9 @@ class Message(models.Model):
     # Ordered list of LLM transcript entries (tool calls, uploaded file context and similar) replayed
     # into later prompts.
     llm_transcript = models.JSONField(default=list, blank=True)
+    engine_id = models.CharField(max_length=32, blank=True, default="")
+    model_name = models.CharField(max_length=255, blank=True, default="")
+    generation_metrics = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     # Configure chronological message ordering.
@@ -49,6 +52,25 @@ class Message(models.Model):
     # Return a compact preview of the stored message: its role and the first 50 characters of content.
     def __str__(self) -> str:
         return f"{self.role}: {self.content[:50]}"
+
+
+# Store the outcome of an accepted turn independently of its assistant transcript.
+class ChatGeneration(models.Model):
+    # Distinguish unfinished work from outcomes that can be shown after a reload.
+    class Status(models.TextChoices):
+        QUEUED = "queued", "Queued"
+        RUNNING = "running", "Running"
+        COMPLETED = "completed", "Completed"
+        FAILED = "failed", "Failed"
+        CANCELLED = "cancelled", "Cancelled"
+        INTERRUPTED = "interrupted", "Interrupted"
+
+    id = models.UUIDField(primary_key=True, editable=False)
+    assistant_message = models.OneToOneField(Message, on_delete=models.CASCADE, related_name="generation")
+    user_message = models.ForeignKey(Message, on_delete=models.CASCADE, related_name="reply_generations")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.QUEUED)
+    error = models.TextField(blank=True, default="")
+    research_session_id = models.CharField(max_length=96, blank=True, default="")
 
 
 # Link one copied conversation branch to the exact messages where it diverged.

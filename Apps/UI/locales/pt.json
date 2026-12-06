@@ -60,7 +60,7 @@
     }
   },
   "tools": {
-    "requiresDocker": "Esta ferramenta requer o Docker.",
+    "requiresDocker": "Esta ferramenta requer o Docker",
     "refreshDocker": "Verificar o Docker novamente",
     "unsupportedByModel": "O modelo não suporta ferramentas",
     "dockerRequiredShort": "Docker necessário"
@@ -170,17 +170,16 @@
     "modelSettings": "Definições do modelo",
     "collapse": "Recolher definições",
     "expand": "Expandir definições",
-    "connection": "Ligação",
     "engine": "Motor",
     "address": "Endereço",
     "saved": "Guardado",
     "engineAddressPlaceholder": "Endereço do motor",
-    "engineAddressHint": "Configure o ponto de extremidade do motor selecionado.",
+    "engineAddressHint": "Configure o ponto de extremidade do motor selecionado",
     "apiKey": "Chave API",
     "off": "Desligado",
     "useSavedKey": "Usar chave guardada",
     "pasteApiKey": "Colar chave API",
-    "apiKeyHint": "Necessária apenas para pontos de extremidade seguros.",
+    "apiKeyHint": "Necessária apenas para pontos de extremidade seguros",
     "model": "Modelo",
     "modelsLoadOnDemand": "Os modelos são carregados sob pedido",
     "visionModel": "Modelo de visão",
@@ -196,7 +195,7 @@
     "skills": "Competências",
     "paramInfo": "Detalhes do parâmetro",
     "systemPrompt": "Prompt do sistema",
-    "systemPromptPlaceholder": "ex.: \"Responder apenas em rimas\"",
+    "systemPromptPlaceholder": "Defina o papel do modelo, o tom ou o formato das respostas",
     "load": "Carregar",
     "customFields": "Campos personalizados",
     "settings": "Definições",
@@ -250,6 +249,15 @@
     "noContent": "Sem conteúdo.",
     "noDiff": "Sem diff.",
     "file": "Ficheiro",
+    "generationFailed": "Não foi possível gerar a resposta",
+    "generationInterrupted": "Geração interrompida",
+    "generationQueued": "Em fila de espera",
+    "generationStopped": "Geração parada",
+    "generationInfo": "Estatísticas da resposta",
+    "generationInputTokens": "Tokens de entrada",
+    "generationOutputTokens": "Tokens de saída",
+    "generationReasoningTokens": "Tokens de raciocínio",
+    "generationTotalTokens": "Total de tokens",
     "audio": "Áudio",
     "video": "Vídeo",
     "image": "Imagem",
@@ -397,23 +405,23 @@
     },
     "num_ctx": {
       "label": "Comprimento do contexto",
-      "note": "Janela de contexto em tokens."
+      "note": "Janela de contexto em tokens"
     },
     "num_predict": {
       "label": "Máximo de tokens de saída",
-      "note": "Máximo de tokens gerados."
+      "note": "Máximo de tokens gerados"
     },
     "numa": {
       "label": "NUMA",
-      "note": "Colocação de memória com consciência NUMA."
+      "note": "Colocação de memória com consciência NUMA"
     },
     "num_batch": {
       "label": "Tamanho do lote",
-      "note": "Tamanho do lote do prompt."
+      "note": "Tamanho do lote do prompt"
     },
     "num_gpu": {
       "label": "Camadas GPU",
-      "note": "Camadas descarregadas para a GPU."
+      "note": "Camadas descarregadas para a GPU"
     },
     "main_gpu": {
       "label": "GPU principal",
@@ -421,31 +429,31 @@
     },
     "low_vram": {
       "label": "VRAM baixa",
-      "note": "Menor utilização de VRAM."
+      "note": "Menor utilização de VRAM"
     },
     "f16_kv": {
       "label": "Usar cache KV FP16",
-      "note": "Usar cache KV FP16."
+      "note": "Usar cache KV FP16"
     },
     "logits_all": {
       "label": "Devolver logits completos",
-      "note": "Devolver logits para todos os tokens."
+      "note": "Devolver logits para todos os tokens"
     },
     "vocab_only": {
       "label": "Apenas vocabulário",
-      "note": "Carregamento apenas do vocabulário."
+      "note": "Carregamento apenas do vocabulário"
     },
     "use_mmap": {
       "label": "Usar mapeamento de memória",
-      "note": "Usar mapeamento de memória."
+      "note": "Usar mapeamento de memória"
     },
     "use_mlock": {
       "label": "Usar bloqueio de memória",
-      "note": "Bloquear páginas do modelo na RAM."
+      "note": "Bloquear páginas do modelo na RAM"
     },
     "embedding_only": {
       "label": "Apenas embeddings",
-      "note": "Carregamento apenas de embeddings."
+      "note": "Carregamento apenas de embeddings"
     },
     "num_thread": {
       "label": "Threads da CPU",
@@ -453,11 +461,11 @@
     },
     "num_keep": {
       "label": "Manter tokens do prompt",
-      "note": "-1 mantém todos, 0 é automático."
+      "note": "-1 mantém todos, 0 é automático"
     },
     "seed": {
       "label": "Semente",
-      "note": "Semente determinística."
+      "note": "Semente determinística"
     },
     "top_p": {
       "label": "Top P"
@@ -476,7 +484,7 @@
     },
     "tfs_z": {
       "label": "TFS Z",
-      "note": "Amostragem tail-free."
+      "note": "Amostragem tail-free"
     },
     "typical_p": {
       "label": "Typical P"
@@ -504,19 +512,19 @@
     },
     "top_logprobs": {
       "label": "Top Logprobs",
-      "note": "Logprobs de tokens alternativos."
+      "note": "Logprobs de tokens alternativos"
     },
     "keep_alive": {
       "label": "Manter ativo",
-      "note": "Tempo durante o qual o modelo permanece carregado."
+      "note": "Tempo durante o qual o modelo permanece carregado"
     },
     "format": {
       "label": "Formato da resposta",
-      "note": "Modo JSON ou esquema JSON."
+      "note": "Modo JSON ou esquema JSON"
     },
     "penalize_newline": {
       "label": "Penalizar quebra de linha",
-      "note": "Penalizar também tokens de quebra de linha."
+      "note": "Penalizar também tokens de quebra de linha"
     },
     "maxTokens": {
       "label": "Máximo de tokens de saída"

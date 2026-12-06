@@ -52,7 +52,7 @@
     }
   },
   "tools": {
-    "requiresDocker": "This tool requires Docker.",
+    "requiresDocker": "This tool requires Docker",
     "refreshDocker": "Re-check Docker",
     "unsupportedByModel": "Model does not support tools",
     "dockerRequiredShort": "Docker required"
@@ -162,17 +162,16 @@
     "modelSettings": "Model Settings",
     "collapse": "Collapse settings",
     "expand": "Expand settings",
-    "connection": "Connection",
     "engine": "Engine",
     "address": "Address",
     "saved": "Saved",
     "engineAddressPlaceholder": "Engine address",
-    "engineAddressHint": "Configure the selected engine endpoint.",
+    "engineAddressHint": "Configure the selected engine endpoint",
     "apiKey": "API Key",
     "off": "Off",
     "useSavedKey": "Use saved key",
     "pasteApiKey": "Paste API key",
-    "apiKeyHint": "Needed only for secured endpoints.",
+    "apiKeyHint": "Needed only for secured endpoints",
     "model": "Model",
     "modelsLoadOnDemand": "Models load on demand",
     "visionModel": "Vision model",
@@ -188,7 +187,7 @@
     "skills": "Skills",
     "paramInfo": "Parameter details",
     "systemPrompt": "System Prompt",
-    "systemPromptPlaceholder": "e.g. \"Only answer in rhymes\"",
+    "systemPromptPlaceholder": "Set the model’s role, tone, or response format",
     "load": "Load",
     "customFields": "Custom Fields",
     "settings": "Settings",
@@ -242,6 +241,15 @@
     "noContent": "No content.",
     "noDiff": "No diff.",
     "file": "File",
+    "generationFailed": "Generation failed",
+    "generationInterrupted": "Generation interrupted",
+    "generationQueued": "Queued",
+    "generationStopped": "Generation stopped",
+    "generationInfo": "Response statistics",
+    "generationInputTokens": "Input tokens",
+    "generationOutputTokens": "Output tokens",
+    "generationReasoningTokens": "Reasoning tokens",
+    "generationTotalTokens": "Total tokens",
     "audio": "Audio",
     "video": "Video",
     "image": "Image",
@@ -399,23 +407,23 @@
     },
     "num_ctx": {
       "label": "Context Length",
-      "note": "Context window in tokens."
+      "note": "Context window in tokens"
     },
     "num_predict": {
       "label": "Max Output Tokens",
-      "note": "Maximum generated tokens."
+      "note": "Maximum generated tokens"
     },
     "numa": {
       "label": "NUMA",
-      "note": "NUMA-aware memory placement."
+      "note": "NUMA-aware memory placement"
     },
     "num_batch": {
       "label": "Batch Size",
-      "note": "Prompt batch size."
+      "note": "Prompt batch size"
     },
     "num_gpu": {
       "label": "GPU Layers",
-      "note": "Layers offloaded to GPU."
+      "note": "Layers offloaded to GPU"
     },
     "main_gpu": {
       "label": "Main GPU",
@@ -423,31 +431,31 @@
     },
     "low_vram": {
       "label": "Low VRAM",
-      "note": "Lower VRAM usage."
+      "note": "Lower VRAM usage"
     },
     "f16_kv": {
       "label": "Use FP16 KV Cache",
-      "note": "Use FP16 KV cache."
+      "note": "Use FP16 KV cache"
     },
     "logits_all": {
       "label": "Return Full Logits",
-      "note": "Return logits for all tokens."
+      "note": "Return logits for all tokens"
     },
     "vocab_only": {
       "label": "Vocabulary Only",
-      "note": "Vocabulary-only load."
+      "note": "Vocabulary-only load"
     },
     "use_mmap": {
       "label": "Use Memory Map",
-      "note": "Use memory mapping."
+      "note": "Use memory mapping"
     },
     "use_mlock": {
       "label": "Use Memory Lock",
-      "note": "Lock model pages in RAM."
+      "note": "Lock model pages in RAM"
     },
     "embedding_only": {
       "label": "Embedding Only",
-      "note": "Embedding-only load."
+      "note": "Embedding-only load"
     },
     "num_thread": {
       "label": "CPU Threads",
@@ -455,11 +463,11 @@
     },
     "num_keep": {
       "label": "Keep Prompt Tokens",
-      "note": "-1 keeps all, 0 is automatic."
+      "note": "-1 keeps all, 0 is automatic"
     },
     "seed": {
       "label": "Seed",
-      "note": "Deterministic seed."
+      "note": "Deterministic seed"
     },
     "top_p": {
       "label": "Top P"
@@ -478,7 +486,7 @@
     },
     "tfs_z": {
       "label": "TFS Z",
-      "note": "Tail-free sampling."
+      "note": "Tail-free sampling"
     },
     "typical_p": {
       "label": "Typical P"
@@ -506,19 +514,19 @@
     },
     "top_logprobs": {
       "label": "Top Logprobs",
-      "note": "Alternative token logprobs."
+      "note": "Alternative token logprobs"
     },
     "keep_alive": {
       "label": "Keep Alive",
-      "note": "How long to keep the model loaded."
+      "note": "How long to keep the model loaded"
     },
     "format": {
       "label": "Response Format",
-      "note": "JSON mode or JSON schema."
+      "note": "JSON mode or JSON schema"
     },
     "penalize_newline": {
       "label": "Penalize Newline",
-      "note": "Penalize newline tokens too."
+      "note": "Penalize newline tokens too"
     },
     "maxTokens": {
       "label": "Max Output Tokens"

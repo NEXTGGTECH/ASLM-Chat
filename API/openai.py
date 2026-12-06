@@ -13,6 +13,8 @@ import urllib.request
 from typing import Any
 
 from API import mcp as tool_registry
+from API.generation_cancellation import CancellationSignal
+from API.generation_metrics import GenerationMetrics, InferenceRound
 from Settings import settings
 from Settings.proxy_policy import urlopen_with_loopback_bypass
 
@@ -20,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 # Process-wide abort flag: set by abort_generation, cleared when a new generation starts and checked
 # while a response is streamed.
-_abort_event = threading.Event()
+_abort_event = CancellationSignal()
 
 # Cache of companion model catalogs by URL, guarded by its lock because requests run on several threads.
 _metadata_cache_lock = threading.Lock()
@@ -1621,6 +1623,35 @@ def _parse_payload_fragments(
     return "".join(thinking_parts), "".join(content_parts)
 
 
+# Request usage in the same stream when possible, retrying only when the server rejects that option.
+def create_chat_completion(
+    client: Any,
+    model_name: str,
+    conversation: list[dict[str, Any]],
+    *,
+    stream: bool,
+    request_kwargs: dict[str, Any],
+    metrics: GenerationMetrics | None,
+) -> Any:
+    stream_options = request_kwargs.get("stream_options")
+    request_usage = (
+        stream and metrics is not None and metrics.request_stream_usage
+        and (stream_options is None or isinstance(stream_options, dict) and "include_usage" not in stream_options)
+    )
+    if request_usage:
+        with_usage = {**request_kwargs, "stream_options": {**(stream_options or {}), "include_usage": True}}
+        try:
+            return client.chat.completions.create(model=model_name, messages=conversation, stream=True, **with_usage)
+        except Exception as exc:
+            error = str(exc).casefold().replace("_", "")
+            rejected = "streamoptions" in error or "includeusage" in error
+            if getattr(exc, "status_code", None) not in (400, 422) or not rejected:
+                raise
+            metrics.request_stream_usage = False
+
+    return client.chat.completions.create(model=model_name, messages=conversation, stream=stream, **request_kwargs)
+
+
 # Run one model request and yield {"message": ...} chunks as text arrives (streamed or not). The
 # generator returns the assembled assistant message, with its thinking and tool calls, as its
 # StopIteration value. A tool choice is sent only when tools are given: a forced tool when it is
@@ -1635,6 +1666,7 @@ def _stream_openai_round(
     forced_tool_name: str = "",
     require_tool_call: bool = False,
     stream: bool = True,
+    metrics: GenerationMetrics | None = None,
 ):
     # Build the request arguments, including the tool definitions and the tool choice.
     request_kwargs: dict[str, Any] = dict(options)
@@ -1663,12 +1695,10 @@ def _stream_openai_round(
     yielded_chunk = False
 
     # Send the request; a backend that rejects a forced tool choice gets one retry with "auto".
+    round_metrics = InferenceRound(metrics, stream=stream)
     try:
-        response = client.chat.completions.create(
-            model=model_name,
-            messages=conversation,
-            stream=stream,
-            **request_kwargs,
+        response = create_chat_completion(
+            client, model_name, conversation, stream=stream, request_kwargs=request_kwargs, metrics=metrics,
         )
     except Exception as exc:
         # Not every OpenAI-compatible backend accepts forced tool_choice payloads;
@@ -1677,11 +1707,8 @@ def _stream_openai_round(
             raise
         logger.warning("[OpenAI API] Forced tool_choice rejected, retrying with auto: %s", exc)
         request_kwargs["tool_choice"] = "auto"
-        response = client.chat.completions.create(
-            model=model_name,
-            messages=conversation,
-            stream=stream,
-            **request_kwargs,
+        response = create_chat_completion(
+            client, model_name, conversation, stream=stream, request_kwargs=request_kwargs, metrics=metrics,
         )
 
     # Consume the response. Both paths yield the text parts as they are parsed and collect tool calls.
@@ -1693,7 +1720,10 @@ def _stream_openai_round(
                 break
 
             chunk_payload = _to_plain_data(raw_chunk)
-            choices = chunk_payload.get("choices", []) if isinstance(chunk_payload, dict) else []
+            if not isinstance(chunk_payload, dict):
+                continue
+            round_metrics.record_openai_usage(chunk_payload.get("usage"))
+            choices = chunk_payload.get("choices", [])
             for choice in choices if isinstance(choices, list) else []:
                 if not isinstance(choice, dict):
                     continue
@@ -1703,6 +1733,9 @@ def _stream_openai_round(
                     delta_payload = {}
 
                 thinking_part, content_part = _parse_payload_fragments(parser, delta_payload)
+                raw_tool_calls = delta_payload.get("tool_calls", delta_payload.get("toolCalls", []))
+                if thinking_part or content_part or raw_tool_calls:
+                    round_metrics.observe_output()
                 if thinking_part or content_part:
                     yielded_chunk = True
                     assistant_content += content_part
@@ -1712,7 +1745,6 @@ def _stream_openai_round(
                         payload["thinking"] = thinking_part
                     yield {"message": payload}
 
-                raw_tool_calls = delta_payload.get("tool_calls", delta_payload.get("toolCalls", []))
                 if isinstance(raw_tool_calls, list):
                     for raw_tool_call in raw_tool_calls:
                         normalized_tool_call = _to_plain_data(raw_tool_call)
@@ -1722,6 +1754,8 @@ def _stream_openai_round(
         # Non-streaming responses still reuse the same parsers so both code
         # paths produce the same assistant payload shape.
         response_payload = _to_plain_data(response)
+        if isinstance(response_payload, dict):
+            round_metrics.record_openai_usage(response_payload.get("usage"))
         choices = response_payload.get("choices", []) if isinstance(response_payload, dict) else []
         for choice in choices if isinstance(choices, list) else []:
             if not isinstance(choice, dict):
@@ -1803,6 +1837,7 @@ def _run_tool_loop(
     *,
     stream: bool = True,
     conversation: list[dict[str, Any]] | None = None,
+    metrics: GenerationMetrics | None = None,
 ):
     # Resolve the tools of the selected servers; without any, this is a plain single round.
     tools, tool_lookup = tool_registry.build_ollama_tools(
@@ -1824,6 +1859,7 @@ def _run_tool_loop(
                 request_messages,
                 options,
                 stream=stream,
+                metrics=metrics,
             )
         )
         return
@@ -1871,6 +1907,7 @@ def _run_tool_loop(
                 forced_tool_name=round_forced_tool_name,
                 require_tool_call=round_requires_tool_call,
                 stream=stream,
+                metrics=metrics,
             )
         )
         conversation.append(assistant_message)
@@ -2061,6 +2098,7 @@ def _run_tool_loop(
                     conversation,
                     options,
                     stream=stream,
+                    metrics=metrics,
                 )
             )
             yield {"transcript_message": assistant_message}
@@ -2263,6 +2301,7 @@ def generate(model_name: str, messages: list[dict[str, Any]], **kwargs: Any):
     # Read the request settings and convert the generic options into client arguments.
     tool_context = dict(kwargs.pop("tool_context", {}) or {})
     stream = bool(kwargs.get("stream", False))
+    metrics = kwargs.get("metrics")
     request_options = _build_openai_request_options(
         dict(kwargs.get("options", {}) or {}),
         think=kwargs.get("think"),
@@ -2286,6 +2325,7 @@ def generate(model_name: str, messages: list[dict[str, Any]], **kwargs: Any):
                 tool_server_ids,
                 tool_context,
                 stream=stream,
+                metrics=metrics,
             )
             return
 
@@ -2301,6 +2341,7 @@ def generate(model_name: str, messages: list[dict[str, Any]], **kwargs: Any):
                     conversation,
                     request_options,
                     stream=stream,
+                    metrics=metrics,
                 )
             )
             return
@@ -2312,6 +2353,7 @@ def generate(model_name: str, messages: list[dict[str, Any]], **kwargs: Any):
                 conversation,
                 request_options,
                 stream=stream,
+                metrics=metrics,
             )
         )
     except Exception as exc:

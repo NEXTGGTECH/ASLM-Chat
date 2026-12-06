@@ -44,7 +44,7 @@
     }
   },
   "tools": {
-    "requiresDocker": "Công cụ này yêu cầu Docker.",
+    "requiresDocker": "Công cụ này yêu cầu Docker",
     "refreshDocker": "Kiểm tra lại Docker",
     "unsupportedByModel": "Mô hình không hỗ trợ công cụ",
     "dockerRequiredShort": "Cần có Docker"
@@ -154,17 +154,16 @@
     "modelSettings": "Cài đặt mô hình",
     "collapse": "Thu gọn cài đặt",
     "expand": "Mở rộng cài đặt",
-    "connection": "Kết nối",
     "engine": "Bộ máy",
     "address": "Địa chỉ",
     "saved": "Đã lưu",
     "engineAddressPlaceholder": "Địa chỉ bộ máy",
-    "engineAddressHint": "Cấu hình điểm cuối của bộ máy đã chọn.",
+    "engineAddressHint": "Cấu hình điểm cuối của bộ máy đã chọn",
     "apiKey": "Khóa API",
     "off": "Tắt",
     "useSavedKey": "Dùng khóa đã lưu",
     "pasteApiKey": "Dán khóa API",
-    "apiKeyHint": "Chỉ cần cho các endpoint được bảo mật.",
+    "apiKeyHint": "Chỉ cần cho các endpoint được bảo mật",
     "model": "Mô hình",
     "modelsLoadOnDemand": "Mô hình tải theo yêu cầu",
     "visionModel": "Mô hình thị giác",
@@ -180,7 +179,7 @@
     "skills": "Kỹ năng",
     "paramInfo": "Chi tiết tham số",
     "systemPrompt": "Lời nhắc hệ thống",
-    "systemPromptPlaceholder": "vd. \"Chỉ trả lời bằng thơ lục bát\"",
+    "systemPromptPlaceholder": "Chỉ định vai trò, giọng điệu hoặc định dạng câu trả lời của mô hình",
     "load": "Tải",
     "customFields": "Trường tùy chỉnh",
     "settings": "Cài đặt",
@@ -234,6 +233,15 @@
     "noContent": "Không có nội dung.",
     "noDiff": "Không có diff.",
     "file": "Tệp",
+    "generationFailed": "Không thể tạo câu trả lời",
+    "generationInterrupted": "Quá trình tạo câu trả lời bị gián đoạn",
+    "generationQueued": "Đang xếp hàng",
+    "generationStopped": "Đã dừng tạo câu trả lời",
+    "generationInfo": "Thống kê câu trả lời",
+    "generationInputTokens": "Token đầu vào",
+    "generationOutputTokens": "Token đầu ra",
+    "generationReasoningTokens": "Token suy luận",
+    "generationTotalTokens": "Tổng số token",
     "audio": "Âm thanh",
     "video": "Băng hình",
     "image": "Hình ảnh",
@@ -381,23 +389,23 @@
     },
     "num_ctx": {
       "label": "Độ dài ngữ cảnh",
-      "note": "Cửa sổ ngữ cảnh tính bằng token."
+      "note": "Cửa sổ ngữ cảnh tính bằng token"
     },
     "num_predict": {
       "label": "Số token đầu ra tối đa",
-      "note": "Số token sinh ra tối đa."
+      "note": "Số token sinh ra tối đa"
     },
     "numa": {
       "label": "NUMA",
-      "note": "Bố trí bộ nhớ nhận biết NUMA."
+      "note": "Bố trí bộ nhớ nhận biết NUMA"
     },
     "num_batch": {
       "label": "Kích thước batch",
-      "note": "Kích thước batch cho prompt."
+      "note": "Kích thước batch cho prompt"
     },
     "num_gpu": {
       "label": "Lớp GPU",
-      "note": "Số lớp chuyển sang GPU."
+      "note": "Số lớp chuyển sang GPU"
     },
     "main_gpu": {
       "label": "GPU chính",
@@ -405,31 +413,31 @@
     },
     "low_vram": {
       "label": "VRAM thấp",
-      "note": "Giảm mức sử dụng VRAM."
+      "note": "Giảm mức sử dụng VRAM"
     },
     "f16_kv": {
       "label": "Dùng bộ nhớ đệm KV FP16",
-      "note": "Dùng bộ nhớ đệm KV FP16."
+      "note": "Dùng bộ nhớ đệm KV FP16"
     },
     "logits_all": {
       "label": "Trả về toàn bộ logits",
-      "note": "Trả về logits cho mọi token."
+      "note": "Trả về logits cho mọi token"
     },
     "vocab_only": {
       "label": "Chỉ từ vựng",
-      "note": "Chỉ tải từ vựng."
+      "note": "Chỉ tải từ vựng"
     },
     "use_mmap": {
       "label": "Dùng memory map",
-      "note": "Dùng ánh xạ bộ nhớ."
+      "note": "Dùng ánh xạ bộ nhớ"
     },
     "use_mlock": {
       "label": "Khóa bộ nhớ",
-      "note": "Khóa các trang mô hình trong RAM."
+      "note": "Khóa các trang mô hình trong RAM"
     },
     "embedding_only": {
       "label": "Chỉ embedding",
-      "note": "Chỉ tải embedding."
+      "note": "Chỉ tải embedding"
     },
     "num_thread": {
       "label": "Luồng CPU",
@@ -437,11 +445,11 @@
     },
     "num_keep": {
       "label": "Giữ token prompt",
-      "note": "-1 giữ tất cả, 0 là tự động."
+      "note": "-1 giữ tất cả, 0 là tự động"
     },
     "seed": {
       "label": "Seed",
-      "note": "Seed xác định."
+      "note": "Seed xác định"
     },
     "top_p": {
       "label": "Top P"
@@ -460,7 +468,7 @@
     },
     "tfs_z": {
       "label": "TFS Z",
-      "note": "Lấy mẫu tail-free."
+      "note": "Lấy mẫu tail-free"
     },
     "typical_p": {
       "label": "Typical P"
@@ -488,19 +496,19 @@
     },
     "top_logprobs": {
       "label": "Top Logprobs",
-      "note": "Logprobs của token thay thế."
+      "note": "Logprobs của token thay thế"
     },
     "keep_alive": {
       "label": "Giữ hoạt động",
-      "note": "Thời gian giữ mô hình được tải."
+      "note": "Thời gian giữ mô hình được tải"
     },
     "format": {
       "label": "Định dạng phản hồi",
-      "note": "Chế độ JSON hoặc JSON schema."
+      "note": "Chế độ JSON hoặc JSON schema"
     },
     "penalize_newline": {
       "label": "Phạt xuống dòng",
-      "note": "Phạt cả token xuống dòng."
+      "note": "Phạt cả token xuống dòng"
     },
     "maxTokens": {
       "label": "Số token đầu ra tối đa"

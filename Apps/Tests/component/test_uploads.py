@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import io
 import subprocess
@@ -331,6 +332,44 @@ class UploadFilesApiTests(TestCase):
         self._upload_root_context.cleanup()
         super().tearDown()
 
+    # Verify that history combines matching image copies in upload order and keeps distinct inline images.
+    def test_chat_history_merges_inline_images_with_their_uploads(self):
+        fixtures = [
+            ("clip.mp4", b"video", "video/mp4"),
+            ("photo.png", b"first photo", "image/png"),
+            ("screen.png", b"second image", "image/png"),
+            ("report.csv", b"x,y\n1,2", "text/csv"),
+        ]
+        upload = self.client.post(reverse("uploads_api"), {
+            "files": [SimpleUploadedFile(name, data, mime) for name, data, mime in fixtures],
+        })
+        self.assertEqual(upload.status_code, 200)
+        uploads = upload.json()["files"]
+        chat = Chat.objects.create(title="Chat")
+        message = Message.objects.create(
+            chat=chat, role="user", content="Look at these", llm_transcript=[
+                _build_uploaded_file_context_entry([item["file_id"] for item in uploads]),
+            ],
+        )
+
+        # Store the image copies used by vision, plus a separate image with the same name and size.
+        records = [
+            MessageAttachment.objects.create(
+                message=message, kind=MessageAttachmentKind.IMAGE, name=name, mime_type=mime,
+                data=base64.b64encode(data).decode("ascii"), size_bytes=len(data), order=order,
+            )
+            for order, (name, data, mime) in enumerate([*fixtures[1:3], ("photo.png", b"other photo", "image/png")])
+        ]
+        history = self.client.get(reverse("load_chat_api", args=[chat.id])).json()["messages"][0]
+        attachments = history["attachments"]
+
+        self.assertEqual([item["name"] for item in attachments], ["photo.png", *[item[0] for item in fixtures]])
+        self.assertEqual([item.get("id") for item in attachments], [records[2].id, None, records[0].id, records[1].id, None])
+        self.assertEqual([item.get("file_id") for item in attachments], [None, *[item["file_id"] for item in uploads]])
+        self.assertNotIn("data_url", attachments[2])
+        image = self.client.get(attachments[2]["content_url"])
+        self.assertEqual(image.content, fixtures[1][1])
+
     # Verify that the upload endpoint returns only card-safe fields to the client and keeps the manifest, with
     # the sandbox path and text preview, private in the manifest root.
     def test_upload_api_returns_public_file_card_payload_only(self):
@@ -552,7 +591,7 @@ class UploadFilesApiTests(TestCase):
         )
 
     # Verify that an animated GIF is served inline for a preview request and as an attachment for a plain
-    # download request.
+    # download request with a single extension in the attachment filename.
     def test_shared_file_dynamic_image_preview_is_inline(self):
         # Arrange: a minimal two-frame animated GIF saved as a temporary file.
         animated_gif = bytes.fromhex(
@@ -574,7 +613,7 @@ class UploadFilesApiTests(TestCase):
                 )
                 download_response = self.client.get(
                     reverse("shared_file_download_api"),
-                    {"path": str(temp_path), "name": "animated.gif"},
+                    {"path": str(temp_path), "name": "animated (GIF).gif"},
                 )
 
             # Assert: the preview is the inline GIF and the download is an attachment.
@@ -582,7 +621,7 @@ class UploadFilesApiTests(TestCase):
             self.assertEqual(preview_response["Content-Type"], "image/gif")
             self.assertTrue(preview_response["Content-Disposition"].startswith("inline;"))
             self.assertEqual(b"".join(preview_response.streaming_content), animated_gif)
-            self.assertTrue(download_response["Content-Disposition"].startswith("attachment;"))
+            self.assertEqual(download_response["Content-Disposition"], 'attachment; filename="animated.gif"')
             download_response.close()
         finally:
             temp_path.unlink(missing_ok=True)
@@ -599,19 +638,44 @@ class UploadFilesApiTests(TestCase):
     # Verify that a container-style /workspace/_sandbox path is mapped to the host sandbox folder and the
     # file is downloaded from there.
     def test_shared_file_download_allows_container_sandbox_path(self):
-        sandbox_file = Path("Tools/mcp-sandbox/_sandbox/User/shared-test.txt")
-        sandbox_file.parent.mkdir(parents=True, exist_ok=True)
-        sandbox_file.write_text("shared ok", encoding="utf-8")
-        try:
-            response = self.client.get(
-                reverse("shared_file_download_api"),
-                {"path": "/workspace/_sandbox/User/shared-test.txt"},
-            )
+        with tempfile.TemporaryDirectory() as directory:
+            sandbox_root = Path(directory) / "Tools/mcp-sandbox"
+            sandbox_file = sandbox_root / "_sandbox/User/shared-test.txt"
+            sandbox_file.parent.mkdir(parents=True)
+            sandbox_file.write_text("shared ok", encoding="utf-8")
+            with patch("Apps.UI.views.settings.BASE_DIR", Path(directory)), patch(
+                "Services.sandbox_lifecycle.SANDBOX_ROOT", sandbox_root,
+            ):
+                response = self.client.get(reverse("shared_file_download_api"), {
+                    "path": "/workspace/_sandbox/User/shared-test.txt",
+                })
 
             self.assertEqual(response.status_code, 200)
             self.assertEqual(b"".join(response.streaming_content), b"shared ok")
-        finally:
-            sandbox_file.unlink(missing_ok=True)
+
+    # Verify that a Unicode display name takes the file's extension and drops a duplicate type marker.
+    def test_shared_file_download_uses_configured_workspace(self):
+        with tempfile.TemporaryDirectory() as directory, patch("Apps.UI.views.settings.BASE_DIR", Path(directory)):
+            root = Path(directory)
+            config = root / "sandbox.json"
+            config.write_text(json.dumps({"SANDBOX_DEFAULT_TASK_DIR": "custom"}), encoding="utf-8")
+            target = root / "custom" / "nested" / "recording.mp3"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"0123456789")
+            with patch.dict("os.environ", {"SANDBOX_CONFIG_FILE": str(config.with_suffix(".env"))}), patch(
+                "Services.sandbox_lifecycle.SANDBOX_ROOT", root,
+            ):
+                response = self.client.get(reverse("shared_file_download_api"), {
+                    "path": "/workspace/custom/nested/recording.mp3",
+                    "name": "\u0417\u0430\u043f\u0438\u0441\u044c 1 (mP3)",
+                }, HTTP_RANGE="bytes=3-5")
+
+            self.assertEqual(b"".join(response.streaming_content), b"345")
+            self.assertEqual(response.status_code, 206)
+            self.assertEqual(
+                response["Content-Disposition"],
+                "attachment; filename*=utf-8''%D0%97%D0%B0%D0%BF%D0%B8%D1%81%D1%8C%201.mp3",
+            )
 
     # Verify that an upload request without files returns a 400 error.
     def test_upload_api_requires_files(self):

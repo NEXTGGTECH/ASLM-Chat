@@ -17,6 +17,9 @@ from urllib.parse import urlparse
 from urllib.request import Request
 
 from API import mcp as tool_registry
+from API.generation_cancellation import CancellationSignal
+from API.generation_metrics import GenerationMetrics, InferenceRound
+from API.openai import create_chat_completion
 from Settings import settings
 from Settings.proxy_policy import urlopen_with_loopback_bypass
 
@@ -24,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 # Process-wide state: the flag that asks the running generation to stop, the lock guarding model state
 # updates, and the signature of the last operation defaults synced per model (to skip identical re-syncs).
-_abort_event = threading.Event()
+_abort_event = CancellationSignal()
 _model_state_lock = threading.Lock()
 _synced_operation_defaults_signatures: dict[str, str] = {}
 
@@ -1355,20 +1358,26 @@ def _build_native_chat_history(client: Any, messages: list[dict[str, Any]]):
 # optional thinking text (one chunk per fragment when streaming, a single chunk otherwise). When no chunk
 # was yielded but text exists, a final assembled message is yielded instead. Streaming stops early when an
 # abort was requested.
-def _stream_native_response(model: Any, chat: Any, options: dict[str, Any], stream: bool):
+def _stream_native_response(
+    model: Any, chat: Any, options: dict[str, Any], stream: bool, *, metrics: GenerationMetrics | None = None,
+):
     parser = _ReasoningTextParser()
     visible_content = ""
     thinking_content = ""
     yielded_chunk = False
+    round_metrics = InferenceRound(metrics, stream=stream)
 
     if stream:
         # Native streaming emits small fragments plus reasoning annotations, so
         # parse them incrementally and keep an assembled final message.
-        for fragment in model.respond_stream(chat, config=options or None):
+        prediction = model.respond_stream(chat, config=options or None)
+        for fragment in prediction:
             if _abort_event.is_set():
                 break
 
             fragment_content = _sanitize_generated_text(str(getattr(fragment, "content", "") or ""))
+            if fragment_content:
+                round_metrics.observe_output()
             reasoning_type = str(getattr(fragment, "reasoning_type", "none") or "none")
             thinking_part, content_part = parser.feed(fragment_content, reasoning_type=reasoning_type)
             if not thinking_part and not content_part:
@@ -1384,8 +1393,8 @@ def _stream_native_response(model: Any, chat: Any, options: dict[str, Any], stre
     else:
         # Reuse the same parser in non-streaming mode so both paths emit the
         # same final assistant shape.
-        result = model.respond(chat, config=options or None)
-        result_content = _sanitize_generated_text(str(getattr(result, "content", "") or ""))
+        prediction = model.respond(chat, config=options or None)
+        result_content = _sanitize_generated_text(str(getattr(prediction, "content", "") or ""))
         thinking_part, content_part = parser.feed(result_content, reasoning_type="none")
         visible_content += content_part
         thinking_content += thinking_part
@@ -1394,6 +1403,19 @@ def _stream_native_response(model: Any, chat: Any, options: dict[str, Any], stre
         if thinking_part:
             payload["thinking"] = thinking_part
         yield {"message": payload}
+
+    # The SDK exposes final stats on the prediction or completed stream without another request.
+    stats = getattr(prediction, "stats", None)
+    if stats is not None:
+        round_metrics.record_tokens(
+            input_tokens=getattr(stats, "prompt_tokens_count", None),
+            output_tokens=getattr(stats, "predicted_tokens_count", None),
+            total_tokens=getattr(stats, "total_tokens_count", None),
+        )
+        round_metrics.record_timings(
+            ttft_seconds=getattr(stats, "time_to_first_token_sec", None),
+            tokens_per_second=getattr(stats, "tokens_per_second", None),
+        )
 
     # Emit whatever the parser still held back at the end of the output.
     tail_thinking, tail_content = parser.flush()
@@ -1427,6 +1449,8 @@ def _stream_openai_round(
     tools: list[dict[str, Any]] | None = None,
     forced_tool_name: str = "",
     require_tool_call: bool = False,
+    *,
+    metrics: GenerationMetrics | None = None,
 ):
     # Build the request options and pick the tool_choice mode.
     request_kwargs: dict[str, Any] = dict(options)
@@ -1454,12 +1478,10 @@ def _stream_openai_round(
     parser = _ReasoningTextParser()
 
     # Start the streaming request.
+    round_metrics = InferenceRound(metrics)
     try:
-        response = client.chat.completions.create(
-            model=model_name,
-            messages=conversation,
-            stream=True,
-            **request_kwargs,
+        response = create_chat_completion(
+            client, model_name, conversation, stream=True, request_kwargs=request_kwargs, metrics=metrics,
         )
     except Exception as exc:
         # Not every OpenAI-compatible backend accepts forced tool_choice payloads;
@@ -1468,11 +1490,8 @@ def _stream_openai_round(
             raise
         logger.warning("[LM Studio API] Forced tool_choice rejected, retrying with auto: %s", exc)
         request_kwargs["tool_choice"] = "auto"
-        response = client.chat.completions.create(
-            model=model_name,
-            messages=conversation,
-            stream=True,
-            **request_kwargs,
+        response = create_chat_completion(
+            client, model_name, conversation, stream=True, request_kwargs=request_kwargs, metrics=metrics,
         )
 
     # LM Studio's OpenAI-compatible endpoint streams deltas, so tool calls must
@@ -1481,12 +1500,16 @@ def _stream_openai_round(
         if _abort_event.is_set():
             break
 
+        round_metrics.record_openai_usage(getattr(chunk, "usage", None))
         for choice in getattr(chunk, "choices", []) or []:
             delta = getattr(choice, "delta", None)
             if not delta:
                 continue
 
             content_part = _sanitize_generated_text(str(getattr(delta, "content", "") or ""))
+            raw_tool_calls = getattr(delta, "tool_calls", []) or []
+            if content_part or raw_tool_calls:
+                round_metrics.observe_output()
             if content_part:
                 thinking_part, visible_part = parser.feed(content_part, reasoning_type="none")
                 assistant_content += visible_part
@@ -1498,7 +1521,7 @@ def _stream_openai_round(
                     yield {"message": payload}
 
             # Tool-call ids, names, and JSON arguments may arrive separately.
-            for tc in getattr(delta, "tool_calls", []) or []:
+            for tc in raw_tool_calls:
                 idx = getattr(tc, "index", 0)
                 if idx not in tool_calls_by_index:
                     tool_calls_by_index[idx] = {
@@ -1564,6 +1587,7 @@ def _run_tool_loop(
     tool_context: dict[str, Any],
     *,
     conversation: list[dict[str, Any]] | None = None,
+    metrics: GenerationMetrics | None = None,
 ):
     # Resolve the tool definitions available for the selected tool servers.
     tools, tool_lookup = tool_registry.build_ollama_tools(
@@ -1580,7 +1604,7 @@ def _run_tool_loop(
     if not tools:
         request_messages = conversation if conversation is not None else _build_openai_messages(messages)
         yield from _yield_stream_round(
-            _stream_openai_round(client, model_name, request_messages, options)
+            _stream_openai_round(client, model_name, request_messages, options, metrics=metrics)
         )
         return
 
@@ -1624,6 +1648,7 @@ def _run_tool_loop(
                 tools=tools,
                 forced_tool_name=round_forced_tool_name,
                 require_tool_call=round_requires_tool_call,
+                metrics=metrics,
             )
         )
         conversation.append(assistant_message)
@@ -1808,7 +1833,7 @@ def _run_tool_loop(
                 }
             )
             assistant_message = yield from _yield_stream_round(
-                _stream_openai_round(client, model_name, conversation, options)
+                _stream_openai_round(client, model_name, conversation, options, metrics=metrics)
             )
             yield {"transcript_message": assistant_message}
             return
@@ -1894,6 +1919,7 @@ def generate(model_name: str, messages: list[dict[str, Any]], **kwargs: Any):
     # Read the generation settings.
     tool_context = dict(kwargs.pop("tool_context", {}) or {})
     stream = bool(kwargs.get("stream", False))
+    metrics = kwargs.get("metrics")
     raw_options = dict(kwargs.get("options", {}) or {})
     sync_operation_defaults = dict(kwargs.get("sync_operation_defaults", {}) or {})
     think = kwargs.get("think")
@@ -1930,10 +1956,14 @@ def generate(model_name: str, messages: list[dict[str, Any]], **kwargs: Any):
             options.pop(key, None)
         try:
             if tool_server_ids:
-                yield from _run_tool_loop(openai_client, model_name, messages, options, tool_server_ids, tool_context)
+                yield from _run_tool_loop(
+                    openai_client, model_name, messages, options, tool_server_ids, tool_context, metrics=metrics,
+                )
                 return
             conversation = _build_openai_messages(messages)
-            yield from _yield_stream_round(_stream_openai_round(openai_client, model_name, conversation, options))
+            yield from _yield_stream_round(
+                _stream_openai_round(openai_client, model_name, conversation, options, metrics=metrics)
+            )
             return
         finally:
             _close_client(openai_client)
@@ -1951,7 +1981,7 @@ def generate(model_name: str, messages: list[dict[str, Any]], **kwargs: Any):
             think_param_name=think_param_name,
             think_level_param_name=think_level_param_name,
         )
-        yield from _stream_native_response(model, chat, options, stream=stream)
+        yield from _stream_native_response(model, chat, options, stream=stream, metrics=metrics)
     except Exception as exc:
         logger.error("[LM Studio API] Error generating response from %s: %s", model_name, exc)
         raise

@@ -84,7 +84,7 @@
     }
   },
   "tools": {
-    "requiresDocker": "تتطلب هذه الأداة Docker.",
+    "requiresDocker": "تتطلب هذه الأداة Docker",
     "refreshDocker": "إعادة فحص Docker",
     "unsupportedByModel": "النموذج لا يدعم الأدوات",
     "dockerRequiredShort": "Docker مطلوب"
@@ -194,17 +194,16 @@
     "modelSettings": "إعدادات النموذج",
     "collapse": "طي الإعدادات",
     "expand": "توسيع الإعدادات",
-    "connection": "الاتصال",
     "engine": "المحرك",
     "address": "العنوان",
     "saved": "محفوظ",
     "engineAddressPlaceholder": "عنوان المحرك",
-    "engineAddressHint": "اضبط نقطة نهاية المحرك المحدد.",
+    "engineAddressHint": "اضبط نقطة نهاية المحرك المحدد",
     "apiKey": "مفتاح API",
     "off": "إيقاف",
     "useSavedKey": "استخدام المفتاح المحفوظ",
     "pasteApiKey": "لصق مفتاح API",
-    "apiKeyHint": "مطلوب فقط لنقاط النهاية المؤمّنة.",
+    "apiKeyHint": "مطلوب فقط لنقاط النهاية المؤمّنة",
     "model": "النموذج",
     "modelsLoadOnDemand": "تُحمَّل النماذج عند الطلب",
     "visionModel": "نموذج الرؤية",
@@ -220,7 +219,7 @@
     "skills": "المهارات",
     "paramInfo": "تفاصيل المعلمة",
     "systemPrompt": "موجّه النظام",
-    "systemPromptPlaceholder": "مثال: \"أجب فقط بالقافية\"",
+    "systemPromptPlaceholder": "حدّد دور النموذج أو نبرة ردوده أو تنسيقها",
     "load": "تحميل",
     "customFields": "حقول مخصّصة",
     "settings": "الإعدادات",
@@ -274,6 +273,15 @@
     "noContent": "لا محتوى.",
     "noDiff": "لا فرق.",
     "file": "ملف",
+    "generationFailed": "تعذّر إنشاء الرد",
+    "generationInterrupted": "انقطع إنشاء الرد",
+    "generationQueued": "في قائمة الانتظار",
+    "generationStopped": "أُوقف إنشاء الرد",
+    "generationInfo": "إحصاءات الرد",
+    "generationInputTokens": "رموز الإدخال",
+    "generationOutputTokens": "رموز الإخراج",
+    "generationReasoningTokens": "رموز الاستدلال",
+    "generationTotalTokens": "إجمالي الرموز",
     "audio": "صوت",
     "video": "فيديو",
     "image": "صورة",
@@ -421,23 +429,23 @@
     },
     "num_ctx": {
       "label": "طول السياق",
-      "note": "نافذة السياق بالرموز."
+      "note": "نافذة السياق بالرموز"
     },
     "num_predict": {
       "label": "الحد الأقصى لرموز المخرجات",
-      "note": "الحد الأقصى للرموز المُولَّدة."
+      "note": "الحد الأقصى للرموز المُولَّدة"
     },
     "numa": {
       "label": "NUMA",
-      "note": "تخصيص ذاكرة مدرك لـ NUMA."
+      "note": "تخصيص ذاكرة مدرك لـ NUMA"
     },
     "num_batch": {
       "label": "حجم الدفعة",
-      "note": "حجم دفعة الموجّه."
+      "note": "حجم دفعة الموجّه"
     },
     "num_gpu": {
       "label": "طبقات GPU",
-      "note": "الطبقات المُحمَّلة على GPU."
+      "note": "الطبقات المُحمَّلة على GPU"
     },
     "main_gpu": {
       "label": "GPU الرئيسي",
@@ -445,31 +453,31 @@
     },
     "low_vram": {
       "label": "ذاكرة فيديو منخفضة",
-      "note": "استخدام أقل لذاكرة الفيديو."
+      "note": "استخدام أقل لذاكرة الفيديو"
     },
     "f16_kv": {
       "label": "استخدام ذاكرة تخزين KV بصيغة FP16",
-      "note": "استخدام ذاكرة تخزين KV بصيغة FP16."
+      "note": "استخدام ذاكرة تخزين KV بصيغة FP16"
     },
     "logits_all": {
       "label": "إرجاع اللوغيتات الكاملة",
-      "note": "إرجاع اللوغيتات لجميع الرموز."
+      "note": "إرجاع اللوغيتات لجميع الرموز"
     },
     "vocab_only": {
       "label": "المفردات فقط",
-      "note": "تحميل المفردات فقط."
+      "note": "تحميل المفردات فقط"
     },
     "use_mmap": {
       "label": "استخدام تعيين الذاكرة",
-      "note": "استخدام تعيين الذاكرة."
+      "note": "استخدام تعيين الذاكرة"
     },
     "use_mlock": {
       "label": "استخدام قفل الذاكرة",
-      "note": "قفل صفحات النموذج في RAM."
+      "note": "قفل صفحات النموذج في RAM"
     },
     "embedding_only": {
       "label": "التضمين فقط",
-      "note": "تحميل التضمين فقط."
+      "note": "تحميل التضمين فقط"
     },
     "num_thread": {
       "label": "خيوط المعالج",
@@ -477,11 +485,11 @@
     },
     "num_keep": {
       "label": "الاحتفاظ برموز الموجّه",
-      "note": "-1 يحتفظ بالكل، 0 تلقائي."
+      "note": "-1 يحتفظ بالكل، 0 تلقائي"
     },
     "seed": {
       "label": "البذرة",
-      "note": "بذرة حتمية."
+      "note": "بذرة حتمية"
     },
     "top_p": {
       "label": "Top P"
@@ -500,7 +508,7 @@
     },
     "tfs_z": {
       "label": "TFS Z",
-      "note": "أخذ عينات بلا ذيل."
+      "note": "أخذ عينات بلا ذيل"
     },
     "typical_p": {
       "label": "Typical P"
@@ -528,19 +536,19 @@
     },
     "top_logprobs": {
       "label": "أعلى Logprobs",
-      "note": "لوغيتات الرموز البديلة."
+      "note": "لوغيتات الرموز البديلة"
     },
     "keep_alive": {
       "label": "إبقاء النموذج محمّلًا",
-      "note": "مدة إبقاء النموذج محمّلًا."
+      "note": "مدة إبقاء النموذج محمّلًا"
     },
     "format": {
       "label": "صيغة الاستجابة",
-      "note": "وضع JSON أو مخطط JSON."
+      "note": "وضع JSON أو مخطط JSON"
     },
     "penalize_newline": {
       "label": "معاقبة سطر جديد",
-      "note": "معاقبة رموز سطر جديد أيضًا."
+      "note": "معاقبة رموز سطر جديد أيضًا"
     },
     "maxTokens": {
       "label": "الحد الأقصى لرموز المخرجات"

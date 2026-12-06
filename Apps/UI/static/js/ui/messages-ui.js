@@ -14,7 +14,7 @@ import {
 } from './citations-ui.js';
 import { bindCitationPreviewCards } from './citation-preview-ui.js';
 import { messageDialog } from './dialogs.js';
-import { t } from '../main/i18n.js';
+import { intlLocaleTag, t } from '../main/i18n.js';
 
 // marked's default GFM `del` allows single-tilde pairs (~x~), which breaks ~ for "approximately".
 // GitHub-style strikethrough is ~~ only; install tokenizer override once.
@@ -214,7 +214,7 @@ export function createMessagesUi(context, dependencies) {
     dom.$messagesInner.find('.msg-regen-btn').hide();
 
     const $lastAssistant = dom.$messagesInner.find('.msg.assistant').last();
-    if (!$lastAssistant.length) {
+    if (!$lastAssistant.length || state.isChatGenerating) {
       return;
     }
 
@@ -645,7 +645,7 @@ export function createMessagesUi(context, dependencies) {
   }
 
   // Render one visible text segment as sanitized HTML.
-  function renderMarkdownSegment(content, citationSources) {
+  function renderMarkdownSegment(content, citationSources, sharedFiles = []) {
     // Inline image tokens leave the markdown pipeline as plain markers and re-enter
     // the sanitized HTML as hydratable nodes (same pattern as LaTeX placeholders).
     const imageTokens = extractImageTokenBlocks(
@@ -665,9 +665,19 @@ export function createMessagesUi(context, dependencies) {
       return enhanceMarkdownCodeBlocks(renderLatexInHtml(fallbackHtml));
     }
 
+    const markdownOptions = sharedFiles.length ? {
+      walkTokens(token) {
+        if (token.type === 'link' && /^sandbox:/i.test(token.href)) {
+          const file = findSharedFile(sharedFiles, token.href.slice('sandbox:'.length));
+          if (file) {
+            token.href = sharedFileDownloadUrl(file);
+          }
+        }
+      }
+    } : undefined;
     const html = restoreImagePlaceholders(
       restoreLatexPlaceholders(
-        decorateCitationHandlesInHtml(DOMPurify.sanitize(marked.parse(latexBlocks.text)), citationSources),
+        decorateCitationHandlesInHtml(DOMPurify.sanitize(marked.parse(latexBlocks.text, markdownOptions)), citationSources),
         latexBlocks.blocks
       ),
       imageTokens.blocks
@@ -2696,9 +2706,9 @@ export function createMessagesUi(context, dependencies) {
     if (!candidate || typeof candidate !== 'object') {
       return null;
     }
-    const file = candidate.kind === 'shared_file'
-      ? candidate
-      : (candidate.file && typeof candidate.file === 'object' ? candidate.file : null);
+    const file = candidate.file && typeof candidate.file === 'object'
+      ? candidate.file
+      : (candidate.kind === 'shared_file' ? candidate : null);
     if (!file || typeof file !== 'object') {
       return null;
     }
@@ -2744,20 +2754,13 @@ export function createMessagesUi(context, dependencies) {
 
   // Extract a shared file payload from one tool segment.
   function sharedFileFromSegment(segment) {
-    const candidates = [
-      segment && segment.structuredContent,
-      segment && segment.toolUi,
-      segment && segment.toolUi && segment.toolUi.file,
-      parseToolResultObject(segment)
-    ];
-
-    for (let index = 0; index < candidates.length; index += 1) {
-      const normalized = normalizeSharedFilePayload(candidates[index]);
-      if (normalized) {
-        return normalized;
-      }
+    const file = normalizeSharedFilePayload(segment?.structuredContent)
+      || normalizeSharedFilePayload(segment?.toolUi)
+      || normalizeSharedFilePayload(parseToolResultObject(segment));
+    if (file && typeof segment?.arguments?.path === 'string') {
+      file.originalPath = segment.arguments.path;
     }
-    return null;
+    return file;
   }
 
   // Report whether one segment represents a shared file.
@@ -3285,14 +3288,22 @@ export function createMessagesUi(context, dependencies) {
     if (!normalized) {
       return '';
     }
-    if (renderOptions.source === 'upload' && renderOptions.side === 'user') {
-      if (isUrlAttachment(normalized)) {
-        return renderUrlAttachmentCard(normalized);
-      }
-      return renderUserUploadAttachmentChip(normalized);
-    }
     if (isUrlAttachment(normalized)) {
       return renderUrlAttachmentCard(normalized);
+    }
+
+    if (renderOptions.source === 'upload' && renderOptions.side === 'user') {
+      const previewUrl = inferredAttachmentDisplayKind(normalized) === 'image'
+        ? attachmentSourceUrl(normalized, renderOptions)
+        : '';
+      if (previewUrl) {
+        return `
+          <div class="msg-images msg-attachment-card">
+            <img src="${escapeAttributeValue(previewUrl)}" alt="${escapeAttributeValue(attachmentFilename(normalized))}" loading="lazy">
+          </div>
+        `;
+      }
+      return renderUserUploadAttachmentChip(normalized);
     }
     if (isAudioAttachment(normalized)) {
       return renderAudioAttachmentCard(normalized, renderOptions);
@@ -3666,8 +3677,8 @@ export function createMessagesUi(context, dependencies) {
     });
   }
 
-  // Render shared image file card.
-  function renderSharedImageFileCard(file) {
+  // Render a published file using the same download and preview URLs as its inline link.
+  function renderSharedAttachmentCard(file) {
     return renderAttachmentCard(file, {
       side: 'assistant',
       source: 'shared_file',
@@ -3696,29 +3707,41 @@ export function createMessagesUi(context, dependencies) {
     });
   }
 
-  // Collect pinned shared file cards.
-  function collectPinnedSharedFileCards(segments) {
-    const safeSegments = Array.isArray(segments) ? segments : [];
-    const cards = [];
-    const seen = {};
-    for (let index = 0; index < safeSegments.length; index += 1) {
-      const segment = safeSegments[index];
-      if (!segment || segment.type !== 'tool' || !isSharedFileToolSegment(segment)) {
+  // Match a sandbox reference against files published in this answer, preferring the full path.
+  function findSharedFile(files, reference) {
+    let decoded = reference;
+    try {
+      decoded = decodeURIComponent(reference);
+    } catch (_error) {
+      // An unescaped percent sign can be part of a filename.
+    }
+    const normalize = value => String(value || '').replace(/\\/g, '/').replace(/^(?:\/+|\.\/)+/, '');
+    const paths = new Set([normalize(reference), normalize(decoded)]);
+    paths.delete('');
+    const exact = files.filter(file => paths.has(normalize(file.path)) || paths.has(normalize(file.originalPath)));
+    const matches = exact.length ? exact : files.filter(file => paths.has(file.filename));
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  // Use successful tool results for links and cards. Retain unmatched shorthand cards from old answers.
+  function collectSharedFiles(segments) {
+    const published = new Map();
+    const shorthands = new Map();
+    for (const segment of segments) {
+      if (segment?.type !== 'tool') {
         continue;
       }
       const file = sharedFileFromSegment(segment);
-      const dedupeKey = file
-        ? `${String(file.path || '').trim().toLowerCase()}::${String(file.filename || '').trim().toLowerCase()}`
-        : `segment-${index}`;
-      if (seen[dedupeKey]) {
-        continue;
+      if (file) {
+        const files = segment.serverId === 'ui' && segment.alias?.startsWith('trailing_share_file_')
+          ? shorthands
+          : published;
+        files.set(JSON.stringify([file.path || file.downloadUrl, file.filename]), file);
       }
-      seen[dedupeKey] = true;
-      cards.push(renderSharedFileCard(segment));
     }
-    return cards.filter(function filterCard(card) {
-      return !!String(card || '').trim();
-    });
+    const files = Array.from(published.values());
+    const legacy = Array.from(shorthands.values()).filter(file => !findSharedFile(files, file.path));
+    return { files, legacy };
   }
 
   // Report whether image view tool segment.
@@ -6423,6 +6446,7 @@ export function createMessagesUi(context, dependencies) {
     }
 
     let renderSegments = Array.isArray(segments) ? segments.slice() : [];
+    const sharedFiles = collectSharedFiles(renderSegments);
     if (renderOptions.trustThoughtSegments === false) {
       renderSegments = renderSegments.filter(function removeUntrustedThought(segment) {
         return !(segment && segment.type === 'thought');
@@ -6511,7 +6535,7 @@ export function createMessagesUi(context, dependencies) {
       const revealTailChars = Number(segment && segment.streamRevealTailChars) || 0;
       const revealingClass = revealTailChars > 0 ? ' is-revealing' : '';
       const renderedText = useMarkdown
-        ? renderMarkdownSegment(segment.content, citationRegistry)
+        ? renderMarkdownSegment(segment.content, citationRegistry, sharedFiles.files)
         : renderPlainTextSegment(segment.content);
       const visibleText = revealTailChars > 0
         ? decorateStreamingRevealTail(renderedText, revealTailChars, segment.streamRevealFrame)
@@ -6524,6 +6548,17 @@ export function createMessagesUi(context, dependencies) {
         </div>
       `
       );
+    }
+
+    // Keep published attachments at the end of the answer in either timeline layout.
+    function pushSharedFilesBlock() {
+      const cards = [...sharedFiles.files, ...sharedFiles.legacy].map(renderSharedAttachmentCard).join('');
+      if (cards) {
+        pushBlock(
+          'shared-files-pinned',
+          `<div class="msg-tool-only-group msg-tool-only-group--shared-files">${cards}</div>`
+        );
+      }
     }
 
     if (forceReasoningShell) {
@@ -6664,13 +6699,7 @@ export function createMessagesUi(context, dependencies) {
         }
       }
 
-      const pinnedSharedCards = collectPinnedSharedFileCards(segments);
-      if (pinnedSharedCards.length) {
-        pushBlock(
-          'shared-files-pinned',
-          `<div class="msg-tool-only-group msg-tool-only-group--shared-files">${pinnedSharedCards.join('')}</div>`
-        );
-      }
+      pushSharedFilesBlock();
 
       $bubble.empty();
       applyActivityBlocks($stream, blocks);
@@ -6821,13 +6850,7 @@ export function createMessagesUi(context, dependencies) {
       pushBlock('tool-pending', renderPendingToolCallPlaceholder());
     }
 
-    const pinnedSharedCards = collectPinnedSharedFileCards(segments);
-    if (pinnedSharedCards.length) {
-      pushBlock(
-        'shared-files-pinned',
-        `<div class="msg-tool-only-group msg-tool-only-group--shared-files">${pinnedSharedCards.join('')}</div>`
-      );
-    }
+    pushSharedFilesBlock();
 
     $bubble.empty();
     applyActivityBlocks($stream, blocks);
@@ -7604,10 +7627,7 @@ export function createMessagesUi(context, dependencies) {
     const viewOptions = options || {};
     const isUser = role === 'user';
     const label = isUser ? 'You' : 'ASLM';
-    const timeStr = timeNow(timestamp);
-    const queuedBadge = isUser && viewOptions.queued
-      ? '<span class="msg-status-pill">Queued</span>'
-      : '';
+    const timeStr = timeNow(timestamp, !isUser);
     const messageKey = viewOptions.messageKey || '';
     const messageId = viewOptions.messageId || '';
 
@@ -7627,7 +7647,7 @@ export function createMessagesUi(context, dependencies) {
       ? normalizeTrailingSharedFileShorthandSegments(viewOptions.activitySegments)
       : [];
 
-    if (!isUser && isCompressionOnlyActivitySegments(normalizedActivitySegments)) {
+    if (!isUser && !viewOptions.generation && isCompressionOnlyActivitySegments(normalizedActivitySegments)) {
       const markerHtml = normalizedActivitySegments
         .map(function renderMarker(segment, index) {
           return renderCompressionContextCard(segment, index);
@@ -7655,13 +7675,12 @@ export function createMessagesUi(context, dependencies) {
         <div class="msg-avatar">${isUser ? 'U' : 'A'}</div>
         <div class="msg-body">
           <div class="msg-meta">
-            <span>${label}</span>
-            <span>${timeStr}</span>
-            ${queuedBadge}
+            <span class="msg-author">${label}</span>
+            <span class="msg-time">${timeStr}</span>
           </div>
           ${!isUser ? '<div class="msg-activity-stream" style="display:none;"></div>' : ''}
           <div class="msg-bubble${userBubbleAttachmentClass}">${attachmentsHtml}</div>
-          ${icons.buildMessageActionsHtml(isUser)}
+          ${icons.buildMessageActionsHtml(isUser, messageId)}
         </div>
         ${branchLinksHtml ? `<div class="msg-branch-divider"><span></span><div>${branchLinksHtml}</div><span></span></div>` : ''}
       </div>
@@ -7681,15 +7700,17 @@ export function createMessagesUi(context, dependencies) {
         $bubble.append(buildUserTextSpan(text));
       }
       $bubble.data('attachments', attachments || []);
-    } else if (normalizedActivitySegments.length > 0) {
-      $row.find('.msg-bubble').attr('data-raw', text);
-      renderActivityTimeline($row, normalizedActivitySegments, {
-        rawText: text,
-        reasoningMode: viewOptions.reasoningMode === true,
-        trustThoughtSegments: viewOptions.reasoningMode === true || hasReasoningMarker(text)
-      });
+      if (viewOptions.queued) {
+        setQueuedMessageState($row, true);
+      }
     } else {
-      renderMessageHtml($row, text);
+      renderStoredAssistant($row, {
+        ...viewOptions.assistant,
+        created_at: timestamp,
+        content: text,
+        activity_segments: normalizedActivitySegments,
+        reasoning_mode: viewOptions.reasoningMode
+      }, viewOptions.generation);
     }
 
     return $row;
@@ -7748,7 +7769,7 @@ export function createMessagesUi(context, dependencies) {
 
     if (queued) {
       if (!$badge.length) {
-        $badge = $('<span class="msg-status-pill">Queued</span>');
+        $badge = $('<span class="msg-status-pill">').text(t('messages.generationQueued'));
         $meta.append($badge);
       }
     } else {
@@ -7756,33 +7777,97 @@ export function createMessagesUi(context, dependencies) {
     }
   }
 
-  // Append a temporary assistant typing row.
-  function appendTyping(timestamp) {
-    const timeStr = timeNow(timestamp);
-    const startedAt = timestamp ? new Date(timestamp).getTime() : Date.now();
-    const $row = $(`
-      <div class="msg assistant">
-        <div class="msg-avatar">A</div>
-        <div class="msg-body">
-          <div class="msg-meta">
-            <span>ASLM</span>
-            <span>${timeStr}</span>
-          </div>
-          <div class="msg-activity-stream" style="display:none;"></div>
-          <div class="msg-bubble">
-            <div class="typing-indicator">
-              <div class="typing-dot"></div>
-              <div class="typing-dot"></div>
-              <div class="typing-dot"></div>
-            </div>
-          </div>
-        </div>
-      </div>
-    `);
+  // Refresh only the header when a queued response has resolved its model.
+  function updateAssistantHeader($row, message) {
+    const $meta = $row.children('.msg-body').children('.msg-meta');
+    const label = ['ASLM', message.engine_label || message.engine, message.model].filter(Boolean).join(' / ');
+    $meta.children('.msg-author').text(label);
+    if (message.created_at) {
+      $meta.children('.msg-time').text(timeNow(message.created_at, true));
+    }
+  }
 
-    $row.data('responseStartedAt', Number.isFinite(startedAt) ? startedAt : Date.now());
-    dom.$messagesInner.append($row);
-    return $row;
+  // Keep the timing summary compact and use the shared help popover for the full metrics.
+  function renderGenerationMetrics($row, metrics = {}) {
+    const $actions = $row.children('.msg-body').children('.msg-actions');
+    const locale = intlLocaleTag();
+    const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
+    const duration = new Intl.NumberFormat(locale, { style: 'unit', unit: 'millisecond', unitDisplay: 'narrow' });
+    const tps = Number.isFinite(metrics.tokens_per_second) ? number.format(metrics.tokens_per_second) : null;
+    const ttft = Number.isFinite(metrics.ttft_ms) ? duration.format(metrics.ttft_ms) : null;
+    const ttftLabel = metrics.ttft_source === 'engine' ? 'TTFT (Native)' : 'TTFT';
+    const timings = [['TPS', tps], [ttftLabel, ttft]];
+    const $summary = $actions.children('.msg-generation-metrics').empty();
+    const $details = $actions.children('.msg-generation-info').find('.setting-help-metrics').empty();
+
+    // Reserve room in the action bar only for timings that are available.
+    for (const [label, value] of timings) {
+      if (value !== null) {
+        $summary.append($('<span>').text(`${label} ${value}`));
+      }
+    }
+
+    // Include every field in the popover, including values the engine did not provide.
+    const tokenCounts = [
+      ['input_tokens', 'generationInputTokens'],
+      ['output_tokens', 'generationOutputTokens'],
+      ['reasoning_tokens', 'generationReasoningTokens'],
+      ['total_tokens', 'generationTotalTokens']
+    ].map(([field, key]) => [
+      t(`messages.${key}`),
+      Number.isFinite(metrics[field]) ? number.format(metrics[field]) : null
+    ]);
+    for (const [label, value] of [...timings, ...tokenCounts]) {
+      $details.append($('<span class="setting-help-metric">').text(`${label}: ${value ?? 'N/A'}`));
+    }
+  }
+
+  // Render a persisted answer and its outcome on the row already used by the live stream.
+  function renderStoredAssistant($row, message, generation) {
+    const text = message.content || '';
+    const status = generation?.status;
+    const pending = status === 'queued' || status === 'running';
+    const segments = normalizeTrailingSharedFileShorthandSegments(message.activity_segments || []);
+    clearSearchBatchHold($row);
+    clearPreToolTextHold($row);
+    clearStreamingTextReveal($row);
+    $row.find('.msg-generation-error, .msg-generation-status').remove();
+    updateAssistantHeader($row, message);
+
+    if (segments.length) {
+      $row.find('.msg-bubble').attr('data-raw', text);
+      renderActivityTimeline($row, segments, {
+        rawText: text,
+        reasoningMode: message.reasoning_mode === true,
+        trustThoughtSegments: message.reasoning_mode === true || hasReasoningMarker(text)
+      });
+    } else if (pending && !text) {
+      const $indicator = $('<div class="typing-indicator" aria-hidden="true">')
+        .append('<div class="typing-dot"></div><div class="typing-dot"></div><div class="typing-dot"></div>');
+      $row.find('.msg-bubble').empty().append($indicator);
+      $row.data('responseStartedAt', Date.now());
+    } else {
+      renderMessageHtml($row, text);
+    }
+
+    const statusKeys = {
+      cancelled: 'messages.generationStopped',
+      failed: 'messages.generationFailed',
+      interrupted: 'messages.generationInterrupted'
+    };
+    if (Object.hasOwn(statusKeys, status)) {
+      $row.find('.msg-meta').append(
+        $('<span class="msg-status-pill msg-generation-status">').text(t(statusKeys[status]))
+      );
+    }
+    if (generation?.error) {
+      $row.find('.msg-bubble').after($('<div class="msg-generation-error">').text(generation.error));
+    }
+    $row.find('.msg-actions').toggle(!pending);
+    syncMessageSourcesButton($row);
+    if (!pending) {
+      renderGenerationMetrics($row, message.generation_metrics);
+    }
   }
 
 
@@ -8321,6 +8406,15 @@ export function createMessagesUi(context, dependencies) {
       const delDoubleTilde = /^(~~)(?=[^\s~])((?:\\.|[^\\])*?(?:\\.|[^\s~\\]))\1(?=[^~]|$)/;
       marked.use({
         tokenizer: {
+          // Recognize sandbox filenames containing spaces, which unescaped Markdown URLs cannot contain.
+          link(src) {
+            const match = /^\[([^\]\r\n]+)\]\((sandbox:(?:\([^()\r\n]*\)|[^()\r\n<>])+)\)/i.exec(src);
+            if (!match || !/\s/.test(match[2])) {
+              return false;
+            }
+            const [, text, href] = match;
+            return { type: 'link', raw: match[0], href: href.trim(), text, tokens: this.lexer.inlineTokens(text) };
+          },
           del(src) {
             const cap = delDoubleTilde.exec(src);
             if (cap) {
@@ -8375,7 +8469,6 @@ export function createMessagesUi(context, dependencies) {
     appendMessage,
     appendMessages,
     appendCompressionPending,
-    appendTyping,
     configureMarkdown,
     copyCodeBlock,
     setCodeBlockView,
@@ -8383,10 +8476,12 @@ export function createMessagesUi(context, dependencies) {
     openToolInspectorFromCard,
     renderMessageHtml,
     renderMessageStream,
+    renderStoredAssistant,
     removeCompressionPending,
     revealSharedFile,
     scrollBottom,
     setQueuedMessageState,
+    updateAssistantHeader,
     toggleSearchSources,
     toggleEditCard,
     toggleSandboxCard,

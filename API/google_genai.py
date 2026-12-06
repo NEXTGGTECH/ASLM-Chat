@@ -14,12 +14,14 @@ from urllib.parse import urlsplit, urlunsplit
 from typing import Any
 
 from API import mcp as tool_registry
+from API.generation_cancellation import CancellationSignal
+from API.generation_metrics import GenerationMetrics, InferenceRound
 from Settings import settings
 
 logger = logging.getLogger(__name__)
 
 # Cancellation flag of the adapter, set by abort_generation().
-_abort_event = threading.Event()
+_abort_event = CancellationSignal()
 
 # Runtime cache of capability facts learned per (endpoint scope, model); the lock guards it across threads.
 _model_capability_cache_lock = threading.Lock()
@@ -1867,6 +1869,26 @@ def _parse_google_response_parts(
     return "".join(thinking_parts), "".join(content_parts), tool_calls
 
 
+# Read the cumulative token counters Gemini attaches to a response, including empty text packets.
+def _record_google_usage(round_metrics: InferenceRound, raw_chunk: Any) -> None:
+    usage = (raw_chunk.get("usage_metadata", raw_chunk.get("usageMetadata"))
+             if isinstance(raw_chunk, dict) else getattr(raw_chunk, "usage_metadata", None))
+    payload = _to_plain_data(usage)
+    if not isinstance(payload, dict):
+        return
+
+    candidates = payload.get("candidates_token_count", payload.get("candidatesTokenCount"))
+    thoughts = payload.get("thoughts_token_count", payload.get("thoughtsTokenCount"))
+    if type(candidates) is int and type(thoughts) is int and thoughts > 0:
+        candidates += thoughts
+    round_metrics.record_tokens(
+        input_tokens=payload.get("prompt_token_count", payload.get("promptTokenCount")),
+        output_tokens=candidates, reasoning_tokens=thoughts,
+        total_tokens=payload.get("total_token_count", payload.get("totalTokenCount")),
+        derive_total=False,
+    )
+
+
 # Run one Gemini round as a generator: yield {"message": ...} chunks while the model answers (or one
 # chunk for a non-streaming call when stream is false) and return the assembled assistant message,
 # with its OpenAI-style tool calls and the Gemini-native google_parts used for lossless replay. When
@@ -1878,6 +1900,7 @@ def _stream_google_round(
     config: dict[str, Any],
     *,
     stream: bool = True,
+    metrics: GenerationMetrics | None = None,
 ):
     # Accumulated answer: visible text, reasoning text, deduplicated tool calls with their signatures,
     # the Gemini parts for replay and whether any chunk was already streamed to the caller.
@@ -1892,6 +1915,7 @@ def _stream_google_round(
     # Apply learned request fixes first.
     effective_config = _apply_learned_request_preferences(model_name, config)
     allow_thinking_level_retry = _config_uses_thinking_level(effective_config)
+    round_metrics = InferenceRound(metrics, stream=stream)
 
     while True:
         try:
@@ -1908,6 +1932,7 @@ def _stream_google_round(
             for raw_chunk in iterable:
                 if _abort_event.is_set():
                     break
+                _record_google_usage(round_metrics, raw_chunk)
 
                 # Keep thought signatures and function calls of the chunk for replay; text is recorded below.
                 chunk_parts = _get_response_parts(raw_chunk)
@@ -1922,6 +1947,8 @@ def _stream_google_round(
                     parser,
                     chunk_parts,
                 )
+                if thinking_part or content_part or chunk_tool_calls:
+                    round_metrics.observe_output()
 
                 # Record new text in the answer and the replay history, then stream it to the caller.
                 # Thinking text fills a preceding thought part that has no text yet.
@@ -2112,6 +2139,7 @@ def _run_tool_loop(
     think_param_name: str = "include_thoughts",
     think_level_param_name: str = "thinking_level",
     stream: bool = True,
+    metrics: GenerationMetrics | None = None,
 ):
     # Build the tool declarations, the Gemini conversation and the request config with the
     # available-tools prompt added to the system instruction.
@@ -2133,7 +2161,7 @@ def _run_tool_loop(
     # Stream one direct round when no local tools are configured.
     if not tools:
         yield from _yield_stream_round(
-            _stream_google_round(client, model_name, conversation, request_config, stream=stream)
+            _stream_google_round(client, model_name, conversation, request_config, stream=stream, metrics=metrics)
         )
         return
 
@@ -2152,7 +2180,7 @@ def _run_tool_loop(
         # have updated the runtime capability cache.
         request_config = _apply_learned_request_preferences(model_name, request_config)
         assistant_message = yield from _yield_stream_round(
-            _stream_google_round(client, model_name, conversation, request_config, stream=stream)
+            _stream_google_round(client, model_name, conversation, request_config, stream=stream, metrics=metrics)
         )
 
         # No tool calls: the model answered. Remind it of required tools that were not used yet,
@@ -2350,7 +2378,7 @@ def _run_tool_loop(
             )
             final_config = _strip_tools_from_config(request_config)
             assistant_message = yield from _yield_stream_round(
-                _stream_google_round(client, model_name, conversation, final_config, stream=stream)
+                _stream_google_round(client, model_name, conversation, final_config, stream=stream, metrics=metrics)
             )
             yield {"transcript_message": assistant_message}
             return
@@ -2536,6 +2564,7 @@ def generate(model_name: str, messages: list[dict[str, Any]], **kwargs: Any):
 
     tool_context = dict(kwargs.pop("tool_context", {}) or {})
     stream = bool(kwargs.get("stream", False))
+    metrics = kwargs.get("metrics")
 
     client = _get_client()
     try:
@@ -2555,6 +2584,7 @@ def generate(model_name: str, messages: list[dict[str, Any]], **kwargs: Any):
                 think_param_name=str(kwargs.get("think_param_name", "include_thoughts") or "include_thoughts"),
                 think_level_param_name=str(kwargs.get("think_level_param_name", "thinking_level") or "thinking_level"),
                 stream=stream,
+                metrics=metrics,
             )
             return
 
@@ -2579,6 +2609,7 @@ def generate(model_name: str, messages: list[dict[str, Any]], **kwargs: Any):
                     conversation,
                     request_config,
                     stream=stream,
+                    metrics=metrics,
                 )
             )
             if isinstance(assistant_message, dict):
@@ -2593,6 +2624,7 @@ def generate(model_name: str, messages: list[dict[str, Any]], **kwargs: Any):
                 conversation,
                 request_config,
                 stream=stream,
+                metrics=metrics,
             )
         )
         if isinstance(assistant_message, dict):

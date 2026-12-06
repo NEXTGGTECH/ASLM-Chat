@@ -44,7 +44,7 @@
     }
   },
   "tools": {
-    "requiresDocker": "此工具需要 Docker。",
+    "requiresDocker": "此工具需要 Docker",
     "refreshDocker": "重新检查 Docker",
     "unsupportedByModel": "此模型不支持工具",
     "dockerRequiredShort": "需要 Docker"
@@ -154,17 +154,16 @@
     "modelSettings": "模型设置",
     "collapse": "收起设置",
     "expand": "展开设置",
-    "connection": "连接",
     "engine": "引擎",
     "address": "地址",
     "saved": "已保存",
     "engineAddressPlaceholder": "引擎地址",
-    "engineAddressHint": "配置所选引擎的端点。",
+    "engineAddressHint": "配置所选引擎的端点",
     "apiKey": "API 密钥",
     "off": "关闭",
     "useSavedKey": "使用已保存的密钥",
     "pasteApiKey": "粘贴 API 密钥",
-    "apiKeyHint": "仅在使用安全端点时需要。",
+    "apiKeyHint": "仅在使用安全端点时需要",
     "model": "模型",
     "modelsLoadOnDemand": "模型按需加载",
     "visionModel": "视觉模型",
@@ -180,7 +179,7 @@
     "skills": "技能",
     "paramInfo": "参数详情",
     "systemPrompt": "系统提示词",
-    "systemPromptPlaceholder": "例如：\"只用押韵的方式回答\"",
+    "systemPromptPlaceholder": "指定模型的角色、回答语气或输出格式",
     "load": "加载",
     "customFields": "自定义字段",
     "settings": "设置",
@@ -234,6 +233,15 @@
     "noContent": "无内容。",
     "noDiff": "无差异。",
     "file": "文件",
+    "generationFailed": "无法生成回复",
+    "generationInterrupted": "回复生成意外中断",
+    "generationQueued": "排队中",
+    "generationStopped": "已停止生成回复",
+    "generationInfo": "回复统计",
+    "generationInputTokens": "输入词元",
+    "generationOutputTokens": "输出词元",
+    "generationReasoningTokens": "推理词元",
+    "generationTotalTokens": "词元总数",
     "audio": "音频",
     "video": "视频",
     "image": "图片",
@@ -381,23 +389,23 @@
     },
     "num_ctx": {
       "label": "上下文长度",
-      "note": "上下文窗口的 token 数量。"
+      "note": "上下文窗口的 token 数量"
     },
     "num_predict": {
       "label": "最大输出 Token 数",
-      "note": "生成的最大 token 数量。"
+      "note": "生成的最大 token 数量"
     },
     "numa": {
       "label": "NUMA",
-      "note": "NUMA 感知的内存分配。"
+      "note": "NUMA 感知的内存分配"
     },
     "num_batch": {
       "label": "批处理大小",
-      "note": "提示词的批处理大小。"
+      "note": "提示词的批处理大小"
     },
     "num_gpu": {
       "label": "GPU 层数",
-      "note": "卸载到 GPU 的层数。"
+      "note": "卸载到 GPU 的层数"
     },
     "main_gpu": {
       "label": "主 GPU",
@@ -405,31 +413,31 @@
     },
     "low_vram": {
       "label": "低 VRAM 模式",
-      "note": "降低 VRAM 占用。"
+      "note": "降低 VRAM 占用"
     },
     "f16_kv": {
       "label": "使用 FP16 KV 缓存",
-      "note": "使用 FP16 KV 缓存。"
+      "note": "使用 FP16 KV 缓存"
     },
     "logits_all": {
       "label": "返回完整 Logits",
-      "note": "返回所有 token 的 logits。"
+      "note": "返回所有 token 的 logits"
     },
     "vocab_only": {
       "label": "仅加载词表",
-      "note": "仅加载词表。"
+      "note": "仅加载词表"
     },
     "use_mmap": {
       "label": "使用内存映射",
-      "note": "使用内存映射。"
+      "note": "使用内存映射"
     },
     "use_mlock": {
       "label": "使用内存锁定",
-      "note": "将模型页面锁定在 RAM 中。"
+      "note": "将模型页面锁定在 RAM 中"
     },
     "embedding_only": {
       "label": "仅嵌入模式",
-      "note": "仅加载嵌入层。"
+      "note": "仅加载嵌入层"
     },
     "num_thread": {
       "label": "CPU 线程数",
@@ -437,11 +445,11 @@
     },
     "num_keep": {
       "label": "保留提示 Token 数",
-      "note": "-1 表示全部保留，0 表示自动。"
+      "note": "-1 表示全部保留，0 表示自动"
     },
     "seed": {
       "label": "随机种子",
-      "note": "确定性随机种子。"
+      "note": "确定性随机种子"
     },
     "top_p": {
       "label": "Top P"
@@ -460,7 +468,7 @@
     },
     "tfs_z": {
       "label": "TFS Z",
-      "note": "尾部自由采样。"
+      "note": "尾部自由采样"
     },
     "typical_p": {
       "label": "Typical P"
@@ -488,19 +496,19 @@
     },
     "top_logprobs": {
       "label": "Top Logprobs",
-      "note": "备选 token 的 logprobs。"
+      "note": "备选 token 的 logprobs"
     },
     "keep_alive": {
       "label": "保持加载",
-      "note": "模型保持加载的时长。"
+      "note": "模型保持加载的时长"
     },
     "format": {
       "label": "响应格式",
-      "note": "JSON 模式或 JSON schema。"
+      "note": "JSON 模式或 JSON schema"
     },
     "penalize_newline": {
       "label": "惩罚换行符",
-      "note": "同时惩罚换行 token。"
+      "note": "同时惩罚换行 token"
     },
     "maxTokens": {
       "label": "最大输出 Token 数"
