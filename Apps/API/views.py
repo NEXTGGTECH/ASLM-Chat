@@ -1069,13 +1069,61 @@ def _serialize_attachment_record(attachment: Any, *, include_data: bool = True) 
     return {}
 
 
-# Return all persisted attachments for a message in a shared shape.
-def _get_message_attachments(message: Message, *, include_data: bool = True) -> list[dict[str, Any]]:
-    attachments = [_serialize_attachment_record(item, include_data=include_data) for item in message.attachments.all()]
+# Replace the duplicate vision copy of an upload with one card in the original upload position.
+def _merge_message_uploads(
+    records: list[MessageAttachment],
+    attachments: dict[int, dict[str, Any]],
+    manifests: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    uploads = []
+    for manifest in manifests:
+        try:
+            upload = public_upload_payload(manifest)
+        except Exception:
+            # An unreadable manifest cannot be displayed, but its inline copy can still be shown.
+            continue
+        if upload:
+            upload["kind"] = MessageAttachmentKind.FILE
+            uploads.append((upload, str(manifest.get("sha256") or "")))
+
+    # Decode inline images only when the upload metadata gives a possible match.
+    image_sizes = {
+        (upload["name"], upload["size_bytes"])
+        for upload, digest in uploads if digest and upload["display_kind"] == "image"
+    }
+    matching_images: dict[tuple[str, int, str], list[int]] = {}
+    for record in records:
+        if not record.is_image or (record.name, record.size_bytes) not in image_sizes:
+            continue
+        try:
+            digest = hashlib.sha256(_decode_base64_payload(record.data)).hexdigest()
+        except (ValueError, binascii.Error):
+            # Invalid data cannot establish that the inline record is the same file.
+            continue
+        matching_images.setdefault((record.name, record.size_bytes, digest), []).append(record.id)
+
+    # Keep the upload ID and the durable message content URL on the merged card.
+    for upload, digest in uploads:
+        matches = matching_images.get((upload["name"], upload["size_bytes"], digest))
+        if matches:
+            upload.update(attachments.pop(matches.pop(0)))
+    return [upload for upload, _ in uploads]
+
+
+# Return persisted attachments, merging upload cards when building the UI history.
+def _get_message_attachments(
+    message: Message,
+    *,
+    include_data: bool = True,
+    upload_manifests: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    records = list(message.attachments.all())
+    attachments = {item.id: _serialize_attachment_record(item, include_data=include_data) for item in records}
+    uploads = _merge_message_uploads(records, attachments, upload_manifests) if upload_manifests else []
     legacy_images = [_serialize_attachment_record(item, include_data=include_data) for item in message.images.all()]
-    combined = [item for item in attachments + legacy_images if item]
+    combined = [item for item in [*attachments.values(), *legacy_images] if item]
     combined.sort(key=lambda item: (int(item.get("order") or 0), item.get("name", "")))
-    return combined
+    return combined + uploads
 
 
 # Decode one serialized attachment payload into bytes.
@@ -2140,19 +2188,9 @@ def _serialize_message(message: Message, *, include_attachment_data: bool = True
         payload["activity_segments"] = activity_segments
         payload["reasoning_mode"] = _message_has_reasoning_segments(message)
 
-    # User messages also list their uploaded files as file attachments.
-    attachments = _get_message_attachments(message, include_data=include_attachment_data)
-    if message.role == "user":
-        for manifest in _load_message_upload_manifests(message, sandbox_enabled=True):
-            try:
-                uploaded_payload = public_upload_payload(manifest)
-            except Exception:
-                # An upload whose payload cannot be built (for example a deleted file) is
-                # left out instead of failing the whole message.
-                continue
-            if uploaded_payload:
-                uploaded_payload["kind"] = "file"
-                attachments.append(uploaded_payload)
+    # Merge user uploads and inline images only for the frontend payload.
+    manifests = _load_message_upload_manifests(message, sandbox_enabled=True) if message.role == "user" else []
+    attachments = _get_message_attachments(message, include_data=include_attachment_data, upload_manifests=manifests)
     if attachments:
         payload["attachments"] = attachments
         payload["images"] = [

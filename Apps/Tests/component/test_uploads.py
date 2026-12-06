@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import io
 import subprocess
@@ -330,6 +331,44 @@ class UploadFilesApiTests(TestCase):
         self._manifest_root_context.cleanup()
         self._upload_root_context.cleanup()
         super().tearDown()
+
+    # Verify that history combines matching image copies in upload order and keeps distinct inline images.
+    def test_chat_history_merges_inline_images_with_their_uploads(self):
+        fixtures = [
+            ("clip.mp4", b"video", "video/mp4"),
+            ("photo.png", b"first photo", "image/png"),
+            ("screen.png", b"second image", "image/png"),
+            ("report.csv", b"x,y\n1,2", "text/csv"),
+        ]
+        upload = self.client.post(reverse("uploads_api"), {
+            "files": [SimpleUploadedFile(name, data, mime) for name, data, mime in fixtures],
+        })
+        self.assertEqual(upload.status_code, 200)
+        uploads = upload.json()["files"]
+        chat = Chat.objects.create(title="Chat")
+        message = Message.objects.create(
+            chat=chat, role="user", content="Look at these", llm_transcript=[
+                _build_uploaded_file_context_entry([item["file_id"] for item in uploads]),
+            ],
+        )
+
+        # Store the image copies used by vision, plus a separate image with the same name and size.
+        records = [
+            MessageAttachment.objects.create(
+                message=message, kind=MessageAttachmentKind.IMAGE, name=name, mime_type=mime,
+                data=base64.b64encode(data).decode("ascii"), size_bytes=len(data), order=order,
+            )
+            for order, (name, data, mime) in enumerate([*fixtures[1:3], ("photo.png", b"other photo", "image/png")])
+        ]
+        history = self.client.get(reverse("load_chat_api", args=[chat.id])).json()["messages"][0]
+        attachments = history["attachments"]
+
+        self.assertEqual([item["name"] for item in attachments], ["photo.png", *[item[0] for item in fixtures]])
+        self.assertEqual([item.get("id") for item in attachments], [records[2].id, None, records[0].id, records[1].id, None])
+        self.assertEqual([item.get("file_id") for item in attachments], [None, *[item["file_id"] for item in uploads]])
+        self.assertNotIn("data_url", attachments[2])
+        image = self.client.get(attachments[2]["content_url"])
+        self.assertEqual(image.content, fixtures[1][1])
 
     # Verify that the upload endpoint returns only card-safe fields to the client and keeps the manifest, with
     # the sandbox path and text preview, private in the manifest root.

@@ -3288,14 +3288,22 @@ export function createMessagesUi(context, dependencies) {
     if (!normalized) {
       return '';
     }
-    if (renderOptions.source === 'upload' && renderOptions.side === 'user') {
-      if (isUrlAttachment(normalized)) {
-        return renderUrlAttachmentCard(normalized);
-      }
-      return renderUserUploadAttachmentChip(normalized);
-    }
     if (isUrlAttachment(normalized)) {
       return renderUrlAttachmentCard(normalized);
+    }
+
+    if (renderOptions.source === 'upload' && renderOptions.side === 'user') {
+      const previewUrl = inferredAttachmentDisplayKind(normalized) === 'image'
+        ? attachmentSourceUrl(normalized, renderOptions)
+        : '';
+      if (previewUrl) {
+        return `
+          <div class="msg-images msg-attachment-card">
+            <img src="${escapeAttributeValue(previewUrl)}" alt="${escapeAttributeValue(attachmentFilename(normalized))}" loading="lazy">
+          </div>
+        `;
+      }
+      return renderUserUploadAttachmentChip(normalized);
     }
     if (isAudioAttachment(normalized)) {
       return renderAudioAttachmentCard(normalized, renderOptions);
