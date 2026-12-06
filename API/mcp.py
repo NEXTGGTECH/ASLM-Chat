@@ -26,7 +26,7 @@ from types import ModuleType
 from typing import Any
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
-from Services import user_mcp_client
+from Services import sandbox_lifecycle, user_mcp_client
 from Settings import mcp_json
 from Settings import skills as skills_config
 from Settings import settings as runtime_settings
@@ -1533,14 +1533,15 @@ def _resolve_tools_dir(tools_dir: str | Path | None = None) -> Path:
 # Yield the source files (.py and .json, without bytecode caches) of one local MCP server in a
 # stable order.
 def _iter_server_source_files(server_dir: Path):
-    for path in sorted(server_dir.rglob("*"), key=lambda item: str(item).casefold()):
-        if not path.is_file():
-            continue
-        if "__pycache__" in path.parts:
-            continue
-        if path.suffix.lower() not in {".py", ".json"}:
-            continue
-        yield path
+    # A sandbox command can write Python and JSON inside its workspace, which is not tool source.
+    roots = (server_dir,)
+    if server_dir.name == "mcp-sandbox":
+        yield from (path for path in (server_dir / SERVER_FILENAME, server_dir / "sandbox.json") if path.is_file())
+        roots = (server_dir / "src", server_dir / "supervisor")
+    for root in roots:
+        for path in sorted(root.rglob("*"), key=lambda item: str(item).casefold()):
+            if path.suffix.lower() in {".py", ".json"} and "__pycache__" not in path.parts and path.is_file():
+                yield path
 
 
 # Build a stable cache signature for one scope: the path and modification time of every local MCP
@@ -3211,6 +3212,13 @@ def call_ollama_tool(
             f"args={_preview_jsonish(call_arguments, limit=180)}"
         )
 
+    # Keep the shared container in use across worker retries. Deep Research owns its temporary container.
+    tracks_sandbox = (
+        server_definition.get("server_file") == sandbox_lifecycle.SANDBOX_SERVER
+        and not isinstance(call_context.get("temporal_sandbox"), dict)
+    )
+    if tracks_sandbox:
+        sandbox_lifecycle.idle_timer.begin()
     try:
         # The sandbox needs the current skills synced in before it runs anything.
         if server_definition["id"] == "sandbox":
@@ -3366,6 +3374,9 @@ def call_ollama_tool(
             f"error={exc}"
         )
         return f"Tool execution failed: {exc}"
+    finally:
+        if tracks_sandbox:
+            sandbox_lifecycle.idle_timer.end()
 
 
 # Limits of one streamed progress batch: flush after this many seconds, events or serialized bytes,
