@@ -9,12 +9,13 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path, PurePosixPath
-from tempfile import NamedTemporaryFile
 from time import monotonic
 from typing import Any
 from urllib.parse import parse_qs, quote, urljoin, urlsplit
 
 import requests
+
+from Services import downloads_cache
 
 # Catalog identity and the cache shared by the read-only bridge subprocesses.
 HUB_URL = "https://huggingface.co"
@@ -94,21 +95,7 @@ def _request_json(
     return payload, response.links.get("next", {}).get("url", "")
 
 
-# Publish a complete cache file even if two bridge requests refresh the same key concurrently.
-def _write_cache(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = None
-    try:
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False) as stream:
-            temp_path = Path(stream.name)
-            json.dump(payload, stream, ensure_ascii=False)
-        temp_path.replace(path)
-    finally:
-        if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
-
-
-# Serve cached data on request and fall back to it after transient network or service errors.
+# Serve fresh cached data on request and fall back to it after transient network or service errors.
 def _load_cached(
     key: str,
     fetch: Callable[[], dict[str, Any]],
@@ -117,13 +104,7 @@ def _load_cached(
     # Keep search results and model details in distinct files regardless of the query text.
     digest = hashlib.sha256(f"{CACHE_SCHEMA_VERSION}:{key}".encode("utf-8")).hexdigest()
     path = CACHE_DIR / f"{digest}.json"
-    try:
-        cached = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(cached, dict):
-            cached = None
-    except (OSError, ValueError):
-        # A missing or unreadable cache can be replaced by a successful refresh.
-        cached = None
+    cached = downloads_cache.read_json(path)
 
     if prefer_cached and cached is not None:
         return cached, []
@@ -133,12 +114,15 @@ def _load_cached(
         payload = fetch()
     except requests.RequestException as exc:
         status = exc.response.status_code if exc.response is not None else None
-        if cached is None or (status is not None and 400 <= status < 500 and status not in {408, 429}):
+        if status is not None and 400 <= status < 500 and status not in {408, 429}:
+            raise
+        cached = downloads_cache.read_json(path)
+        if cached is None:
             raise
         return cached, [f"Using cached Hugging Face data: {exc}"]
 
     try:
-        _write_cache(path, payload)
+        downloads_cache.write_text(path, json.dumps(payload, ensure_ascii=False))
     except OSError as exc:
         # The live response is usable even if it cannot be saved for another request.
         return payload, [f"Could not cache Hugging Face data: {exc}"]
@@ -440,7 +424,7 @@ def _render_markdown(text: str, root_url: str, asset_url: str) -> str:
     return fragment.decode_contents()
 
 
-# Build a bridge block for a repository document, reusing cached text for immutable revisions.
+# Build a bridge block for a repository document, reusing fresh cached text for immutable revisions.
 def _document_block(repo: str, revision: str, deadline: float, name: str) -> dict[str, Any] | None:
     try:
         payload, _ = _load_cached(
