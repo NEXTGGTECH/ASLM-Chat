@@ -35,8 +35,8 @@ def _docker(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-# Read the same generated options and environment overrides the tool worker uses for its workspace mount.
-def _sandbox_target() -> tuple[str, Path, str]:
+# Return the container name, host workspace and container mount from the tool worker's configuration.
+def get_sandbox_target() -> tuple[str, Path, str]:
     config_path = Path(os.environ.get("SANDBOX_CONFIG_FILE", str(SANDBOX_ROOT / "sandbox.env")))
     try:
         config = json.loads(config_path.with_suffix(".json").read_text(encoding="utf-8-sig"))
@@ -139,7 +139,7 @@ class SandboxIdleTimer:
     # Check activity without holding the dispatch lock, then enforce the idle deadline under the lock.
     def _check(self, target: tuple[str, Path, str] | None, idle_since: float | None) -> None:
         try:
-            target = target or _sandbox_target()
+            target = target or get_sandbox_target()
             container = _inspect_sandbox(target)
             if container is not None:
                 container_id, init_pid = container

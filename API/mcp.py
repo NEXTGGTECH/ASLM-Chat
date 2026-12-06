@@ -2449,7 +2449,8 @@ def _extract_shared_file_payload(result: Any) -> dict[str, Any] | None:
 
     # Find the shared-file dictionary: the result itself, a share_file result or a nested file.
     candidate: Any = result
-    if result.get("tool") == "share_file" and isinstance(result.get("result"), dict):
+    sandbox_share = result.get("tool") == "share_file" and isinstance(result.get("result"), dict)
+    if sandbox_share:
         candidate = result["result"]
     elif result.get("kind") != "shared_file" and isinstance(result.get("file"), dict):
         candidate = result["file"]
@@ -2461,7 +2462,7 @@ def _extract_shared_file_payload(result: Any) -> dict[str, Any] | None:
     if not path:
         return None
 
-    # Normalize the payload and derive a download URL from the host path when none is given.
+    # Keep one download URL for both the live tool result and the stored message.
     filename = str(
         candidate.get("filename")
         or candidate.get("name")
@@ -2473,10 +2474,10 @@ def _extract_shared_file_payload(result: Any) -> dict[str, Any] | None:
     payload["path"] = path
     payload["filename"] = filename
     if not payload.get("download_url") and not payload.get("downloadUrl"):
-        host_path = str(payload.get("host_path") or "").strip()
-        if host_path:
+        download_path = str(payload.get("host_path") or "").strip() or (path if sandbox_share else "")
+        if download_path:
             payload["download_url"] = "/api/shared-file/download/?" + urlencode(
-                {"path": host_path, "name": filename}
+                {"path": download_path, "name": filename}
             )
     return payload
 

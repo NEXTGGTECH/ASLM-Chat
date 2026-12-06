@@ -645,7 +645,7 @@ export function createMessagesUi(context, dependencies) {
   }
 
   // Render one visible text segment as sanitized HTML.
-  function renderMarkdownSegment(content, citationSources) {
+  function renderMarkdownSegment(content, citationSources, sharedFiles = []) {
     // Inline image tokens leave the markdown pipeline as plain markers and re-enter
     // the sanitized HTML as hydratable nodes (same pattern as LaTeX placeholders).
     const imageTokens = extractImageTokenBlocks(
@@ -665,9 +665,19 @@ export function createMessagesUi(context, dependencies) {
       return enhanceMarkdownCodeBlocks(renderLatexInHtml(fallbackHtml));
     }
 
+    const markdownOptions = sharedFiles.length ? {
+      walkTokens(token) {
+        if (token.type === 'link' && /^sandbox:/i.test(token.href)) {
+          const file = findSharedFile(sharedFiles, token.href.slice('sandbox:'.length));
+          if (file) {
+            token.href = sharedFileDownloadUrl(file);
+          }
+        }
+      }
+    } : undefined;
     const html = restoreImagePlaceholders(
       restoreLatexPlaceholders(
-        decorateCitationHandlesInHtml(DOMPurify.sanitize(marked.parse(latexBlocks.text)), citationSources),
+        decorateCitationHandlesInHtml(DOMPurify.sanitize(marked.parse(latexBlocks.text, markdownOptions)), citationSources),
         latexBlocks.blocks
       ),
       imageTokens.blocks
@@ -2696,9 +2706,9 @@ export function createMessagesUi(context, dependencies) {
     if (!candidate || typeof candidate !== 'object') {
       return null;
     }
-    const file = candidate.kind === 'shared_file'
-      ? candidate
-      : (candidate.file && typeof candidate.file === 'object' ? candidate.file : null);
+    const file = candidate.file && typeof candidate.file === 'object'
+      ? candidate.file
+      : (candidate.kind === 'shared_file' ? candidate : null);
     if (!file || typeof file !== 'object') {
       return null;
     }
@@ -2744,20 +2754,13 @@ export function createMessagesUi(context, dependencies) {
 
   // Extract a shared file payload from one tool segment.
   function sharedFileFromSegment(segment) {
-    const candidates = [
-      segment && segment.structuredContent,
-      segment && segment.toolUi,
-      segment && segment.toolUi && segment.toolUi.file,
-      parseToolResultObject(segment)
-    ];
-
-    for (let index = 0; index < candidates.length; index += 1) {
-      const normalized = normalizeSharedFilePayload(candidates[index]);
-      if (normalized) {
-        return normalized;
-      }
+    const file = normalizeSharedFilePayload(segment?.structuredContent)
+      || normalizeSharedFilePayload(segment?.toolUi)
+      || normalizeSharedFilePayload(parseToolResultObject(segment));
+    if (file && typeof segment?.arguments?.path === 'string') {
+      file.originalPath = segment.arguments.path;
     }
-    return null;
+    return file;
   }
 
   // Report whether one segment represents a shared file.
@@ -3666,8 +3669,8 @@ export function createMessagesUi(context, dependencies) {
     });
   }
 
-  // Render shared image file card.
-  function renderSharedImageFileCard(file) {
+  // Render a published file using the same download and preview URLs as its inline link.
+  function renderSharedAttachmentCard(file) {
     return renderAttachmentCard(file, {
       side: 'assistant',
       source: 'shared_file',
@@ -3696,29 +3699,41 @@ export function createMessagesUi(context, dependencies) {
     });
   }
 
-  // Collect pinned shared file cards.
-  function collectPinnedSharedFileCards(segments) {
-    const safeSegments = Array.isArray(segments) ? segments : [];
-    const cards = [];
-    const seen = {};
-    for (let index = 0; index < safeSegments.length; index += 1) {
-      const segment = safeSegments[index];
-      if (!segment || segment.type !== 'tool' || !isSharedFileToolSegment(segment)) {
+  // Match a sandbox reference against files published in this answer, preferring the full path.
+  function findSharedFile(files, reference) {
+    let decoded = reference;
+    try {
+      decoded = decodeURIComponent(reference);
+    } catch (_error) {
+      // An unescaped percent sign can be part of a filename.
+    }
+    const normalize = value => String(value || '').replace(/\\/g, '/').replace(/^(?:\/+|\.\/)+/, '');
+    const paths = new Set([normalize(reference), normalize(decoded)]);
+    paths.delete('');
+    const exact = files.filter(file => paths.has(normalize(file.path)) || paths.has(normalize(file.originalPath)));
+    const matches = exact.length ? exact : files.filter(file => paths.has(file.filename));
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  // Use successful tool results for links and cards. Retain unmatched shorthand cards from old answers.
+  function collectSharedFiles(segments) {
+    const published = new Map();
+    const shorthands = new Map();
+    for (const segment of segments) {
+      if (segment?.type !== 'tool') {
         continue;
       }
       const file = sharedFileFromSegment(segment);
-      const dedupeKey = file
-        ? `${String(file.path || '').trim().toLowerCase()}::${String(file.filename || '').trim().toLowerCase()}`
-        : `segment-${index}`;
-      if (seen[dedupeKey]) {
-        continue;
+      if (file) {
+        const files = segment.serverId === 'ui' && segment.alias?.startsWith('trailing_share_file_')
+          ? shorthands
+          : published;
+        files.set(JSON.stringify([file.path || file.downloadUrl, file.filename]), file);
       }
-      seen[dedupeKey] = true;
-      cards.push(renderSharedFileCard(segment));
     }
-    return cards.filter(function filterCard(card) {
-      return !!String(card || '').trim();
-    });
+    const files = Array.from(published.values());
+    const legacy = Array.from(shorthands.values()).filter(file => !findSharedFile(files, file.path));
+    return { files, legacy };
   }
 
   // Report whether image view tool segment.
@@ -6423,6 +6438,7 @@ export function createMessagesUi(context, dependencies) {
     }
 
     let renderSegments = Array.isArray(segments) ? segments.slice() : [];
+    const sharedFiles = collectSharedFiles(renderSegments);
     if (renderOptions.trustThoughtSegments === false) {
       renderSegments = renderSegments.filter(function removeUntrustedThought(segment) {
         return !(segment && segment.type === 'thought');
@@ -6511,7 +6527,7 @@ export function createMessagesUi(context, dependencies) {
       const revealTailChars = Number(segment && segment.streamRevealTailChars) || 0;
       const revealingClass = revealTailChars > 0 ? ' is-revealing' : '';
       const renderedText = useMarkdown
-        ? renderMarkdownSegment(segment.content, citationRegistry)
+        ? renderMarkdownSegment(segment.content, citationRegistry, sharedFiles.files)
         : renderPlainTextSegment(segment.content);
       const visibleText = revealTailChars > 0
         ? decorateStreamingRevealTail(renderedText, revealTailChars, segment.streamRevealFrame)
@@ -6524,6 +6540,17 @@ export function createMessagesUi(context, dependencies) {
         </div>
       `
       );
+    }
+
+    // Keep published attachments at the end of the answer in either timeline layout.
+    function pushSharedFilesBlock() {
+      const cards = [...sharedFiles.files, ...sharedFiles.legacy].map(renderSharedAttachmentCard).join('');
+      if (cards) {
+        pushBlock(
+          'shared-files-pinned',
+          `<div class="msg-tool-only-group msg-tool-only-group--shared-files">${cards}</div>`
+        );
+      }
     }
 
     if (forceReasoningShell) {
@@ -6664,13 +6691,7 @@ export function createMessagesUi(context, dependencies) {
         }
       }
 
-      const pinnedSharedCards = collectPinnedSharedFileCards(segments);
-      if (pinnedSharedCards.length) {
-        pushBlock(
-          'shared-files-pinned',
-          `<div class="msg-tool-only-group msg-tool-only-group--shared-files">${pinnedSharedCards.join('')}</div>`
-        );
-      }
+      pushSharedFilesBlock();
 
       $bubble.empty();
       applyActivityBlocks($stream, blocks);
@@ -6821,13 +6842,7 @@ export function createMessagesUi(context, dependencies) {
       pushBlock('tool-pending', renderPendingToolCallPlaceholder());
     }
 
-    const pinnedSharedCards = collectPinnedSharedFileCards(segments);
-    if (pinnedSharedCards.length) {
-      pushBlock(
-        'shared-files-pinned',
-        `<div class="msg-tool-only-group msg-tool-only-group--shared-files">${pinnedSharedCards.join('')}</div>`
-      );
-    }
+    pushSharedFilesBlock();
 
     $bubble.empty();
     applyActivityBlocks($stream, blocks);
@@ -8332,6 +8347,15 @@ export function createMessagesUi(context, dependencies) {
       const delDoubleTilde = /^(~~)(?=[^\s~])((?:\\.|[^\\])*?(?:\\.|[^\s~\\]))\1(?=[^~]|$)/;
       marked.use({
         tokenizer: {
+          // Recognize sandbox filenames containing spaces, which unescaped Markdown URLs cannot contain.
+          link(src) {
+            const match = /^\[([^\]\r\n]+)\]\((sandbox:(?:\([^()\r\n]*\)|[^()\r\n<>])+)\)/i.exec(src);
+            if (!match || !/\s/.test(match[2])) {
+              return false;
+            }
+            const [, text, href] = match;
+            return { type: 'link', raw: match[0], href: href.trim(), text, tokens: this.lexer.inlineTokens(text) };
+          },
           del(src) {
             const cap = delDoubleTilde.exec(src);
             if (cap) {

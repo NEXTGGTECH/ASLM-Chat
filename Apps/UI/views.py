@@ -24,6 +24,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.http import FileResponse, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.utils import timezone
+from django.utils.http import content_disposition_header
 from django.views.generic import TemplateView
 
 # Optional dependencies: favicon resolution degrades gracefully when requests or BeautifulSoup is missing.
@@ -132,6 +133,7 @@ from Apps.UI import STATIC_CACHE_VERSION, chat_generation
 from Tools.system_prompts import is_instant_generation
 from Apps.UI.host_theme_bridge import build_host_theme_template_context
 from Apps.UI.host_locale_bridge import build_host_locale_template_context
+from Services.sandbox_lifecycle import get_sandbox_target
 from Services.upload_storage import (
     load_upload_manifest,
     resolve_uploaded_file_host_path,
@@ -1536,107 +1538,50 @@ def _prepare_chat_response(
 
 # Message and chat management APIs
 
-# Return whether the resolved path lies inside the resolved root directory.
-def _path_is_within(path: Path, root: Path) -> bool:
-    try:
-        path.resolve().relative_to(root.resolve())
-        return True
-    except ValueError:
-        return False
-
-
-# Return the directories that model-shared files may be served from: the bundled sandbox folder and,
-# when configured through the environment, the host sandbox workspace. Roots are resolved and
-# de-duplicated case-insensitively, and roots that cannot be resolved are skipped.
-def _shared_file_allowed_roots() -> list[Path]:
-    roots = [
-        settings.BASE_DIR / "Tools" / "mcp-sandbox" / "_sandbox",
-    ]
-
-    sandbox_host_workspace = os.getenv("SANDBOX_HOST_WORKSPACE", "").strip()
-    sandbox_default_task_dir = os.getenv("SANDBOX_DEFAULT_TASK_DIR", "_sandbox").strip() or "_sandbox"
-    if sandbox_host_workspace:
-        roots.append(Path(sandbox_host_workspace) / sandbox_default_task_dir)
-
-    normalized: list[Path] = []
-    seen: set[str] = set()
-    for root in roots:
-        try:
-            resolved = root.resolve()
-        except OSError:
-            # An unresolvable root cannot contain a valid file, so it is skipped.
-            continue
-        key = str(resolved).lower()
-        if key not in seen:
-            normalized.append(resolved)
-            seen.add(key)
-    return normalized
-
-
-# Resolve a path shared by the model (absolute, relative, or a "/workspace/_sandbox" or "/home/sandbox"
-# container path) to an existing file on the host. Several candidate locations are tried, and a file is
-# returned only when it lies inside an allowed root. Raise ValueError for an empty path and
-# FileNotFoundError when no allowed file matches.
+# Resolve a shared file directly on disk, preferring the current workspace and retaining legacy paths.
 def _resolve_shared_file_path(raw_path: str) -> Path:
-    cleaned = str(raw_path or "").strip().strip('"')
+    cleaned = str(raw_path or "").strip().strip('"').replace("\\", "/")
     if not cleaned or "\x00" in cleaned:
         raise ValueError("Missing shared file path.")
 
-    # Normalize the path into parts and strip the container prefixes that map to the sandbox root.
+    _, workspace, mount = get_sandbox_target()
+    legacy_root = (settings.BASE_DIR / "Tools" / "mcp-sandbox" / "_sandbox").resolve()
+    roots = tuple(dict.fromkeys((workspace, legacy_root)))
     raw = Path(cleaned)
-    allowed_roots = _shared_file_allowed_roots()
-    sandbox_root = settings.BASE_DIR / "Tools" / "mcp-sandbox" / "_sandbox"
-    normalized_cleaned = cleaned.replace("\\", "/").strip("/")
-    normalized_parts = [part for part in normalized_cleaned.split("/") if part not in {"", "."}]
-    mapped_parts = normalized_parts
+    candidates = [raw] if raw.is_absolute() else []
 
-    if normalized_parts and normalized_parts[0] in {"workspace", "home"}:
-        if len(normalized_parts) >= 2 and normalized_parts[0] == "workspace" and normalized_parts[1] == "_sandbox":
-            mapped_parts = normalized_parts[2:]
-        elif len(normalized_parts) >= 2 and normalized_parts[0] == "home" and normalized_parts[1] == "sandbox":
-            mapped_parts = normalized_parts[2:]
+    # Translate container paths from both workspace layouts, including a mount at /workspace itself.
+    relative = cleaned if not raw.anchor and not cleaned.startswith("/") else ""
+    relative_roots = roots
+    for prefix in sorted({mount, "/workspace/_sandbox", "/home/sandbox", "/mnt/data"}, key=len, reverse=True):
+        if cleaned.startswith(f"{prefix}/"):
+            relative = cleaned[len(prefix) + 1:]
+            if prefix == mount:
+                relative_roots = (workspace,)
+            elif prefix == "/workspace/_sandbox":
+                relative_roots = (legacy_root,)
+            break
 
-    if mapped_parts and mapped_parts[0] == "_sandbox":
-        mapped_parts = mapped_parts[1:]
+    if relative:
+        path = Path(relative)
+        if not path.anchor:
+            for root in relative_roots:
+                candidates.append(root / path)
+                if path.parts and path.parts[0] == "_sandbox":
+                    candidates.append(root.joinpath(*path.parts[1:]))
+                if path.parts and path.parts[0].lower() != "user":
+                    candidates.append(root / "User" / path)
+            if cleaned == relative:
+                candidates.append(settings.BASE_DIR / path)
 
-    # Files shared with the model live under the sandbox "User" folder; add it when the path omits it.
-    if mapped_parts and mapped_parts[0].lower() == "user":
-        mapped_relative = Path(*mapped_parts)
-    else:
-        mapped_relative = Path("User") / Path(*mapped_parts) if mapped_parts else Path("User")
-
-    candidate_set: list[Path] = []
-    seen: set[str] = set()
-
-    # Track one shared-file path candidate without duplicates.
-    def push_candidate(path: Path) -> None:
-        key = str(path).lower()
-        if key not in seen:
-            seen.add(key)
-            candidate_set.append(path)
-
-    # Collect candidate locations from the most literal to the most mapped interpretation.
-    if raw.is_absolute():
-        push_candidate(raw)
-    push_candidate(settings.BASE_DIR / cleaned)
-    push_candidate(sandbox_root / cleaned)
-    push_candidate(sandbox_root / mapped_relative)
-    for root in allowed_roots:
-        push_candidate(root / cleaned)
-        push_candidate(root / mapped_relative)
-        push_candidate(root / Path(*mapped_parts) if mapped_parts else root)
-
-    # Return the first candidate that is an existing file inside an allowed root.
-    for candidate in candidate_set:
+    for candidate in candidates:
         try:
             resolved = candidate.resolve()
-        except OSError:
-            # A candidate that cannot be resolved cannot be the file; try the next one.
+            if any(resolved.is_relative_to(root) for root in roots) and resolved.is_file():
+                return resolved
+        except (OSError, RuntimeError):
+            # An inaccessible path or a symlink loop cannot supply the shared file.
             continue
-        if not resolved.is_file():
-            continue
-        if any(_path_is_within(resolved, root) for root in allowed_roots):
-            return resolved
 
     raise FileNotFoundError("Shared file not found or not allowed.")
 
@@ -1749,7 +1694,7 @@ def _stream_local_file_response(
     # Headers shared by both cases: advertise range support and allow short private caching.
     response["Accept-Ranges"] = "bytes"
     response["Cache-Control"] = "private, max-age=300"
-    response["Content-Disposition"] = f'{disposition}; filename="{safe_name}"'
+    response["Content-Disposition"] = content_disposition_header(disposition == "attachment", safe_name)
     return response
 
 
@@ -1782,16 +1727,26 @@ def shared_file_download_api(request):
 
     try:
         target = _resolve_shared_file_path(request.GET.get("path", ""))
-        safe_name = re.sub(r'["\\\r\n]', "_", Path(request.GET.get("name") or target.name).name or "download")
+        # Use the file's extension and remove a duplicate type marker from the display name.
+        name = Path(request.GET.get("name") or "").name.rstrip(" .") or target.name
+        if target.suffix and name != target.name:
+            stem, suffix = name, target.suffix
+            if name.casefold().endswith(suffix.casefold()):
+                stem, suffix = name[:-len(suffix)], name[-len(suffix):]
+            stem = re.sub(rf"\s+\({re.escape(suffix[1:])}\)$", "", stem, flags=re.IGNORECASE)
+            name = stem + suffix
+        safe_name = re.sub(r'["\\\r\n]', "_", name)
         mime_type = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
         disposition = "inline" if str(request.GET.get("preview") or "").lower() in {"1", "true", "yes"} else "attachment"
-        return _stream_local_file_response(
+        response = _stream_local_file_response(
             request,
             target,
             mime_type=mime_type,
             safe_name=safe_name,
             disposition=disposition,
         )
+        response["Cache-Control"] = "private, no-cache"
+        return response
     except FileNotFoundError:
         return JsonResponse({"error": "Shared file not found"}, status=404)
     except ValueError as exc:
