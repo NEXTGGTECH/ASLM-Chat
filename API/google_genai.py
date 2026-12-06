@@ -14,12 +14,13 @@ from urllib.parse import urlsplit, urlunsplit
 from typing import Any
 
 from API import mcp as tool_registry
+from API.generation_cancellation import CancellationSignal
 from Settings import settings
 
 logger = logging.getLogger(__name__)
 
 # Cancellation flag of the adapter, set by abort_generation().
-_abort_event = threading.Event()
+_abort_event = CancellationSignal()
 
 # Runtime cache of capability facts learned per (endpoint scope, model); the lock guards it across threads.
 _model_capability_cache_lock = threading.Lock()

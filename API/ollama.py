@@ -11,13 +11,14 @@ from typing import Any
 import ollama
 
 from API import mcp as tool_registry
+from API.generation_cancellation import CancellationSignal
 from Settings import settings
 
 logger = logging.getLogger(__name__)
 
 # Cancellation flag of the adapter: set by abort_generation(), polled between streamed chunks and
 # tool rounds, and cleared when a new generation starts.
-_abort_event = threading.Event()
+_abort_event = CancellationSignal()
 
 
 # Request cancellation of the active Ollama generation; the streaming loops notice it on the next chunk.

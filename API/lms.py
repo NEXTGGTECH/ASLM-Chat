@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 from urllib.request import Request
 
 from API import mcp as tool_registry
+from API.generation_cancellation import CancellationSignal
 from Settings import settings
 from Settings.proxy_policy import urlopen_with_loopback_bypass
 
@@ -24,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 # Process-wide state: the flag that asks the running generation to stop, the lock guarding model state
 # updates, and the signature of the last operation defaults synced per model (to skip identical re-syncs).
-_abort_event = threading.Event()
+_abort_event = CancellationSignal()
 _model_state_lock = threading.Lock()
 _synced_operation_defaults_signatures: dict[str, str] = {}
 

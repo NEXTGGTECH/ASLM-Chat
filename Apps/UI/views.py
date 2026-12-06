@@ -21,6 +21,7 @@ from typing import Any
 from urllib.parse import quote, urljoin, urlparse
 
 from django.db import transaction
+from django.db.models import Q
 from django.http import FileResponse, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.utils import timezone
 from django.views.generic import TemplateView
@@ -54,9 +55,11 @@ from Apps.API.views import (
     _command_directives_for_mode,
     _compose_system_prompt,
     _decode_base64_payload,
+    _extract_uploaded_file_ids_from_message,
     _get_active_engine,
     _get_message_attachments,
     _list_tool_servers_cached,
+    _load_models_for_engine,
     _load_model_upload_manifests,
     _message_has_context_compression_summary,
     _normalize_request_attachments,
@@ -114,6 +117,7 @@ from Apps.Data.google_genai_presets import (
 from Apps.Data.models import (
     Chat,
     ChatBranch,
+    ChatGeneration,
     GoogleGenAiPreset,
     LmsPreset,
     Message,
@@ -124,7 +128,7 @@ from Apps.Data.models import (
     OpenAiPreset,
 )
 from Apps.UI.chat_export import archive_filename, build_chat_archive
-from Apps.UI import STATIC_CACHE_VERSION
+from Apps.UI import STATIC_CACHE_VERSION, chat_generation
 from Tools.system_prompts import is_instant_generation
 from Apps.UI.host_theme_bridge import build_host_theme_template_context
 from Apps.UI.host_locale_bridge import build_host_locale_template_context
@@ -805,6 +809,7 @@ def _stream_deep_research_response(
     engine: str,
     model_name: str,
     request_message: dict[str, Any] | None = None,
+    job: chat_generation.ChatJob | None = None,
 ):
     # Describe the research as a synthetic tool call so the UI renders it like any other tool card.
     arguments = dict(prepared_research.get("arguments") or {})
@@ -825,9 +830,12 @@ def _stream_deep_research_response(
 
     # Persist the pending artifact before the blocking orchestrator begins so a
     # reload can reconstruct the card and continue polling the durable session.
-    assistant_message_record.llm_transcript = [call_entry]
-    assistant_message_record.save(update_fields=["llm_transcript"])
-    Chat.objects.filter(pk=chat.pk).update(updated_at=timezone.now())
+    if job is not None:
+        job.save_research_checkpoint(str(arguments.get("session_id") or ""), [call_entry])
+    else:
+        assistant_message_record.llm_transcript = [call_entry]
+        assistant_message_record.save(update_fields=["llm_transcript"])
+        Chat.objects.filter(pk=chat.pk).update(updated_at=timezone.now())
     yield _serialize_tool_call_marker(
         {
             "alias": alias,
@@ -841,6 +849,12 @@ def _stream_deep_research_response(
     )
 
     # Run the research to completion; on failure, build a failed result that keeps any saved session state.
+    if job is not None and job.cancelled.is_set():
+        if job.research_session_id:
+            deep_research_control.update_state(
+                job.research_session_id, status="cancelled", phase="done", can_stop=False,
+            )
+        return
     result: dict[str, Any]
     try:
         result = deep_research_service.run_research(
@@ -901,416 +915,548 @@ def _stream_deep_research_response(
     status = str(tool_ui.get("status") or "").strip().lower()
     ready_text = "Your research is ready" if status in {"completed", "partial"} else "Research could not be completed"
     visible_entry = {"role": "assistant", "content": ready_text}
-    assistant_message_record.content = ready_text
-    assistant_message_record.llm_transcript = [call_entry, tool_entry, visible_entry]
-    assistant_message_record.save(update_fields=["content", "llm_transcript"])
-    Chat.objects.filter(pk=chat.pk).update(updated_at=timezone.now())
+    transcript = [call_entry, tool_entry, visible_entry]
+    if job is None:
+        assistant_message_record.content = ready_text
+        assistant_message_record.llm_transcript = transcript
+        assistant_message_record.save(update_fields=["content", "llm_transcript"])
+        Chat.objects.filter(pk=chat.pk).update(updated_at=timezone.now())
+    else:
+        job.result = ready_text, transcript
+        if status == "cancelled":
+            job.cancelled.set()
+        elif status not in {"completed", "partial"}:
+            job.error = str(tool_ui.get("error") or model_context or ready_text)
     yield f"\n{ready_text}"
 
 
-# Handle a chat generation request: validate the payload, prepare the chat, tools, uploads and system
-# prompt, store the user message and return a streaming response (normal or Deep Research).
+# Accept a UI submission or serve the original plain-text chat stream.
 def chat_api(request):
     if request.method != "POST":
         return JsonResponse({"error": "Invalid request method"}, status=405)
 
     try:
         data = _read_json_request_body(request)
-
-        # Read request payload and validate required inputs.
-        user_message = data.get("message", "")
-        model_name = data.get("model", "")
-        options = data.get("options", {}) or {}
-        chat_id = data.get("chat_id", "")
-        is_new_chat = not str(chat_id or "").strip()
-        attachments = _normalize_request_attachments(data)
-        uploaded_file_ids = _normalize_uploaded_file_ids(data)
-        deep_research_requested = data.get("deep_research") is True
         engine, engine_error = _resolve_request_engine_or_response(request, data)
         if engine_error is not None:
             return engine_error
+        if "request_id" in data:
+            return _submit_chat_generation(data, engine)
+        return _prepare_chat_response(data, engine)
+    except ValueError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+    except Exception as exc:
+        logger.exception("Unhandled exception in chat_api")
+        return JsonResponse({"error": str(exc)}, status=500)
 
-        # Collect the requested tool server ids; Deep Research is a separate flag, not a tool server.
-        # Slash commands in the message may select further tools in the command plan below.
-        raw_tool_ids = data.get("tool_server_ids") or data.get("tool_server_id") or data.get("tool_id") or []
-        if isinstance(raw_tool_ids, str):
-            raw_tool_ids = [raw_tool_ids] if raw_tool_ids.strip() else []
-        tool_server_ids = [
-            str(s).strip()
-            for s in raw_tool_ids
-            if str(s).strip() and str(s).strip().lower() != "deep_research"
-        ]
-        command_plan = _parse_chat_command_plan(
-            user_message,
-            tool_server_ids,
-            is_known_tool_id=lambda tool_id: (
-                str(tool_id or "").strip().lower() != "deep_research"
-                and tool_registry.get_server(tool_id, engine=engine, model_name=model_name) is not None
-            ),
-        )
 
-        # The stored message keeps the raw slash commands the user typed; the model
-        # receives the command_plan.message variant with inline command markers.
-        user_message = str(user_message or "")
-        llm_user_message = command_plan.message
+# Serialize a durable generation for acknowledgements, history and terminal stream events.
+def _generation_payload(record: ChatGeneration) -> dict[str, Any]:
+    return {
+        "id": str(record.pk),
+        "user_message_id": record.user_message_id,
+        "assistant_message_id": record.assistant_message_id,
+        "status": record.status,
+        "error": record.error,
+    }
 
-        # Reject requests without a model or without any content.
-        if not model_name:
-            return JsonResponse({"error": "Missing model parameter"}, status=400)
-        if not user_message and not attachments and not uploaded_file_ids:
-            return JsonResponse({"error": "Missing message or attachments"}, status=400)
 
-        # Remember the model, resolve the selected tool servers and refresh the model capabilities.
-        _remember_active_model(engine, model_name)
-        selected_tool_servers = _resolve_tool_servers(
-            engine,
-            model_name,
-            command_plan.tool_server_ids,
-        )
-        model_info_payload = _build_model_info_payload(engine, model_name, allow_fallback=True)
-        _sync_runtime_model_metadata(
-            engine,
-            model_name,
-            model_info_payload,
-            source="generation",
-            route="/api/chat/",
-        )
+# Return the committed chat and turn IDs even if the submitting page missed its first acknowledgement.
+def _generation_ack(record: ChatGeneration) -> dict[str, Any]:
+    chat = record.user_message.chat
+    return {"chat_id": str(chat.pk), "title": chat.title, "generation": _generation_payload(record)}
 
-        # Refuse image attachments only when the model is explicitly known not to support vision.
-        has_image_attachments = any(
-            attachment.get("kind") == MessageAttachmentKind.IMAGE
-            for attachment in attachments
-            if isinstance(attachment, dict)
-        )
-        vision_supported = bool(model_info_payload.get("supports_vision", False))
-        vision_source = str(model_info_payload.get("supports_vision_source") or "").strip().lower()
-        if has_image_attachments and not vision_supported and vision_source == "explicit_false":
-            return JsonResponse(
-                {
-                    "error": (
-                        f"Model '{model_name}' does not support image input on '{engine}'. "
-                        "Choose a vision-capable model."
-                    )
-                },
-                status=400,
-            )
 
-        # Check that the model supports the chosen tools, then load uploaded files and generation options.
-        _validate_tool_server_support(
-            engine,
-            model_name,
-            [server["id"] for server in selected_tool_servers],
-            payload=model_info_payload,
-        )
-        sandbox_enabled = _selected_tools_include_sandbox(selected_tool_servers)
-        upload_manifests = _load_model_upload_manifests(uploaded_file_ids, sandbox_enabled=sandbox_enabled)
-        think_value, think_level_value, clean_options = _split_generation_options(
-            options,
-            think_param_name=str(model_info_payload.get("think_param_name", "think") or "think"),
-            think_level_param_name=str(model_info_payload.get("think_level_param_name", "think_level") or "think_level"),
-        )
-        instant_mode = is_instant_generation(think_value, think_level_value)
+# Commit a UI turn and its reply placeholder before any network-bound preparation starts.
+def _submit_chat_generation(data: dict[str, Any], engine: str, *, regenerate_chat_id=None) -> JsonResponse:
+    generation_id = uuid.UUID(str(data.get("request_id") or ""))
+    regenerate = regenerate_chat_id is not None
+    chat_id = str(regenerate_chat_id or data.get("chat_id") or "").strip()
+    message = str(data.get("message") or "")
+    attachments = [] if regenerate else _normalize_request_attachments(data)
+    upload_ids = _normalize_uploaded_file_ids(data)
+    upload_entry = _build_uploaded_file_context_entry(upload_ids)
 
-        persisted_upload_file_ids = _upload_manifest_file_ids(upload_manifests)
-        upload_context_entry = _build_uploaded_file_context_entry(persisted_upload_file_ids)
+    with chat_generation.submission_lock, transaction.atomic():
+        existing = ChatGeneration.objects.filter(pk=generation_id).first()
+        if existing is not None:
+            if chat_id and chat_id != str(existing.user_message.chat_id):
+                return JsonResponse({"error": "Request belongs to another chat"}, status=409)
+            return JsonResponse(_generation_ack(existing), status=202)
 
-        # Reuse the existing chat when provided, otherwise create a new one.
+        if not regenerate and not message and not attachments and not upload_ids:
+            raise ValueError("Missing message or attachments")
         try:
-            chat = _resolve_chat(chat_id, user_message, attachments or upload_manifests)
+            chat = _resolve_chat(chat_id, message, attachments or upload_ids)
         except LookupError as exc:
             return JsonResponse({"error": str(exc)}, status=404)
 
-        # Compose the system prompt with the skills baseline (first turn only) and the command directives.
-        system_prompt = _compose_system_prompt(
-            data.get("system_prompt", ""),
-            include_skills_baseline=_chat_is_first_user_turn(chat),
-            forced_skill_names=command_plan.forced_skill_names,
-            instant_mode=instant_mode,
-        )
-        system_prompt = _append_command_directives_to_system_prompt(
-            system_prompt,
-            _command_directives_for_mode(command_plan, instant_mode=instant_mode),
-        )
+        # A regeneration replaces the selected continuation rather than adding a second user message.
+        if regenerate:
+            if _chat_has_pending_generation(chat):
+                return JsonResponse({"error": "This chat has an active generation"}, status=409)
+            messages = chat.messages.filter(role="user")
+            target_id = data.get("user_message_id")
+            user_message = messages.filter(pk=target_id).first() if target_id else messages.order_by("id").last()
+            if user_message is None:
+                raise ValueError("No user message to regenerate")
+            chat.messages.filter(
+                Q(created_at__gt=user_message.created_at)
+                | Q(created_at=user_message.created_at, id__gt=user_message.id)
+            ).delete()
+        else:
+            user_message = Message.objects.create(
+                chat=chat, role="user", content=message, llm_transcript=[upload_entry] if upload_entry else [],
+            )
+            _store_message_attachments(user_message, attachments)
 
-        # Remember the selected tool servers on the chat so the UI restores them when it is reopened.
-        import json as _json
-        active_slug = _json.dumps([s["id"] for s in selected_tool_servers], ensure_ascii=False)
-        if chat.active_tool_slug != active_slug:
-            chat.active_tool_slug = active_slug
-            chat.save(update_fields=["active_tool_slug", "updated_at"])
-
-        # Persist the incoming user message and its attachments.
-        user_message_record = Message.objects.create(
-            chat=chat,
-            role="user",
-            content=user_message,
-            llm_transcript=[upload_context_entry] if upload_context_entry else [],
+        # Reserve the assistant's position now so queued turns keep their chronological order.
+        assistant = Message.objects.create(chat=chat, role="assistant", content="")
+        record = ChatGeneration.objects.create(
+            id=generation_id, user_message=user_message, assistant_message=assistant,
         )
-        _store_message_attachments(user_message_record, attachments)
         Chat.objects.filter(pk=chat.pk).update(updated_at=timezone.now())
 
-        # Replace the provisional title of a new chat with a model-generated one, when enabled.
-        if is_new_chat and settings.get("generate-chat-titles", True):
+        # Full inline attachment payloads already live on the message rows.
+        options = {key: value for key, value in data.items() if key not in {"attachments", "images", "message"}}
+        options["new_chat"] = not chat_id
+
+        # Reuse the saved request and references if the page closes before the worker starts.
+        def run(job: chat_generation.ChatJob):
+            return _prepare_chat_response(options, engine, job=job, regenerate=regenerate)
+
+        transaction.on_commit(lambda: chat_generation.enqueue(record, engine, run))
+        return JsonResponse(_generation_ack(record), status=202)
+
+
+# Return whether a chat has any accepted turns that could still modify its transcript.
+def _chat_has_pending_generation(chat: Chat) -> bool:
+    return ChatGeneration.objects.filter(
+        user_message__chat=chat, status__in=chat_generation.ACTIVE_STATUSES,
+    ).exists()
+
+
+# Read or explicitly cancel one accepted turn by its submission ID.
+def chat_generation_api(request, generation_id):
+    if request.method not in {"GET", "DELETE"}:
+        return JsonResponse({"error": "Invalid request method"}, status=405)
+    record = ChatGeneration.objects.filter(pk=generation_id).first()
+    if record is None:
+        return JsonResponse({"error": "Generation not found"}, status=404)
+    if request.method == "DELETE":
+        chat_generation.cancel(record)
+        record.refresh_from_db(fields=["status", "error"])
+    return JsonResponse(_generation_ack(record))
+
+
+# Stream progress for one accepted turn without owning execution of the model.
+def chat_generation_events_api(request, generation_id):
+    if request.method != "GET":
+        return JsonResponse({"error": "Invalid request method"}, status=405)
+    try:
+        cursor = max(0, int(request.GET.get("after", "0")))
+    except ValueError:
+        return JsonResponse({"error": "Invalid generation cursor"}, status=400)
+    if not ChatGeneration.objects.filter(pk=generation_id).exists():
+        return JsonResponse({"error": "Generation not found"}, status=404)
+
+    # Read a final database snapshot even when the answer finishes between reload and subscription.
+    def events():
+        job = chat_generation.find_job(generation_id)
+        if job is not None:
+            for event in job.events(cursor):
+                if event["status"] in chat_generation.ACTIVE_STATUSES:
+                    yield chat_generation.encode_event(event)
+
+        record = ChatGeneration.objects.select_related("assistant_message", "user_message__chat").filter(
+            pk=generation_id,
+        ).first()
+        if record is None:
+            yield chat_generation.encode_event({"status": chat_generation.Status.CANCELLED, "removed": True})
+        elif record.status not in chat_generation.ACTIVE_STATUSES:
+            yield chat_generation.encode_event({
+                **_generation_ack(record),
+                "status": record.status,
+                "message": _serialize_message(record.assistant_message, include_attachment_data=False),
+            })
+
+    response = StreamingHttpResponse(events(), content_type="application/x-ndjson; charset=utf-8")
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+# Restart from a compressed context inside the same accepted turn, even without subscribers.
+def _stream_accepted_response(job: chat_generation.ChatJob, generate_kwargs, stream_args):
+    generation_id = job.record.pk.hex
+    if job.cancelled.is_set():
+        return
+    yield from _stream_chat_response(job.engine, generate_kwargs, generation_id, **stream_args, job=job)
+    if not job.compression or job.cancelled.is_set():
+        return
+
+    # The summary already contains the earlier turns and draft context. Retain the current user request.
+    messages = []
+    if stream_args["system_prompt"]:
+        messages.append({"role": "system", "content": stream_args["system_prompt"]})
+    messages.append({"role": "system", "content": job.compression["content"]})
+    messages.append(generate_kwargs["messages"][-1])
+    stream_args["compression_event"] = job.compression
+    generate_kwargs["messages"] = messages
+    job.replace_draft()
+    yield from _stream_chat_response(job.engine, generate_kwargs, generation_id, **stream_args, job=job)
+
+
+# Prepare the accepted turn for the engine, sharing the generation path with plain-text clients.
+def _prepare_chat_response(
+    data: dict[str, Any],
+    engine: str,
+    *,
+    job: chat_generation.ChatJob | None = None,
+    regenerate: bool = False,
+):
+    # Resolve the original user message and the model selection before tool processing.
+    record = job.record if job is not None else None
+    chat_id = str(record.user_message.chat_id) if record is not None else str(data.get("chat_id") or "").strip()
+    is_new_chat = bool(data.get("new_chat")) if record is not None else not chat_id
+    user_message = record.user_message.content if record is not None else str(data.get("message") or "")
+    attachments = (
+        _get_message_attachments(record.user_message, include_data=False)
+        if record is not None
+        else _normalize_request_attachments(data)
+    )
+    uploaded_file_ids = (
+        _extract_uploaded_file_ids_from_message(record.user_message)
+        if regenerate else _normalize_uploaded_file_ids(data)
+    )
+    deep_research_requested = data.get("deep_research") is True
+    model_name = str(data.get("model") or "").strip()
+    options = data.get("options", {}) or {}
+    if job is not None and not model_name:
+        model_name = next(iter(_load_models_for_engine(engine)), "")
+        if not model_name:
+            raise ValueError(f"No models available for {engine}.")
+
+    # Collect the requested tool server ids; Deep Research is a separate flag, not a tool server.
+    # Slash commands in the message may select further tools in the command plan below.
+    raw_tool_ids = data.get("tool_server_ids") or data.get("tool_server_id") or data.get("tool_id") or []
+    if isinstance(raw_tool_ids, str):
+        raw_tool_ids = [raw_tool_ids] if raw_tool_ids.strip() else []
+    tool_server_ids = [
+        str(s).strip()
+        for s in raw_tool_ids
+        if str(s).strip() and str(s).strip().lower() != "deep_research"
+    ]
+    command_plan = _parse_chat_command_plan(
+        user_message,
+        tool_server_ids,
+        is_known_tool_id=lambda tool_id: (
+            str(tool_id or "").strip().lower() != "deep_research"
+            and tool_registry.get_server(tool_id, engine=engine, model_name=model_name) is not None
+        ),
+    )
+
+    # The stored message keeps the raw slash commands the user typed; the model
+    # receives the command_plan.message variant with inline command markers.
+    user_message = str(user_message or "")
+    llm_user_message = command_plan.message
+
+    # Reject requests without a model or without any content.
+    if not model_name:
+        raise ValueError("Missing model parameter")
+    if not user_message and not attachments and not uploaded_file_ids:
+        raise ValueError("Missing message or attachments")
+
+    # Remember the model, resolve the selected tool servers and refresh the model capabilities.
+    _remember_active_model(engine, model_name)
+    selected_tool_servers = _resolve_tool_servers(
+        engine,
+        model_name,
+        command_plan.tool_server_ids,
+    )
+    model_info_payload = _build_model_info_payload(engine, model_name, allow_fallback=True)
+    _sync_runtime_model_metadata(
+        engine,
+        model_name,
+        model_info_payload,
+        source="generation",
+        route="/api/chat/",
+    )
+
+    # Refuse image attachments only when the model is explicitly known not to support vision.
+    has_image_attachments = any(
+        attachment.get("kind") == MessageAttachmentKind.IMAGE
+        for attachment in attachments
+        if isinstance(attachment, dict)
+    )
+    vision_supported = bool(model_info_payload.get("supports_vision", False))
+    vision_source = str(model_info_payload.get("supports_vision_source") or "").strip().lower()
+    if has_image_attachments and not vision_supported and vision_source == "explicit_false":
+        raise ValueError(f"Model '{model_name}' does not support image input on '{engine}'. Choose a vision-capable model.")
+
+    # Check that the model supports the chosen tools, then load uploaded files and generation options.
+    _validate_tool_server_support(
+        engine,
+        model_name,
+        [server["id"] for server in selected_tool_servers],
+        payload=model_info_payload,
+    )
+    sandbox_enabled = _selected_tools_include_sandbox(selected_tool_servers)
+    upload_manifests = _load_model_upload_manifests(uploaded_file_ids, sandbox_enabled=sandbox_enabled)
+    think_value, think_level_value, clean_options = _split_generation_options(
+        options,
+        think_param_name=str(model_info_payload.get("think_param_name", "think") or "think"),
+        think_level_param_name=str(model_info_payload.get("think_level_param_name", "think_level") or "think_level"),
+    )
+    instant_mode = is_instant_generation(think_value, think_level_value)
+
+    persisted_upload_file_ids = _upload_manifest_file_ids(upload_manifests)
+    upload_context_entry = _build_uploaded_file_context_entry(persisted_upload_file_ids)
+
+    # Reuse the existing chat when provided, otherwise create a new one.
+    try:
+        chat = record.user_message.chat if record is not None else _resolve_chat(
+            chat_id, user_message, attachments or upload_manifests,
+        )
+    except LookupError as exc:
+        return JsonResponse({"error": str(exc)}, status=404)
+
+    first_turn = (
+        not chat.messages.filter(role="user", id__lt=record.user_message_id).exists()
+        if record is not None else _chat_is_first_user_turn(chat)
+    )
+
+    # Compose the system prompt with the skills baseline (first turn only) and the command directives.
+    system_prompt = _compose_system_prompt(
+        data.get("system_prompt", ""),
+        include_skills_baseline=first_turn and not regenerate,
+        forced_skill_names=command_plan.forced_skill_names,
+        instant_mode=instant_mode,
+    )
+    system_prompt = _append_command_directives_to_system_prompt(
+        system_prompt,
+        _command_directives_for_mode(command_plan, instant_mode=instant_mode),
+    )
+
+    # Remember the selected tool servers on the chat so the UI restores them when it is reopened.
+    import json as _json
+    active_slug = _json.dumps([s["id"] for s in selected_tool_servers], ensure_ascii=False)
+    if chat.active_tool_slug != active_slug:
+        chat.active_tool_slug = active_slug
+        chat.save(update_fields=["active_tool_slug", "updated_at"])
+
+    # Use the rows committed by the submission, or create them for the plain-text endpoint.
+    user_message_record = record.user_message if record is not None else Message.objects.create(
+        chat=chat, role="user", content=user_message,
+        llm_transcript=[upload_context_entry] if upload_context_entry else [],
+    )
+    if record is None:
+        _store_message_attachments(user_message_record, attachments)
+        Chat.objects.filter(pk=chat.pk).update(updated_at=timezone.now())
+    elif job.cancelled.is_set():
+        return iter(())
+
+    # Replace the provisional title only if it still belongs to the first user turn.
+    if is_new_chat and settings.get("generate-chat-titles", True):
+        previous_title = chat.title
+        try:
             generated_title = llm_api.generate_chat_title(
-                engine,
-                model_name,
-                llm_user_message or user_message,
-                model_info_payload,
+                engine, model_name, llm_user_message or user_message, model_info_payload,
             )
-            if generated_title:
+        except Exception:
+            logger.exception("Failed to generate a title for chat %s", chat.pk)
+        else:
+            if generated_title and Chat.objects.filter(pk=chat.pk, title=previous_title).update(title=generated_title):
                 chat.title = generated_title
-                chat.save(update_fields=["title", "updated_at"])
+    if job is not None and job.cancelled.is_set():
+        return iter(())
 
-        # URL attachments: fetch page content via WebSearch read_page (always, even if tool not selected).
-        # This runs AFTER the user message is persisted but BEFORE we build LLM history / call the model.
-        # Uses built-in search IO logging and saves result to Tools/user_files like the search tool itself.
-        # The markdown is stored in extracted_text so prompt builders pick it up.
-        url_atts = [a for a in (attachments or []) if isinstance(a, dict) and (str(a.get("kind") or "").lower() == "url" or a.get("url"))]
-        if url_atts:
-            for ua in url_atts:
-                u = str(ua.get("url") or ua.get("name") or "").strip()
-                if not u:
-                    continue
-                write_search_io_event({
-                    "layer": "url_attachment",
-                    "phase": "read_page.request",
+    # URL attachments: fetch page content via WebSearch read_page (always, even if tool not selected).
+    # This runs AFTER the user message is persisted but BEFORE we build LLM history / call the model.
+    # Uses built-in search IO logging and saves result to Tools/user_files like the search tool itself.
+    # The markdown is stored in extracted_text so prompt builders pick it up.
+    url_atts = [a for a in (attachments or []) if isinstance(a, dict) and (str(a.get("kind") or "").lower() == "url" or a.get("url"))]
+    if url_atts and not regenerate:
+        for ua in url_atts:
+            if job is not None and job.cancelled.is_set():
+                return iter(())
+            u = str(ua.get("url") or ua.get("name") or "").strip()
+            if not u:
+                continue
+            write_search_io_event({
+                "layer": "url_attachment",
+                "phase": "read_page.request",
+                "tool_id": "read_page",
+                "url": u,
+            })
+            started = time.perf_counter()
+            content = ""
+            try:
+                # Call via the MCP tool worker (like the search tool itself does).
+                # This ensures correct python env, deps (selectolax etc), browser daemon, and built-in logging.
+                server_file = TOOLS_PATH / "mcp-web-search" / "mcp-server.py"
+                worker_payload = {
                     "tool_id": "read_page",
-                    "url": u,
-                })
-                started = time.perf_counter()
-                content = ""
+                    "arguments": {"url": u},
+                    "context": {"chat_id": str(chat.id) if chat else ""},
+                }
+
+                # Prefer the persistent worker session; fall back to a one-shot worker process.
                 try:
-                    # Call via the MCP tool worker (like the search tool itself does).
-                    # This ensures correct python env, deps (selectolax etc), browser daemon, and built-in logging.
-                    server_file = TOOLS_PATH / "mcp-web-search" / "mcp-server.py"
-                    worker_payload = {
-                        "tool_id": "read_page",
-                        "arguments": {"url": u},
-                        "context": {"chat_id": str(chat.id) if chat else ""},
-                    }
+                    from API.mcp import _get_worker_session
+                    session = _get_worker_session(server_file)
+                    envelope = session.request(
+                        "call",
+                        worker_payload,
+                        timeout_s=60,
+                    )
+                except Exception as worker_exc:
+                    logger.warning("Persistent worker call failed for read_page, falling back to one-shot: %s", worker_exc)
 
-                    # Prefer the persistent worker session; fall back to a one-shot worker process.
+                    # Fallback one-shot using the worker script.
+                    python_path = None
                     try:
-                        from API.mcp import _get_worker_session
-                        session = _get_worker_session(server_file)
-                        envelope = session.request(
-                            "call",
-                            worker_payload,
-                            timeout_s=60,
-                        )
-                    except Exception as worker_exc:
-                        logger.warning("Persistent worker call failed for read_page, falling back to one-shot: %s", worker_exc)
+                        from API.mcp import _get_worker_python
+                        python_path = _get_worker_python(server_file)
+                    except Exception:
+                        # Without a dedicated worker interpreter the current one is used below.
+                        pass
+                    if python_path is None:
+                        python_path = sys.executable
+                    import subprocess, json as _json
+                    req = _json.dumps(worker_payload, ensure_ascii=False)
+                    res = subprocess.run(
+                        [str(python_path), str(TOOLS_PATH.parent / "Services" / "tool_worker.py"), "call", str(server_file)],
+                        input=req,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        cwd=str(server_file.parent),
+                        env=tool_registry._venv_subprocess_env(Path(python_path)),
+                        timeout=60,
+                        check=False,
+                    )
 
-                        # Fallback one-shot using the worker script.
-                        python_path = None
+                    # The worker prints log lines and then one JSON envelope: take the last valid JSON line.
+                    stdout = (res.stdout or "").strip()
+                    envelope = None
+                    for line in reversed(stdout.splitlines()):
                         try:
-                            from API.mcp import _get_worker_python
-                            python_path = _get_worker_python(server_file)
+                            envelope = _json.loads(line)
+                            break
                         except Exception:
-                            # Without a dedicated worker interpreter the current one is used below.
-                            pass
-                        if python_path is None:
-                            python_path = sys.executable
-                        import subprocess, json as _json
-                        req = _json.dumps(worker_payload, ensure_ascii=False)
-                        res = subprocess.run(
-                            [str(python_path), str(TOOLS_PATH.parent / "Services" / "tool_worker.py"), "call", str(server_file)],
-                            input=req,
-                            capture_output=True,
-                            text=True,
-                            encoding="utf-8",
-                            cwd=str(server_file.parent),
-                            env=tool_registry._venv_subprocess_env(Path(python_path)),
-                            timeout=60,
-                            check=False,
-                        )
+                            # Not a JSON line (log output); keep looking further up.
+                            continue
+                    if not isinstance(envelope, dict) or not envelope.get("ok"):
+                        raise RuntimeError(f"Worker failed: {stdout[:300]} {res.stderr[:300]}")
+                    envelope = envelope.get("result") or envelope
 
-                        # The worker prints log lines and then one JSON envelope: take the last valid JSON line.
-                        stdout = (res.stdout or "").strip()
-                        envelope = None
-                        for line in reversed(stdout.splitlines()):
-                            try:
-                                envelope = _json.loads(line)
-                                break
-                            except Exception:
-                                # Not a JSON line (log output); keep looking further up.
-                                continue
-                        if not isinstance(envelope, dict) or not envelope.get("ok"):
-                            raise RuntimeError(f"Worker failed: {stdout[:300]} {res.stderr[:300]}")
-                        envelope = envelope.get("result") or envelope
-
-                    # Extract content from the read_page payload (same shape as mcp-server _call_read_page).
-                    if isinstance(envelope, dict):
-                        if "model_context" in envelope:
-                            content = envelope.get("model_context") or ""
-                        elif "result" in envelope and isinstance(envelope["result"], dict):
-                            content = envelope["result"].get("model_context") or ""
-                        else:
-                            content = str(envelope)
+                # Extract content from the read_page payload (same shape as mcp-server _call_read_page).
+                if isinstance(envelope, dict):
+                    if "model_context" in envelope:
+                        content = envelope.get("model_context") or ""
+                    elif "result" in envelope and isinstance(envelope["result"], dict):
+                        content = envelope["result"].get("model_context") or ""
                     else:
                         content = str(envelope)
+                else:
+                    content = str(envelope)
 
-                    # Log the result to the search IO log and to the tool IO log.
-                    elapsed = time.perf_counter() - started
-                    write_search_io_event({
-                        "layer": "url_attachment",
-                        "phase": "read_page.result",
-                        "tool_id": "read_page",
-                        "url": u,
-                        "result": {"model_context": (content or "")[:2000]},
-                        "elapsed_seconds": elapsed,
-                    })
-                    try:
-                        from API.mcp import log_search_tool_io
-                        log_search_tool_io(
-                            phase="result",
-                            tool_event={"tool_id": "read_page", "tool_name": "Read Page (URL attachment)"},
-                            arguments={"url": u},
-                            result=(content or "")[:1000],
-                            elapsed_seconds=elapsed,
-                        )
-                    except Exception:
-                        # Tool IO logging is diagnostic only and must not fail the attachment read.
-                        pass
+                # Log the result to the search IO log and to the tool IO log.
+                elapsed = time.perf_counter() - started
+                write_search_io_event({
+                    "layer": "url_attachment",
+                    "phase": "read_page.result",
+                    "tool_id": "read_page",
+                    "url": u,
+                    "result": {"model_context": (content or "")[:2000]},
+                    "elapsed_seconds": elapsed,
+                })
+                try:
+                    from API.mcp import log_search_tool_io
+                    log_search_tool_io(
+                        phase="result",
+                        tool_event={"tool_id": "read_page", "tool_name": "Read Page (URL attachment)"},
+                        arguments={"url": u},
+                        result=(content or "")[:1000],
+                        elapsed_seconds=elapsed,
+                    )
+                except Exception:
+                    # Tool IO logging is diagnostic only and must not fail the attachment read.
+                    pass
 
-                    # Save the result to Tools/user_files like the search tool itself does for read_page results.
-                    try:
-                        _save_url_read_result_to_user_files(u, content)
-                    except Exception as save_exc:
-                        logger.warning("Failed to persist read_page result to user_files for %s: %s", u, save_exc)
+                # Save the result to Tools/user_files like the search tool itself does for read_page results.
+                try:
+                    _save_url_read_result_to_user_files(u, content)
+                except Exception as save_exc:
+                    logger.warning("Failed to persist read_page result to user_files for %s: %s", u, save_exc)
 
-                    # Update the DB attachment so it gets injected into the prompt context via extracted_text.
-                    MessageAttachment.objects.filter(
-                        message=user_message_record,
-                        name=u,
-                        kind="url",
-                    ).update(extracted_text=content or "", extracted_text_ready=True)
-                except Exception as exc:
-                    # Report the failure to the model as the attachment's text instead of failing the request.
-                    logger.warning("Failed to read_page for URL attachment %s: %s", u, exc)
-                    write_search_io_event({
-                        "layer": "url_attachment",
-                        "phase": "read_page.error",
-                        "tool_id": "read_page",
-                        "url": u,
-                        "error": str(exc),
-                    })
-                    try:
-                        MessageAttachment.objects.filter(message=user_message_record, name=u, kind="url").update(
-                            extracted_text=f"Error: could not fetch page content: {exc}", extracted_text_ready=True
-                        )
-                    except Exception:
-                        # Recording the error text is best effort; the failure is already logged above.
-                        pass
+                # Update the DB attachment so it gets injected into the prompt context via extracted_text.
+                MessageAttachment.objects.filter(
+                    message=user_message_record,
+                    name=u,
+                    kind="url",
+                ).update(extracted_text=content or "", extracted_text_ready=True)
+            except Exception as exc:
+                # Report the failure to the model as the attachment's text instead of failing the request.
+                logger.warning("Failed to read_page for URL attachment %s: %s", u, exc)
+                write_search_io_event({
+                    "layer": "url_attachment",
+                    "phase": "read_page.error",
+                    "tool_id": "read_page",
+                    "url": u,
+                    "error": str(exc),
+                })
+                try:
+                    MessageAttachment.objects.filter(message=user_message_record, name=u, kind="url").update(
+                        extracted_text=f"Error: could not fetch page content: {exc}", extracted_text_ready=True
+                    )
+                except Exception:
+                    # Recording the error text is best effort; the failure is already logged above.
+                    pass
 
-        # Pre-create the assistant row so the client knows its ID up front
-        # and can target it for delete/regenerate without waiting for reload.
-        assistant_message_record = Message.objects.create(
+    # Pre-create the assistant row so the client knows its ID up front
+    # and can target it for delete/regenerate without waiting for reload.
+    assistant_message_record = record.assistant_message if record is not None else Message.objects.create(
+        chat=chat,
+        role="assistant",
+        content="",
+        llm_transcript=[],
+    )
+
+    if job is not None and job.cancelled.is_set():
+        return iter(())
+    generation_id = record.pk.hex if record is not None else uuid.uuid4().hex
+
+    # Deep Research bypasses the normal tool loop: it streams a dedicated research run instead.
+    if deep_research_requested:
+        current_attachments = _get_message_attachments(user_message_record)
+        research_topic, research_request_message = _build_deep_research_request_message(
+            llm_user_message or user_message,
+            current_attachments,
+            upload_manifests or [],
+            engine=engine,
+            model_info_payload=model_info_payload,
+        )
+        prepared_research = deep_research_service.prepare_research(
+            research_topic,
+            instructions=str(data.get("deep_research_instructions") or ""),
+            max_rounds=data.get("deep_research_max_rounds") or 6,
+        )
+
+        session_id = str(prepared_research.get("arguments", {}).get("session_id") or "")
+        stream = _stream_deep_research_response(
             chat=chat,
-            role="assistant",
-            content="",
-            llm_transcript=[],
+            assistant_message_record=assistant_message_record,
+            prepared_research=prepared_research,
+            engine=engine,
+            model_name=model_name,
+            request_message=research_request_message,
+            job=job,
         )
+        if job is not None:
+            return stream
 
-        # Deep Research bypasses the normal tool loop: it streams a dedicated research run instead.
-        if deep_research_requested:
-            current_attachments = _get_message_attachments(user_message_record)
-            research_topic, research_request_message = _build_deep_research_request_message(
-                llm_user_message or user_message,
-                current_attachments,
-                upload_manifests or [],
-                engine=engine,
-                model_info_payload=model_info_payload,
-            )
-            prepared_research = deep_research_service.prepare_research(
-                research_topic,
-                instructions=str(data.get("deep_research_instructions") or ""),
-                max_rounds=data.get("deep_research_max_rounds") or 6,
-            )
-
-            # Stream the research and expose the chat, message and research session ids in headers.
-            generation_id = uuid.uuid4().hex
-            response = StreamingHttpResponse(
-                _stream_deep_research_response(
-                    chat=chat,
-                    assistant_message_record=assistant_message_record,
-                    prepared_research=prepared_research,
-                    engine=engine,
-                    model_name=model_name,
-                    request_message=research_request_message,
-                ),
-                content_type="text/plain; charset=utf-8",
-            )
-            response["X-Chat-ID"] = str(chat.id)
-            if is_new_chat:
-                response["X-Chat-Title"] = quote(str(chat.title), safe="")
-            response["X-LLM-Engine"] = engine
-            response["X-User-Message-ID"] = str(user_message_record.id)
-            response["X-Assistant-Message-ID"] = str(assistant_message_record.id)
-            response["X-Generation-ID"] = generation_id
-            response["X-Deep-Research-Session-ID"] = str(
-                prepared_research.get("arguments", {}).get("session_id") or ""
-            )
-            return response
-
-        # Rebuild the message history expected by the selected backend.
-        llm_messages, compression_event = _build_chat_history(
-            chat,
-            user_message_record,
-            llm_user_message,
-            system_prompt,
-            engine,
-            model_name,
-            model_info_payload,
-            upload_manifests,
-            sandbox_enabled=sandbox_enabled,
-        )
-
-        # Build the final generation payload for the adapter layer.
-        external_tool_context = {}
-        _apply_command_tool_context(
-            external_tool_context,
-            command_plan,
-            instant_mode=instant_mode,
-        )
-        generate_kwargs = _build_generate_kwargs(
-            engine,
-            model_name,
-            llm_messages,
-            think_value,
-            think_level_value,
-            clean_options,
-            str(chat.id),
-            selected_tool_servers,
-            think_param_name=str(model_info_payload.get("think_param_name", "think") or "think"),
-            think_level_param_name=str(model_info_payload.get("think_level_param_name", "think_level") or "think_level"),
-            sync_operation_defaults=_build_lms_sync_operation_defaults(
-                engine,
-                model_info_payload,
-                think_value,
-                think_level_value,
-            ),
-            external_tool_context=external_tool_context,
-            instant_mode=instant_mode,
-        )
-
-        # Stream the model output and expose the chat, message and generation ids in response headers.
-        generation_id = uuid.uuid4().hex
-        response = StreamingHttpResponse(
-            _stream_chat_response(
-                engine,
-                generate_kwargs,
-                generation_id,
-                chat=chat,
-                assistant_message_record=assistant_message_record,
-                session_id=str(chat.id),
-                compression_event=compression_event,
-                model_info_payload=model_info_payload,
-                system_prompt=system_prompt,
-                current_user_message_id=user_message_record.id,
-            ),
-            content_type="text/plain; charset=utf-8",
-        )
+        response = StreamingHttpResponse(stream, content_type="text/plain; charset=utf-8")
         response["X-Chat-ID"] = str(chat.id)
         if is_new_chat:
             response["X-Chat-Title"] = quote(str(chat.title), safe="")
@@ -1318,14 +1464,74 @@ def chat_api(request):
         response["X-User-Message-ID"] = str(user_message_record.id)
         response["X-Assistant-Message-ID"] = str(assistant_message_record.id)
         response["X-Generation-ID"] = generation_id
+        response["X-Deep-Research-Session-ID"] = session_id
         return response
 
-    except ValueError as exc:
-        # Invalid input becomes a 400; anything unexpected is logged and reported as a 500.
-        return JsonResponse({"error": str(exc)}, status=400)
-    except Exception as exc:
-        logger.exception("Unhandled exception in chat_api")
-        return JsonResponse({"error": str(exc)}, status=500)
+    # Rebuild the message history expected by the selected backend.
+    llm_messages, compression_event = _build_chat_history(
+        chat,
+        user_message_record,
+        llm_user_message,
+        system_prompt,
+        engine,
+        model_name,
+        model_info_payload,
+        upload_manifests,
+        sandbox_enabled=sandbox_enabled,
+        limit_to_prior_turns=job is not None,
+    )
+
+    # Build the final generation payload for the adapter layer.
+    external_tool_context = {}
+    _apply_command_tool_context(
+        external_tool_context,
+        command_plan,
+        instant_mode=instant_mode,
+    )
+    generate_kwargs = _build_generate_kwargs(
+        engine,
+        model_name,
+        llm_messages,
+        think_value,
+        think_level_value,
+        clean_options,
+        str(chat.id),
+        selected_tool_servers,
+        think_param_name=str(model_info_payload.get("think_param_name", "think") or "think"),
+        think_level_param_name=str(model_info_payload.get("think_level_param_name", "think_level") or "think_level"),
+        sync_operation_defaults=_build_lms_sync_operation_defaults(
+            engine,
+            model_info_payload,
+            think_value,
+            think_level_value,
+        ),
+        external_tool_context=external_tool_context,
+        instant_mode=instant_mode,
+    )
+
+    # Pass the same prepared generation to the background worker or plain-text response.
+    stream_args = {
+        "chat": chat,
+        "assistant_message_record": assistant_message_record,
+        "session_id": str(chat.id),
+        "compression_event": compression_event,
+        "model_info_payload": model_info_payload,
+        "system_prompt": system_prompt,
+        "current_user_message_id": user_message_record.id,
+    }
+    if job is not None:
+        return _stream_accepted_response(job, generate_kwargs, stream_args)
+
+    stream = _stream_chat_response(engine, generate_kwargs, generation_id, **stream_args)
+    response = StreamingHttpResponse(stream, content_type="text/plain; charset=utf-8")
+    response["X-Chat-ID"] = str(chat.id)
+    if is_new_chat:
+        response["X-Chat-Title"] = quote(str(chat.title), safe="")
+    response["X-LLM-Engine"] = engine
+    response["X-User-Message-ID"] = str(user_message_record.id)
+    response["X-Assistant-Message-ID"] = str(assistant_message_record.id)
+    response["X-Generation-ID"] = generation_id
+    return response
 
 
 # Message and chat management APIs
@@ -1859,8 +2065,11 @@ def delete_message_api(request, message_id):
         return JsonResponse({"error": "Invalid request method"}, status=405)
 
     try:
-        msg = Message.objects.get(id=message_id)
-        msg.delete()
+        with chat_generation.submission_lock, transaction.atomic():
+            msg = Message.objects.select_related("chat").get(id=message_id)
+            if _chat_has_pending_generation(msg.chat):
+                return JsonResponse({"error": "This chat has an active generation"}, status=409)
+            msg.delete()
         return JsonResponse({"ok": True})
     except Message.DoesNotExist:
         return JsonResponse({"error": "Message not found"}, status=404)
@@ -1879,8 +2088,10 @@ def edit_message_api(request, message_id):
         content = str(data.get("content", ""))
 
         # Validate the edit, drop every later message of the chat and save the new content atomically.
-        with transaction.atomic():
+        with chat_generation.submission_lock, transaction.atomic():
             message = Message.objects.select_related("chat").get(id=message_id)
+            if _chat_has_pending_generation(message.chat):
+                return JsonResponse({"error": "This chat has an active generation"}, status=409)
             if message.role != "user":
                 return JsonResponse({"error": "Only user messages can be edited"}, status=400)
             if not content.strip() and not message.attachments.exists() and not message.images.exists():
@@ -2004,6 +2215,8 @@ def delete_last_assistant_api(request, chat_id):
 
     try:
         chat = Chat.objects.get(id=chat_id)
+        if _chat_has_pending_generation(chat):
+            return JsonResponse({"error": "This chat has an active generation"}, status=409)
         messages = list(chat.messages.order_by("created_at"))
         if not messages:
             return JsonResponse({"error": "No messages"}, status=400)
@@ -2049,6 +2262,8 @@ def regenerate_chat_api(request, chat_id):
         engine, engine_error = _resolve_request_engine_or_response(request, data)
         if engine_error is not None:
             return engine_error
+        if "request_id" in data:
+            return _submit_chat_generation(data, engine, regenerate_chat_id=chat_id)
         raw_tool_ids = data.get("tool_server_ids") or data.get("tool_server_id") or data.get("tool_id") or []
         if isinstance(raw_tool_ids, str):
             raw_tool_ids = [raw_tool_ids] if raw_tool_ids.strip() else []
@@ -2061,6 +2276,8 @@ def regenerate_chat_api(request, chat_id):
             chat = Chat.objects.get(id=chat_id)
         except Chat.DoesNotExist:
             return JsonResponse({"error": "Chat not found"}, status=404)
+        if _chat_has_pending_generation(chat):
+            return JsonResponse({"error": "This chat has an active generation"}, status=409)
 
         # Find the user message to regenerate from: the requested one, or the last user message.
         target_id = data.get("user_message_id")
@@ -2224,8 +2441,14 @@ def delete_chat_api(request, chat_id):
         return JsonResponse({"error": "Invalid request method"}, status=405)
 
     try:
-        chat = Chat.objects.get(id=chat_id)
-        chat.delete()
+        with chat_generation.submission_lock, transaction.atomic():
+            chat = Chat.objects.get(id=chat_id)
+            pending = list(ChatGeneration.objects.filter(
+                user_message__chat=chat, status__in=chat_generation.ACTIVE_STATUSES,
+            ))
+            chat.delete()
+        for generation in pending:
+            chat_generation.cancel(generation)
         return JsonResponse({"ok": True})
     except Chat.DoesNotExist:
         return JsonResponse({"error": "Chat not found"}, status=404)
@@ -2259,10 +2482,16 @@ def load_chat_api(request, chat_id):
     try:
         # Serialize the messages without attachment bytes (those are fetched on demand).
         chat = Chat.objects.get(id=chat_id)
-        messages = chat.messages.order_by("created_at", "id").prefetch_related("attachments", "images")
+        messages = chat.messages.order_by("created_at", "id").select_related("generation").prefetch_related(
+            "attachments", "images",
+        )
         message_records = list(messages)
         payload = [_serialize_message(message, include_attachment_data=False) for message in message_records]
         payload_by_id = {item["id"]: item for item in payload}
+        for message in message_records:
+            generation = getattr(message, "generation", None)
+            if generation is not None:
+                payload_by_id[message.id]["generation"] = _generation_payload(generation)
 
         # Attach navigation links to the messages where this chat branches into or out of another chat.
         for branch in chat.outgoing_branches.select_related("child_chat").all():

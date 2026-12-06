@@ -18,9 +18,10 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from django.http import JsonResponse, StreamingHttpResponse
+from django.db.models import Q
 from django.utils import timezone
 
 from API import llm_api, mcp as tool_registry
@@ -32,6 +33,7 @@ from Apps.Data.openai_presets import get_openai_preset_payload
 from Apps.Data.google_genai_presets import get_google_genai_preset_payload
 from Apps.Data.models import (
     Chat,
+    ChatGeneration,
     Message,
     MessageAttachment,
     MessageAttachmentKind,
@@ -48,6 +50,9 @@ from Settings import skills as skills_config
 from Tools.system_prompts import get_system_prompt, is_instant_generation
 
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from Apps.UI.chat_generation import ChatJob
 
 
 # Make the Tools directory importable so the context_compression package below resolves.
@@ -3338,6 +3343,7 @@ def _build_manual_compression_event(
     draft_text: str = "",
     exclude_message_ids: set[int | str] | None = None,
     summarize_with_model_enabled: bool = True,
+    history_end: Message | None = None,
 ) -> dict[str, Any] | None:
     # Ratio measured on the last generation of this chat, used to refine the token estimates.
     observed_chars_per_token: float | None = None
@@ -3380,6 +3386,8 @@ def _build_manual_compression_event(
     selected_history: list[list[dict[str, Any]]] = []
     overflow_entries: list[dict[str, Any]] = []
     history_qs = chat.messages.prefetch_related("attachments", "images")
+    if history_end is not None:
+        history_qs = _messages_before(history_qs, history_end)
     excluded_ids = {
         str(value)
         for value in (exclude_message_ids or set())
@@ -3649,17 +3657,21 @@ def _build_stateless_compression_event(
     }
 
 
+# Bound a history query to messages written before the selected turn.
+def _messages_before(messages, end: Message):
+    return messages.filter(Q(created_at__lt=end.created_at) | Q(created_at=end.created_at, id__lt=end.id))
+
+
 # Collect the most recent user messages of a chat (newest first, excluding one message id), each
 # truncated to 1200 characters.
-def _collect_recent_user_messages(chat: Chat, exclude_message_id: int) -> list[str]:
-    messages = (
-        chat.messages
-        .filter(role="user")
-        .exclude(id=exclude_message_id)
-        .order_by("-created_at", "-id")[:LLM_HISTORY_COMPRESSION_RECENT_USER_MESSAGES]
-    )
+def _collect_recent_user_messages(
+    chat: Chat, exclude_message_id: int, *, history_end: Message | None = None,
+) -> list[str]:
+    messages = chat.messages.filter(role="user").exclude(id=exclude_message_id)
+    if history_end is not None:
+        messages = _messages_before(messages, history_end)
     result: list[str] = []
-    for message in messages:
+    for message in messages.order_by("-created_at", "-id")[:LLM_HISTORY_COMPRESSION_RECENT_USER_MESSAGES]:
         text = _strip_llm_control_tokens(str(message.content or "")).strip()
         if text:
             result.append(text[:1200])
@@ -3729,6 +3741,7 @@ def _build_chat_history(
     model_info_payload: dict[str, Any] | None = None,
     upload_manifests: list[dict[str, Any]] | None = None,
     sandbox_enabled: bool = False,
+    limit_to_prior_turns: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     llm_messages: list[dict[str, Any]] = []
     supported_media_kinds = _supported_model_media_kinds(engine, model_info_payload)
@@ -3792,12 +3805,10 @@ def _build_chat_history(
     used_history_chars = len(str(system_prompt or "")) + _estimate_llm_entry_chars(current_entry)
     selected_history: list[list[dict[str, Any]]] = []
     overflow_entries: list[dict[str, Any]] = []
-    history_records = list((
-        chat.messages
-        .exclude(id=user_message_record.id)
-        .prefetch_related("attachments", "images")
-        .order_by("-created_at", "-id")[:LLM_HISTORY_MAX_MESSAGES]
-    ))
+    history = chat.messages.exclude(id=user_message_record.id).prefetch_related("attachments", "images")
+    if limit_to_prior_turns:
+        history = _messages_before(history, user_message_record)
+    history_records = list(history.order_by("-created_at", "-id")[:LLM_HISTORY_MAX_MESSAGES])
     for index, historical_message in enumerate(history_records):
         entries = _build_llm_history_entries(
             historical_message,
@@ -3857,7 +3868,9 @@ def _build_chat_history(
     # Summarize the overflow (with the model when possible), inject the summary as a system
     # message and report it as a compression event.
     if overflow_entries and compression.enabled:
-        recent_user_messages = _collect_recent_user_messages(chat, user_message_record.id)
+        recent_user_messages = _collect_recent_user_messages(
+            chat, user_message_record.id, history_end=user_message_record if limit_to_prior_turns else None,
+        )
         direct_user_directives = _collect_direct_user_directives(chat, user_message_record.id)
         try:
             summary_text, _summary_payload = build_structured_history_summary(
@@ -4530,12 +4543,15 @@ def _stream_chat_response(
     system_prompt: str = "",
     current_user_message_id: int | str | None = None,
     persist_messages: bool = True,
+    job: ChatJob | None = None,
 ):
     # Output buffers and flags of the running stream: visible text, reasoning, the structured
     # transcript, the last reported token usage, and whether a <think> block is currently open.
     visible_parts: list[str] = []
     thinking_parts: list[str] = []
     transcript_entries: list[dict[str, Any]] = []
+    recorded_visible_parts = 0
+    recorded_thinking_parts = 0
     usage_snapshot: dict[str, Any] = {}
     is_thinking = False
     failed = False
@@ -4562,6 +4578,22 @@ def _stream_chat_response(
     last_snapshot_at = 0.0
     last_snapshot_chars = 0
     stream_compression_applied = isinstance(compression_event, dict)
+
+    # Keep chunks from the unfinished model round alongside the canonical transcripts of earlier rounds.
+    def build_transcript_snapshot(visible_content: str, thinking_content: str) -> list[dict[str, Any]]:
+        if job is None:
+            return _build_streaming_assistant_transcript(
+                transcript_entries, visible_content=visible_content, thinking_content=thinking_content,
+            )
+        entries = _copy_transcript_entries_for_storage(transcript_entries)
+        pending_content = _strip_llm_control_tokens("".join(visible_parts[recorded_visible_parts:])).strip()
+        pending_thinking = _strip_llm_control_tokens("".join(thinking_parts[recorded_thinking_parts:])).strip()
+        if pending_content or pending_thinking:
+            draft = {"role": "assistant", "content": pending_content}
+            if pending_thinking:
+                draft["thinking"] = pending_thinking
+            entries.append(draft)
+        return entries
 
     # Return current in-flight assistant text for compression estimates.
     def current_stream_context_text() -> str:
@@ -4593,11 +4625,7 @@ def _stream_chat_response(
         # Build the transcript as it would be stored now and measure its text size.
         visible_content = _strip_llm_control_tokens("".join(visible_parts)).strip()
         thinking_content = _strip_llm_control_tokens("".join(thinking_parts)).strip()
-        transcript_snapshot = _build_streaming_assistant_transcript(
-            transcript_entries,
-            visible_content=visible_content,
-            thinking_content=thinking_content,
-        )
+        transcript_snapshot = build_transcript_snapshot(visible_content, thinking_content)
         snapshot_chars = len(visible_content) + len(thinking_content) + sum(
             len(str(entry.get("content") or "")) + len(str(entry.get("thinking") or ""))
             for entry in transcript_snapshot
@@ -4618,10 +4646,13 @@ def _stream_chat_response(
 
         # A failed snapshot must not interrupt the stream; the final save happens at the end.
         try:
-            assistant_message_record.content = visible_content
-            assistant_message_record.llm_transcript = transcript_snapshot
-            assistant_message_record.save(update_fields=["content", "llm_transcript"])
-            Chat.objects.filter(pk=chat.pk).update(updated_at=timezone.now())
+            if job is not None:
+                job.save_checkpoint(visible_content, transcript_snapshot)
+            else:
+                assistant_message_record.content = visible_content
+                assistant_message_record.llm_transcript = transcript_snapshot
+                assistant_message_record.save(update_fields=["content", "llm_transcript"])
+                Chat.objects.filter(pk=chat.pk).update(updated_at=timezone.now())
             last_snapshot_at = now
             last_snapshot_chars = snapshot_chars
         except Exception:
@@ -4662,6 +4693,7 @@ def _stream_chat_response(
             force=False,
             exclude_message_ids=excluded_message_ids,
             summarize_with_model_enabled=False,
+            history_end=job.record.user_message if job is not None else None,
         )
         if not event:
             return ""
@@ -4672,17 +4704,17 @@ def _stream_chat_response(
             arguments["auto_trigger"] = trigger
             arguments["streaming"] = True
             arguments["restart_generation"] = True
-        Message.objects.create(
-            chat=chat,
-            role="assistant",
-            content="",
-            llm_transcript=[event],
-        )
         stream_compression_applied = True
-        try:
-            llm_api.abort_generation(engine)
-        except Exception:
-            logger.exception("Failed to abort generation after streaming compression")
+        if job is not None:
+            job.compression = event
+            transcript_entries.insert(0, event)
+            persist_stream_snapshot(force=True)
+        else:
+            Message.objects.create(chat=chat, role="assistant", content="", llm_transcript=[event])
+            try:
+                llm_api.abort_generation(engine, generation_id=generation_id)
+            except Exception:
+                logger.exception("Failed to abort generation after streaming compression")
         restart_after_stream_compression = True
         return _serialize_context_compression_marker(event)
 
@@ -4705,9 +4737,11 @@ def _stream_chat_response(
 
     # Register this generation as the active one (for abort requests) and hand its id to the tools.
     tracking_id = str(session_id or (chat.id if chat is not None else "") or "")
+    response_iterator = None
     try:
         with _generation_state_lock:
-            _active_generation_id_by_engine[str(engine)] = str(generation_id or "")
+            if job is None:
+                _active_generation_id_by_engine[str(engine)] = str(generation_id or "")
             if tracking_id:
                 _active_generation_id_by_chat_id[tracking_id] = str(generation_id or "")
         tool_context = generate_kwargs.get("tool_context")
@@ -4721,8 +4755,12 @@ def _stream_chat_response(
         # Consume the adapter's chunks. Dict chunks carry tool progress, transcript entries, tool
         # results or tool calls; every other chunk carries reasoning and visible text.
         llm_api.prepare_runtime(engine)
+        if job is not None and job.cancelled.is_set():
+            return
         response_iterator = llm_api.generate(**generate_kwargs)
         for chunk in response_iterator:
+            if job is not None and job.cancelled.is_set():
+                break
             if isinstance(chunk, dict) and isinstance(chunk.get("tool_progress"), dict):
                 if is_thinking:
                     is_thinking = False
@@ -4739,6 +4777,11 @@ def _stream_chat_response(
                     if not emit_thinking and transcript_message.get("thinking"):
                         transcript_message = {**transcript_message}
                         transcript_message.pop("thinking", None)
+                    if transcript_message.get("role") == "assistant":
+                        if transcript_message.get("content"):
+                            recorded_visible_parts = len(visible_parts)
+                        if transcript_message.get("thinking"):
+                            recorded_thinking_parts = len(thinking_parts)
                     transcript_entries.append(transcript_message)
                     persist_stream_snapshot()
                     transcript_trigger = ""
@@ -4763,7 +4806,7 @@ def _stream_chat_response(
                 tool_message = chunk["tool_result"]
                 if isinstance(tool_message, dict):
                     transcript_entries.append(tool_message)
-                    persist_stream_snapshot()
+                    persist_stream_snapshot(force=job is not None)
                     alias = str(tool_message.get("alias") or tool_message.get("tool_id") or tool_message.get("name") or "")
                     content = str(tool_message.get("content") or "")
                     tool_ui = tool_message.get("tool_ui") if isinstance(tool_message.get("tool_ui"), dict) else None
@@ -4893,10 +4936,22 @@ def _stream_chat_response(
             logger.warning("Error during streaming generation: %s", formatted_error)
         else:
             logger.exception("Error during streaming generation")
-        if is_thinking:
-            yield "\n</think>\n"
-        yield f"\n[Error during generation: {formatted_error}]"
+        if job is not None:
+            job.error = formatted_error or type(exc).__name__
+        else:
+            if is_thinking:
+                is_thinking = False
+                yield "\n</think>\n"
+            yield f"\n[Error during generation: {formatted_error}]"
     finally:
+        close_iterator = getattr(response_iterator, "close", None)
+        if close_iterator is not None:
+            try:
+                close_iterator()
+            except Exception:
+                # Iterator cleanup must not prevent the final snapshot from being saved.
+                logger.exception("Failed to close the engine response iterator")
+
         # Unregister this generation, unless a newer one has already replaced it.
         with _generation_state_lock:
             active_id = str(_active_generation_id_by_engine.get(str(engine)) or "")
@@ -4906,9 +4961,6 @@ def _stream_chat_response(
                 chat_active_id = str(_active_generation_id_by_chat_id.get(tracking_id) or "")
                 if chat_active_id == str(generation_id or ""):
                     _active_generation_id_by_chat_id.pop(tracking_id, None)
-        if is_thinking:
-            yield "\n</think>\n"
-
         # Inspect the transcript to decide whether the reply contains anything worth saving, and
         # reuse its assistant text when no text was streamed directly.
         visible_content = _strip_llm_control_tokens("".join(visible_parts)).strip()
@@ -4939,15 +4991,13 @@ def _stream_chat_response(
         if not visible_content and transcript_assistant_visible_parts:
             visible_content = _strip_llm_control_tokens("".join(transcript_assistant_visible_parts)).strip()
 
-        transcript_entries = _build_streaming_assistant_transcript(
-            transcript_entries,
-            visible_content=visible_content,
-            thinking_content=thinking_content,
-        )
+        transcript_entries = build_transcript_snapshot(visible_content, thinking_content)
 
         # Final save of the assistant message, or removal of the placeholder when nothing was produced.
         should_persist_message = bool(visible_content or thinking_content or transcript_has_renderable_payload)
-        if persist_messages and assistant_message_record is not None and chat is not None:
+        if job is not None:
+            job.result = visible_content, transcript_entries
+        elif persist_messages and assistant_message_record is not None and chat is not None:
             if should_persist_message:
                 assistant_message_record.content = visible_content
                 assistant_message_record.llm_transcript = transcript_entries
@@ -4983,6 +5033,8 @@ def _stream_chat_response(
             f"visible_chars={len(visible_content)}, "
             f"transcript_entries={len(transcript_entries)}"
         )
+    if is_thinking:
+        yield "\n</think>\n"
 
 
 # API views
@@ -5566,7 +5618,10 @@ def context_compress_api(request):
         # A chat that is still generating must not be compressed (409).
         with _generation_state_lock:
             active_generation_id = str(_active_generation_id_by_chat_id.get(str(chat.id)) or "")
-        if active_generation_id:
+        if active_generation_id or ChatGeneration.objects.filter(
+            user_message__chat=chat,
+            status__in=(ChatGeneration.Status.QUEUED, ChatGeneration.Status.RUNNING),
+        ).exists():
             return JsonResponse({
                 "ok": True,
                 "applied": False,

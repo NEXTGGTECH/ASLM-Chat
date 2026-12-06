@@ -77,11 +77,8 @@ $(function initChatApp() {
   chatController.refreshContextUsageNow();
   chatController.startContextUsagePolling();
 
-  // Restore a preloaded chat when the page was opened on /chat/<id>/.
-  const preloadChatId = context.dom.$body.data('preload-chat');
-  if (preloadChatId) {
-    chatController.loadChat(preloadChatId, false);
-  }
+  // Reopen the last chat when the WebView is navigated back to the module root.
+  void chatController.restoreOpenChat(context.dom.$body.data('preload-chat'));
 
   // Prime the engine state and load the initial model list.
   parametersUi.updateAvailableToolServers(context.state.defaultAvailableToolServers);

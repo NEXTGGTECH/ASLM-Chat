@@ -13,6 +13,7 @@ import urllib.request
 from typing import Any
 
 from API import mcp as tool_registry
+from API.generation_cancellation import CancellationSignal
 from Settings import settings
 from Settings.proxy_policy import urlopen_with_loopback_bypass
 
@@ -20,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 # Process-wide abort flag: set by abort_generation, cleared when a new generation starts and checked
 # while a response is streamed.
-_abort_event = threading.Event()
+_abort_event = CancellationSignal()
 
 # Cache of companion model catalogs by URL, guarded by its lock because requests run on several threads.
 _metadata_cache_lock = threading.Lock()

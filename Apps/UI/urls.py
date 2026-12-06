@@ -13,6 +13,8 @@ urlpatterns = [
 
     # Chat APIs.
     path("api/chat/", views.chat_api, name="chat_api"),
+    path("api/chat/generations/<uuid:generation_id>/", views.chat_generation_api, name="chat_generation_api"),
+    path("api/chat/generations/<uuid:generation_id>/events/", views.chat_generation_events_api, name="chat_generation_events_api"),
     path("api/uploads/", views.upload_files_api, name="uploads_api"),
     path("api/uploads/<str:file_id>/content/", views.uploaded_file_content_api, name="uploaded_file_content_api"),
     path("api/deep-research/control/", views.deep_research_control_api, name="deep_research_control_api"),

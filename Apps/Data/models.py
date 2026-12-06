@@ -51,6 +51,25 @@ class Message(models.Model):
         return f"{self.role}: {self.content[:50]}"
 
 
+# Store the outcome of an accepted turn independently of its assistant transcript.
+class ChatGeneration(models.Model):
+    # Distinguish unfinished work from outcomes that can be shown after a reload.
+    class Status(models.TextChoices):
+        QUEUED = "queued", "Queued"
+        RUNNING = "running", "Running"
+        COMPLETED = "completed", "Completed"
+        FAILED = "failed", "Failed"
+        CANCELLED = "cancelled", "Cancelled"
+        INTERRUPTED = "interrupted", "Interrupted"
+
+    id = models.UUIDField(primary_key=True, editable=False)
+    assistant_message = models.OneToOneField(Message, on_delete=models.CASCADE, related_name="generation")
+    user_message = models.ForeignKey(Message, on_delete=models.CASCADE, related_name="reply_generations")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.QUEUED)
+    error = models.TextField(blank=True, default="")
+    research_session_id = models.CharField(max_length=96, blank=True, default="")
+
+
 # Link one copied conversation branch to the exact messages where it diverged.
 class ChatBranch(models.Model):
     # The original chat and the message where it diverged, and the copied chat with the copy of that message.

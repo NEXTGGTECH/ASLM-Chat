@@ -3933,6 +3933,12 @@
   line-height: 1;
 }
 
+.msg-generation-error {
+  color: var(--c-error);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .msg.user.is-queued .msg-bubble:not(.msg-bubble--attachments) {
   border: 1px dashed var(--c-border-strong);
   opacity: 0.9;

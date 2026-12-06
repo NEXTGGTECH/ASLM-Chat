@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from threading import Event
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 from django.urls import reverse
 
-from Apps.Data.models import Chat
+from Apps.Data.models import Chat, ChatGeneration
 from Apps.Tests.fakes.ollama_server import ollama_server  # noqa: F401 - registers the fixture
 
 
@@ -138,3 +140,71 @@ def test_chat_api_streams_error_when_engine_unreachable(chat_backend):
     assert response.status_code == 200
     body = b"".join(response.streaming_content).decode("utf-8")
     assert "rror" in body or "error" in body.lower()
+
+
+# Verify that a committed turn survives a closed stream and retains an engine error after partial output.
+@pytest.mark.django_db(transaction=True)
+def test_accepted_turn_persists_partial_output_and_error_after_disconnect(isolated_settings):
+    from django.test import Client
+
+    from Apps.UI import views
+    from Settings import settings
+
+    settings.save_settings({"ollama-service": True, "generate-chat-titles": False}, sync_tool_configs=False)
+    release_engine = Event()
+
+    # Keep the engine running while the first subscriber disconnects.
+    def generate(**_kwargs):
+        yield {"message": {"content": "Earlier round. "}}
+        yield {"transcript_message": {"role": "assistant", "content": "Earlier round."}}
+        yield {"message": {"content": "Partial answer"}}
+        if not release_engine.wait(5):
+            raise TimeoutError("The test did not release the engine")
+        raise RuntimeError("Engine stopped unexpectedly")
+
+    with (
+        patch.object(views, "_resolve_tool_servers", return_value=[]),
+        patch.object(views, "_build_model_info_payload", return_value={}),
+        patch.object(views, "_sync_runtime_model_metadata"),
+        patch.object(views.llm_api, "prepare_runtime"),
+        patch.object(views.llm_api, "generate", side_effect=generate),
+        patch("Apps.API.views._build_manual_compression_event", return_value=None),
+    ):
+        payload = {
+            "request_id": str(uuid4()), "message": "Test message", "engine": "ollama-service", "model": "probe",
+        }
+        accepted = _post_chat(payload)
+        assert accepted.status_code == 202
+        ack = accepted.json()
+        assert _post_chat(payload).json()["chat_id"] == ack["chat_id"]
+        assert Chat.objects.count() == 1
+        event_url = reverse("chat_generation_events_api", args=[ack["generation"]["id"]])
+        subscription = Client().get(event_url)
+
+        try:
+            for raw in subscription.streaming_content:
+                event = json.loads(raw)
+                if event.get("text", "").endswith("Partial answer"):
+                    break
+            else:
+                pytest.fail("The first subscriber did not see the partial answer")
+        finally:
+            subscription.close()
+            release_engine.set()
+
+        resumed = Client().get(event_url, {"after": event["cursor"]})
+        try:
+            end = [json.loads(raw) for raw in resumed.streaming_content][-1]
+        finally:
+            resumed.close()
+
+    assert end["status"] == "failed"
+    assert end["message"]["content"] == "Earlier round. Partial answer"
+    assert [segment["content"] for segment in end["message"]["activity_segments"]] == [
+        "Earlier round.", "Partial answer",
+    ]
+    assert end["generation"]["error"] == "Engine stopped unexpectedly"
+    record = ChatGeneration.objects.get(pk=ack["generation"]["id"])
+    assert record.status == ChatGeneration.Status.FAILED
+    assert record.assistant_message.content == "Earlier round. Partial answer"
+    assert record.error == "Engine stopped unexpectedly"

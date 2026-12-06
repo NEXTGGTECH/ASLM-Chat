@@ -214,7 +214,7 @@ export function createMessagesUi(context, dependencies) {
     dom.$messagesInner.find('.msg-regen-btn').hide();
 
     const $lastAssistant = dom.$messagesInner.find('.msg.assistant').last();
-    if (!$lastAssistant.length) {
+    if (!$lastAssistant.length || state.isChatGenerating) {
       return;
     }
 
@@ -7605,9 +7605,6 @@ export function createMessagesUi(context, dependencies) {
     const isUser = role === 'user';
     const label = isUser ? 'You' : 'ASLM';
     const timeStr = timeNow(timestamp);
-    const queuedBadge = isUser && viewOptions.queued
-      ? '<span class="msg-status-pill">Queued</span>'
-      : '';
     const messageKey = viewOptions.messageKey || '';
     const messageId = viewOptions.messageId || '';
 
@@ -7627,7 +7624,7 @@ export function createMessagesUi(context, dependencies) {
       ? normalizeTrailingSharedFileShorthandSegments(viewOptions.activitySegments)
       : [];
 
-    if (!isUser && isCompressionOnlyActivitySegments(normalizedActivitySegments)) {
+    if (!isUser && !viewOptions.generation && isCompressionOnlyActivitySegments(normalizedActivitySegments)) {
       const markerHtml = normalizedActivitySegments
         .map(function renderMarker(segment, index) {
           return renderCompressionContextCard(segment, index);
@@ -7657,7 +7654,6 @@ export function createMessagesUi(context, dependencies) {
           <div class="msg-meta">
             <span>${label}</span>
             <span>${timeStr}</span>
-            ${queuedBadge}
           </div>
           ${!isUser ? '<div class="msg-activity-stream" style="display:none;"></div>' : ''}
           <div class="msg-bubble${userBubbleAttachmentClass}">${attachmentsHtml}</div>
@@ -7681,15 +7677,15 @@ export function createMessagesUi(context, dependencies) {
         $bubble.append(buildUserTextSpan(text));
       }
       $bubble.data('attachments', attachments || []);
-    } else if (normalizedActivitySegments.length > 0) {
-      $row.find('.msg-bubble').attr('data-raw', text);
-      renderActivityTimeline($row, normalizedActivitySegments, {
-        rawText: text,
-        reasoningMode: viewOptions.reasoningMode === true,
-        trustThoughtSegments: viewOptions.reasoningMode === true || hasReasoningMarker(text)
-      });
+      if (viewOptions.queued) {
+        setQueuedMessageState($row, true);
+      }
     } else {
-      renderMessageHtml($row, text);
+      renderStoredAssistant($row, {
+        content: text,
+        activity_segments: normalizedActivitySegments,
+        reasoning_mode: viewOptions.reasoningMode
+      }, viewOptions.generation);
     }
 
     return $row;
@@ -7748,7 +7744,7 @@ export function createMessagesUi(context, dependencies) {
 
     if (queued) {
       if (!$badge.length) {
-        $badge = $('<span class="msg-status-pill">Queued</span>');
+        $badge = $('<span class="msg-status-pill">').text(t('messages.generationQueued'));
         $meta.append($badge);
       }
     } else {
@@ -7756,33 +7752,48 @@ export function createMessagesUi(context, dependencies) {
     }
   }
 
-  // Append a temporary assistant typing row.
-  function appendTyping(timestamp) {
-    const timeStr = timeNow(timestamp);
-    const startedAt = timestamp ? new Date(timestamp).getTime() : Date.now();
-    const $row = $(`
-      <div class="msg assistant">
-        <div class="msg-avatar">A</div>
-        <div class="msg-body">
-          <div class="msg-meta">
-            <span>ASLM</span>
-            <span>${timeStr}</span>
-          </div>
-          <div class="msg-activity-stream" style="display:none;"></div>
-          <div class="msg-bubble">
-            <div class="typing-indicator">
-              <div class="typing-dot"></div>
-              <div class="typing-dot"></div>
-              <div class="typing-dot"></div>
-            </div>
-          </div>
-        </div>
-      </div>
-    `);
+  // Render a persisted answer and its outcome on the row already used by the live stream.
+  function renderStoredAssistant($row, message, generation) {
+    const text = message.content || '';
+    const status = generation?.status;
+    const pending = status === 'queued' || status === 'running';
+    const segments = normalizeTrailingSharedFileShorthandSegments(message.activity_segments || []);
+    clearSearchBatchHold($row);
+    clearPreToolTextHold($row);
+    clearStreamingTextReveal($row);
+    $row.find('.msg-generation-error, .msg-generation-status').remove();
 
-    $row.data('responseStartedAt', Number.isFinite(startedAt) ? startedAt : Date.now());
-    dom.$messagesInner.append($row);
-    return $row;
+    if (segments.length) {
+      $row.find('.msg-bubble').attr('data-raw', text);
+      renderActivityTimeline($row, segments, {
+        rawText: text,
+        reasoningMode: message.reasoning_mode === true,
+        trustThoughtSegments: message.reasoning_mode === true || hasReasoningMarker(text)
+      });
+    } else if (pending && !text) {
+      const $indicator = $('<div class="typing-indicator" aria-hidden="true">')
+        .append('<div class="typing-dot"></div><div class="typing-dot"></div><div class="typing-dot"></div>');
+      $row.find('.msg-bubble').empty().append($indicator);
+      $row.data('responseStartedAt', Date.now());
+    } else {
+      renderMessageHtml($row, text);
+    }
+
+    const statusKeys = {
+      cancelled: 'messages.generationStopped',
+      failed: 'messages.generationFailed',
+      interrupted: 'messages.generationInterrupted'
+    };
+    if (Object.hasOwn(statusKeys, status)) {
+      $row.find('.msg-meta').append(
+        $('<span class="msg-status-pill msg-generation-status">').text(t(statusKeys[status]))
+      );
+    }
+    if (generation?.error) {
+      $row.find('.msg-bubble').after($('<div class="msg-generation-error">').text(generation.error));
+    }
+    $row.find('.msg-actions').toggle(!pending);
+    syncMessageSourcesButton($row);
   }
 
 
@@ -8375,7 +8386,6 @@ export function createMessagesUi(context, dependencies) {
     appendMessage,
     appendMessages,
     appendCompressionPending,
-    appendTyping,
     configureMarkdown,
     copyCodeBlock,
     setCodeBlockView,
@@ -8383,6 +8393,7 @@ export function createMessagesUi(context, dependencies) {
     openToolInspectorFromCard,
     renderMessageHtml,
     renderMessageStream,
+    renderStoredAssistant,
     removeCompressionPending,
     revealSharedFile,
     scrollBottom,
