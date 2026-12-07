@@ -1,7 +1,7 @@
 // Copyright NEXTGGTECH. Elastic License 2.0.
 
 import { postJson } from '../main/api.js';
-import { escHtml, escapeAttributeValue, markdownToPlainText, timeNow } from '../main/utils.js';
+import { escHtml, escapeAttributeValue, formatMessageTimestamp, markdownToPlainText } from '../main/utils.js';
 import {
   addCitationSource,
   addSegmentCitationSources,
@@ -7622,7 +7622,7 @@ export function createMessagesUi(context, dependencies) {
     const viewOptions = options || {};
     const isUser = role === 'user';
     const label = isUser ? 'You' : 'ASLM';
-    const timeStr = timeNow(timestamp, !isUser);
+    const timeStr = formatMessageTimestamp(timestamp);
     const messageKey = viewOptions.messageKey || '';
     const messageId = viewOptions.messageId || '';
 
@@ -7667,7 +7667,6 @@ export function createMessagesUi(context, dependencies) {
 
     const $row = $(`
       <div class="msg ${role}${viewOptions.queued ? ' is-queued' : ''}" data-message-key="${escapeAttributeValue(messageKey)}"${messageId ? ` data-message-id="${messageId}"` : ''}>
-        <div class="msg-avatar">${isUser ? 'U' : 'A'}</div>
         <div class="msg-body">
           <div class="msg-meta">
             <span class="msg-author">${label}</span>
@@ -7778,7 +7777,7 @@ export function createMessagesUi(context, dependencies) {
     const label = ['ASLM', message.engine_label || message.engine, message.model].filter(Boolean).join(' / ');
     $meta.children('.msg-author').text(label);
     if (message.created_at) {
-      $meta.children('.msg-time').text(timeNow(message.created_at, true));
+      $meta.children('.msg-time').text(formatMessageTimestamp(message.created_at));
     }
   }
 

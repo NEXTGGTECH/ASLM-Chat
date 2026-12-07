@@ -1,7 +1,6 @@
 // Copyright NEXTGGTECH. Elastic License 2.0.
 
 import { THINK_PARAMETER_KEYS } from './constants.js';
-import { intlLocaleTag } from './i18n.js';
 
 // JSON helpers.
 // Parse one JSON payload embedded in a script tag.
@@ -101,22 +100,19 @@ export function isLocalHostname(hostname) {
 
 
 // Formatting helpers.
-// Format an assistant timestamp with the local date when the message predates today.
-export function timeNow(dateInput, includePastDate = false) {
+// Format a message timestamp and include the date when it falls outside the current local day.
+export function formatMessageTimestamp(dateInput) {
   const now = new Date();
   const date = dateInput ? new Date(dateInput) : now;
-  if (includePastDate) {
-    const hours = String(date.getHours()).padStart(2, '0');
-    const minutes = String(date.getMinutes()).padStart(2, '0');
-    const time = `${hours}:${minutes}`;
-    if (date.toDateString() === now.toDateString()) {
-      return time;
-    }
-    const day = String(date.getDate()).padStart(2, '0');
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    return `${time} ${day}.${month}.${date.getFullYear()}`;
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  const time = `${hours}:${minutes}`;
+  if (date.toDateString() === now.toDateString()) {
+    return time;
   }
-  return date.toLocaleTimeString(intlLocaleTag(), { hour: '2-digit', minute: '2-digit' });
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  return `${time} ${day}.${month}.${date.getFullYear()}`;
 }
 
 // Escape plain text for HTML content.
