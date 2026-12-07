@@ -24,19 +24,6 @@ def _get_browser_mod():
     return _browser_mod
 
 
-# Counter for logging published portal frames; it is reset whenever a portal session starts.
-_PORTAL_FRAME_PUBLISH_LOG_COUNTER = 0
-
-
-# Browser portal debug logging is intentionally disabled.
-def append_browser_portal_debug_event(
-    context: dict[str, Any] | None,
-    event: str,
-    **fields: Any,
-) -> None:
-    return None
-
-
 # Frames and status
 
 # Map a tool result string to a portal UI status (done, failed, waiting): "Error:" and "Tool execution
@@ -108,12 +95,9 @@ def browser_portal_state_path(context: dict[str, Any] | None = None) -> Path:
     return browser_portal_root(context) / "state.json"
 
 
-# Reset portal session files and write initial waiting state; return new session_id. Counters and the
-# cached a11y bundle are cleared, leftover queued events are deleted and the deadline is set from the
-# timeout (at least one second).
+# Reset portal session files and the cached a11y bundle. Return the new session id after writing
+# the waiting state with a deadline based on the timeout.
 def reset_browser_portal_state(context: dict[str, Any] | None, *, message: str, timeout_seconds: int) -> str:
-    global _PORTAL_FRAME_PUBLISH_LOG_COUNTER
-    _PORTAL_FRAME_PUBLISH_LOG_COUNTER = 0
     try:
         _get_browser_mod().reset_portal_a11y_state()
     except Exception:
@@ -175,13 +159,6 @@ def _write_portal_state(
         current = read_browser_portal_state(context)
         current_session_id = str(current.get("session_id") or "")
         if current_session_id and current_session_id != session_id:
-            append_browser_portal_debug_event(
-                context,
-                "portal_state_write_skipped_session_mismatch",
-                requested_session_id=session_id,
-                current_session_id=current_session_id,
-                payload_status=payload.get("status"),
-            )
             return False
         payload = {**payload, "session_id": session_id}
     text = json.dumps(payload, ensure_ascii=False)
@@ -189,7 +166,6 @@ def _write_portal_state(
 
     # Windows: os.replace may raise PermissionError if state.json is briefly
     # locked (AV, concurrent readers). Retry, then fall back to in-place write.
-    last_exc: OSError | None = None
     for attempt in range(12):
         temp_path = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
         try:
@@ -205,8 +181,7 @@ def _write_portal_state(
                 # Cleanup of the temporary file is best-effort; the next attempt uses a new name.
                 pass
             time.sleep(0.012 * (attempt + 1))
-        except OSError as exc:
-            last_exc = exc
+        except OSError:
             try:
                 if temp_path.is_file():
                     temp_path.unlink()
@@ -216,24 +191,8 @@ def _write_portal_state(
             time.sleep(0.012 * (attempt + 1))
 
     # All atomic attempts failed: write the state file in place.
-    try:
-        path.write_text(text, encoding=encoding)
-        append_browser_portal_debug_event(
-            context,
-            "portal_state_write_inplace_fallback",
-            path=str(path),
-            error=str(last_exc) if last_exc else "",
-        )
-        return True
-    except OSError as exc:
-        append_browser_portal_debug_event(
-            context,
-            "portal_state_write_failed",
-            path=str(path),
-            error_type=type(exc).__name__,
-            error=str(exc),
-        )
-        raise
+    path.write_text(text, encoding=encoding)
+    return True
 
 
 # Read and parse the current portal state.json payload.
@@ -246,29 +205,6 @@ def read_browser_portal_state(context: dict[str, Any] | None = None) -> dict[str
 
 
 # Portal event queue
-
-# Write one UI event JSON file into the portal events directory. Files are named by timestamp so that
-# they are read back in the order they were queued.
-def enqueue_browser_portal_event(payload: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
-    events_dir = browser_portal_events_dir(context)
-    events_dir.mkdir(parents=True, exist_ok=True)
-    event_id = uuid.uuid4().hex
-    event = {
-        "id": event_id,
-        "created_at": time.time(),
-        **(payload if isinstance(payload, dict) else {}),
-    }
-    path = events_dir / f"event_{int(time.time() * 1000)}_{event_id}.json"
-    path.write_text(json.dumps(event, ensure_ascii=False), encoding="utf-8")
-    append_browser_portal_debug_event(
-        context,
-        "portal_event_enqueued",
-        event_id=event_id,
-        path=str(path),
-        payload=event,
-    )
-    return {"ok": True, "event_id": event_id}
-
 
 # Read and remove queued portal events, optionally filtered by session_id. Events of another session are
 # left in the queue; unreadable or non-object files are deleted.
@@ -291,14 +227,6 @@ def _pop_browser_portal_events(
         if isinstance(payload, dict):
             event_session_id = str(payload.get("session_id") or "")
             if session_id and event_session_id and event_session_id != session_id:
-                append_browser_portal_debug_event(
-                    context,
-                    "portal_event_skipped_session_mismatch",
-                    path=str(path),
-                    requested_session_id=session_id,
-                    event_session_id=event_session_id,
-                    payload=payload,
-                )
                 continue
             try:
                 path.unlink()
@@ -306,13 +234,6 @@ def _pop_browser_portal_events(
                 # The event is still delivered; a leftover file would only be read again later.
                 pass
             events.append(payload)
-            append_browser_portal_debug_event(
-                context,
-                "portal_event_popped",
-                path=str(path),
-                session_id=session_id,
-                payload=payload,
-            )
         else:
             # Remove the junk file.
             try:
@@ -385,8 +306,8 @@ async def publish_browser_portal_frame(
 
 
 # Apply queued portal UI events (click, scroll, key, type, click_ref) to the page. Return True when a
-# "finish" event was received, i.e. the user ended the portal session. A failing event is logged and
-# skipped so the remaining events are still applied.
+# "finish" event was received, i.e. the user ended the portal session. Skip a failing event so
+# the remaining events are still applied.
 async def apply_browser_portal_events(
     page: Any,
     context: dict[str, Any] | None = None,
@@ -396,33 +317,12 @@ async def apply_browser_portal_events(
     should_finish = False
     for event in _pop_browser_portal_events(context, session_id=session_id):
         event_type = str(event.get("type") or "").strip().lower()
-        append_browser_portal_debug_event(
-            context,
-            "portal_event_apply_start",
-            session_id=session_id,
-            event_type=event_type,
-            payload=event,
-            page_url=getattr(page, "url", "") if page is not None else "",
-        )
 
         # A finish event only sets the flag; without a page no other event can be applied.
         if event_type == "finish":
             should_finish = True
-            append_browser_portal_debug_event(
-                context,
-                "portal_event_apply_finish_requested",
-                session_id=session_id,
-                payload=event,
-            )
             continue
         if page is None:
-            append_browser_portal_debug_event(
-                context,
-                "portal_event_apply_skipped_no_page",
-                session_id=session_id,
-                event_type=event_type,
-                payload=event,
-            )
             continue
 
         # Replay the event on the page by type. Click coordinates are given in the portal view's own size
@@ -438,91 +338,30 @@ async def apply_browser_portal_events(
                 y = float(event.get("y") or 0) * browser_h / view_h
                 await page.mouse.click(x, y)
                 await page.wait_for_timeout(120)
-                append_browser_portal_debug_event(
-                    context,
-                    "portal_event_apply_click_done",
-                    session_id=session_id,
-                    x=x,
-                    y=y,
-                    browser_width=browser_w,
-                    browser_height=browser_h,
-                    view_width=view_w,
-                    view_height=view_h,
-                )
             elif event_type == "scroll":
                 # Scroll by the wheel deltas.
                 await page.mouse.wheel(float(event.get("delta_x") or 0), float(event.get("delta_y") or 0))
                 await page.wait_for_timeout(80)
-                append_browser_portal_debug_event(
-                    context,
-                    "portal_event_apply_scroll_done",
-                    session_id=session_id,
-                    delta_x=event.get("delta_x"),
-                    delta_y=event.get("delta_y"),
-                )
             elif event_type == "key":
                 # Press one key (an empty key only waits).
                 key = str(event.get("key") or "")
                 if key:
                     await page.keyboard.press(key)
                 await page.wait_for_timeout(80)
-                append_browser_portal_debug_event(
-                    context,
-                    "portal_event_apply_key_done",
-                    session_id=session_id,
-                    key=key,
-                )
             elif event_type == "type":
                 # Insert text into the focused element in one step.
                 text = str(event.get("text") or "")
                 if text:
                     await page.keyboard.insert_text(text)
                 await page.wait_for_timeout(80)
-                append_browser_portal_debug_event(
-                    context,
-                    "portal_event_apply_type_done",
-                    session_id=session_id,
-                    text_length=len(text),
-                    text_preview=text[:200],
-                )
             elif event_type == "click_ref":
                 # Click an element of the last snapshot by its ref.
                 ref = str(event.get("ref") or "").strip()
                 if ref:
                     await _get_browser_mod()._click_by_role_and_name(ref)
                     await page.wait_for_timeout(120)
-                    append_browser_portal_debug_event(
-                        context,
-                        "portal_event_apply_click_ref_done",
-                        session_id=session_id,
-                        ref=ref,
-                    )
-                else:
-                    append_browser_portal_debug_event(
-                        context,
-                        "portal_event_apply_click_ref_missing",
-                        session_id=session_id,
-                    )
-            else:
-                # Unknown event types are only logged.
-                append_browser_portal_debug_event(
-                    context,
-                    "portal_event_apply_unknown_type",
-                    session_id=session_id,
-                    event_type=event_type,
-                    payload=event,
-                )
-        except Exception as exc:
+        except Exception:
             # A failing event must not prevent the remaining queued events from being applied.
-            append_browser_portal_debug_event(
-                context,
-                "portal_event_apply_error",
-                session_id=session_id,
-                event_type=event_type,
-                error_type=type(exc).__name__,
-                error=str(exc),
-                payload=event,
-            )
             continue
     return should_finish
 

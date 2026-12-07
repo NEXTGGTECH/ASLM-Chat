@@ -1643,7 +1643,6 @@
 
 .msg-tool-svg-icon,
 .msg-search-main-icon,
-.msg-search-group-icon .msg-search-main-icon,
 .msg-read-page-icon .msg-search-main-icon,
 .msg-reasoning-tool-icon {
   opacity: var(--activity-icon-opacity);
@@ -1771,14 +1770,6 @@ img.msg-search-main-icon {
 
 .msg-reasoning-step {
   animation: msg-reasoning-step-in 300ms cubic-bezier(0.18, 0.86, 0.22, 1) both;
-}
-
-.msg-reasoning-text--chunked {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 0;
-  color: var(--c-text-muted);
 }
 
 .msg-reasoning-thought-card {

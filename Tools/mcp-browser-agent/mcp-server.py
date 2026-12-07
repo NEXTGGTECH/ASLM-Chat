@@ -287,48 +287,6 @@ def _flatten_content(content: Any) -> str:
     return str(content)
 
 
-# Run a coroutine while optionally sending keepalive logs to an MCP session. Without a session the
-# coroutine is just awaited; with one, a debug log message is sent every interval seconds until the
-# coroutine finishes or a send fails (the work itself continues in that case).
-async def _run_with_keepalive(coro, session=None, interval: float = 3.0, message: str = "working..."):
-    if session is None:
-        return await coro
-
-    # The result of the coroutine and the event that tells the keepalive loop to stop.
-    result = None
-    done = asyncio.Event()
-
-    # Periodically send debug log messages until the main coroutine finishes.
-    async def _keepalive_loop() -> None:
-        while not done.is_set():
-            # Sleep for one interval, or wake up early when the work is done.
-            try:
-                await asyncio.wait_for(asyncio.shield(done.wait()), timeout=interval)
-            except asyncio.TimeoutError:
-                # A timeout is the normal case: the interval elapsed without the work finishing.
-                pass
-
-            if done.is_set():
-                continue
-
-            try:
-                send_log_message = getattr(session, "send_log_message", None)
-                if send_log_message is not None:
-                    await send_log_message(level="debug", data=message, logger="browser-agent")
-            except BaseException:
-                # A failing session stops the keepalives; the main coroutine is not affected.
-                break
-
-    # Run the tool coroutine and signal completion to the keepalive loop.
-    async def _run() -> None:
-        nonlocal result
-        result = await coro
-        done.set()
-
-    await asyncio.gather(_run(), _keepalive_loop())
-    return result
-
-
 # Pick keepalive interval and status message for a given browser tool name: navigation names its target
 # URL (https:// is assumed when missing), waiting for the user polls less often, others use the default.
 def _browser_keepalive_settings(name: str, arguments: dict[str, Any] | None) -> tuple[float, str]:

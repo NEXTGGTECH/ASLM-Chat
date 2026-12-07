@@ -199,16 +199,6 @@ def _collect_unique_model_names(entries: list[Any]) -> list[str]:
     return unique_names
 
 
-# Call one listing method of a fresh LM Studio client (for example list_downloaded_models) and always
-# close the client afterwards.
-def _list_models_with_client(method_name: str) -> list[Any]:
-    _lms, client = _get_client()
-    try:
-        return list(getattr(client, method_name)())
-    finally:
-        _close_client(client)
-
-
 # Coerce a boolean-like value from SDK and dict payloads: None gives the default, strings such as
 # "true", "1", "yes", "on" (and their negatives) are parsed, anything else uses Python truthiness.
 def _bool_from_value(value: Any, default: bool = False) -> bool:
@@ -252,36 +242,6 @@ def _model_identifiers_match(expected: Any, actual: Any) -> bool:
     expected_tail = normalized_expected.rsplit("/", 1)[-1]
     actual_tail = normalized_actual.rsplit("/", 1)[-1]
     return bool(expected_tail) and expected_tail == actual_tail
-
-
-# Return the names of the models currently loaded in LM Studio, or an empty list when they cannot be listed.
-def _list_loaded_model_names(client: Any) -> list[str]:
-    try:
-        loaded_models = list(client.list_loaded_models())
-    except Exception:
-        # An unreachable server or an SDK without this call is reported as "nothing loaded".
-        return []
-
-    return _collect_unique_model_names(loaded_models)
-
-
-# Raise RuntimeError when the requested model is not already loaded in LM Studio; the message lists the
-# models that are loaded.
-def _assert_model_is_loaded(client: Any, model_name: str) -> None:
-    loaded_model_names = _list_loaded_model_names(client)
-    if any(_model_identifiers_match(model_name, loaded_name) for loaded_name in loaded_model_names):
-        return
-
-    if loaded_model_names:
-        raise RuntimeError(
-            f"LM Studio model is not loaded: {model_name}. "
-            f"Loaded models: {', '.join(loaded_model_names)}"
-        )
-
-    raise RuntimeError(
-        f"LM Studio model is not loaded: {model_name}. "
-        "Load the model in LM Studio first."
-    )
 
 
 # Get or load the requested model so generation can run on downloaded models. LM Studio serves any

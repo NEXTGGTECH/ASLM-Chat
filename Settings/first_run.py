@@ -238,43 +238,6 @@ def _ensure_browser_dependencies(venv_id: str, browsers: list[str], log: bool) -
             raise RuntimeError("Browser system dependencies could not be installed. Check the installation log and administrator access.")
 
 
-# Download the NLTK datasets expected by the tool stack.
-def _ensure_nltk_data(log: bool) -> None:
-    from Services import venv_manager
-
-    code = """
-import nltk
-failed = []
-for package in ("punkt", "punkt_tab", "stopwords", "wordnet"):
-    try:
-        ok = nltk.download(package, quiet=False)
-    except Exception:
-        ok = False
-    if not ok:
-        failed.append(package)
-if failed:
-    raise SystemExit("NLTK data download failed for: " + ", ".join(failed))
-"""
-    if not venv_manager.run_venv_code("mcp-web-search", code, log=log):
-        _print_warning("NLTK data bootstrap did not complete successfully.")
-
-
-# Install the default spaCy English model when missing.
-def _ensure_spacy_model(log: bool) -> None:
-    from Services import venv_manager
-
-    code = """
-import importlib.util
-import subprocess
-import sys
-if importlib.util.find_spec("en_core_web_sm") is None:
-    raise SystemExit(subprocess.call([sys.executable, "-m", "spacy", "download", "en_core_web_sm"]))
-print("[ASLM-Chat] spaCy model 'en_core_web_sm' is already installed.")
-"""
-    if not venv_manager.run_venv_code("mcp-web-search", code, log=log):
-        _print_warning("spaCy model bootstrap did not complete successfully.")
-
-
 # Run post-dependency bootstrap tasks for bundled tools.
 def _run_tool_bootstrap(log: bool) -> None:
     from Services import venv_manager

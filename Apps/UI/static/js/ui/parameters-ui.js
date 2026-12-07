@@ -29,13 +29,6 @@ export function createParametersUi(context, settingsSelectUi) {
     return String(serverId || '').trim();
   }
 
-  // Collect normalized ids for all bundled tool servers.
-  function availableToolServerIds() {
-    return new Set((state.availableToolServers || []).map(function mapServer(server) {
-      return normalizeToolServerId(server && server.id);
-    }).filter(Boolean));
-  }
-
   // Replace the available tool server list and prune invalid selections.
   function updateAvailableToolServers(tools) {
     const all = (Array.isArray(tools) ? tools.slice() : []).filter(function hideResearchTool(server) {
@@ -580,27 +573,6 @@ export function createParametersUi(context, settingsSelectUi) {
     }
 
     return '';
-  }
-
-  // Render the metadata chip row for a parameter.
-  function renderParameterMeta(config) {
-    const metaItems = getParameterMeta(config);
-    if (!metaItems.length) {
-      return '';
-    }
-
-    return `
-      <div class="setting-meta" aria-hidden="true">
-        ${metaItems.map(function renderMetaItem(item) {
-          return `
-            <span class="setting-meta-chip">
-              <span class="setting-meta-label">${item.label}</span>
-              <span class="setting-meta-value">${escapeAttributeValue(item.value)}</span>
-            </span>
-          `;
-        }).join('')}
-      </div>
-    `;
   }
 
   // Build sensible slider steps for token-based controls.

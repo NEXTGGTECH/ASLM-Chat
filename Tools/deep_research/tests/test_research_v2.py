@@ -641,7 +641,7 @@ class ResearchV2Tests(unittest.TestCase):
 
         self.assertEqual(len(sources), 1)
         self.assertEqual(sources[0]["citation_aliases"], ["c0002-7"])
-        self.assertIn("[First](https://www.example.com/page)", linked)
+        self.assertEqual(linked, "Claim [c0002-7](https://www.example.com/page)")
 
     # Verify that a resumed session keeps its stored evidence and stable source ids, and that a new worker's
     # raw handle "c0000-1" (which collides with the old source's alias) is mapped to a new stable id instead
@@ -762,9 +762,9 @@ class ResearchV2Tests(unittest.TestCase):
         ])
         self.assertEqual([source["id"] for source in result["sources"]], [stable_one, stable_two])
         self.assertEqual(result["sources"][1]["citation_aliases"], ["c0000-1"])
-        self.assertIn("[Original source](https://example.com/original)", result["report"])
-        self.assertIn("[New source](https://example.org/new)", result["report"])
-        self.assertNotIn(f"[{stable_one}]", result["report"])
+        self.assertIn(f"[{stable_one}](https://example.com/original)", result["report"])
+        self.assertIn(f"[{stable_two}](https://example.org/new)", result["report"])
+        self.assertEqual(result["model_context"], result["report"])
         self.assertEqual([item["id"] for item in result["citations"]], [stable_one, stable_two])
 
         # Assert the persisted terminal state: the citation counter advanced, three evidence entries exist
@@ -774,7 +774,7 @@ class ResearchV2Tests(unittest.TestCase):
         self.assertEqual(len(terminal_state["evidence_entries"]), 3)
         self.assertIn(stable_one, terminal_state["evidence_entries"][0]["model_context"])
         self.assertIn(stable_two, terminal_state["evidence_entries"][1]["model_context"])
-        self.assertIn("[New source](https://example.org/new)", terminal_state["report"])
+        self.assertEqual(terminal_state["report"], result["report"])
 
         # A retry after the worker died post-completion replays the durable result and
         # must not invoke planning, search, or synthesis again.
@@ -825,7 +825,7 @@ class ResearchV2Tests(unittest.TestCase):
         # handle as alias, and nothing was generated or searched.
         expected_report = (
             "Verified legacy claim "
-            "[Legacy primary source](https://legacy.example/report)."
+            "[c0000-1](https://legacy.example/report)."
         )
         self.assertEqual(result["report"], expected_report)
         self.assertEqual(migrated["status"], "completed")

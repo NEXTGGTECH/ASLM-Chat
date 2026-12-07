@@ -87,11 +87,6 @@ def mcp_json_signature_for(module_dir: Path | None = None) -> tuple[str, int] | 
     return (str(path.resolve()), stat.st_mtime_ns)
 
 
-# Return path and mtime for cache invalidation, or None when the file is absent.
-def mcp_json_signature() -> tuple[str, int] | None:
-    return mcp_json_signature_for(BASE_DIR)
-
-
 # Pick a unique server id that does not collide with reserved ids.
 def _unique_server_id(base: str, taken: set[str]) -> str:
     candidate = base

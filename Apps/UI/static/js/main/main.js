@@ -29,7 +29,7 @@ $(function initChatApp() {
   // but stay independent of the model control itself.
   const settingsSelectUi = createSettingsSelectUi(context);
   const parametersUi = createParametersUi(context, settingsSelectUi);
-  const modelSelectorUi = createModelSelectorUi(context);
+  createModelSelectorUi(context);
   const messagesUi = createMessagesUi(context, {
     attachmentUi: attachmentsUi,
     browserPortalUi,
@@ -60,7 +60,6 @@ $(function initChatApp() {
     engineManager,
     historyUi,
     messagesUi,
-    modelSelectorUi,
     parametersUi,
     settingsSelectUi
   });

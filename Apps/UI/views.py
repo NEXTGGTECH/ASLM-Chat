@@ -3452,73 +3452,11 @@ def runtime_settings_api(request):
 
 # Browser portal control APIs
 
-# Throttle state for logging repeated "no frame" 404 responses: the current burst length and the time of
-# the last logged one.
-_frame404_burst_log_count = 0
-_frame404_burst_log_last_ts = 0.0
-
-
 # Return the runtime folders that hold browser portal sessions (state.json and events).
 def _browser_portal_roots() -> list[Path]:
     return [
         settings.BASE_DIR / "Data" / "runtime" / "browser_portal",
     ]
-
-
-# Return the path of the portal debug.jsonl file, inside the given root or the first portal root.
-def _browser_portal_debug_log_path(root: Path | None = None) -> Path:
-    return (root or _browser_portal_roots()[0]) / "debug.jsonl"
-
-
-# Convert a value into a JSON-safe, size-bounded form for debug logs: strings are cut to 4000 characters,
-# containers to 50 items, nesting beyond depth 4 becomes repr text, and bulky "data_base64" and "preview"
-# keys are dropped.
-def _browser_portal_debug_safe(value: Any, *, depth: int = 0) -> Any:
-    if depth > 4:
-        return repr(value)[:4000]
-    if value is None or isinstance(value, (int, float, bool)):
-        return value
-    if isinstance(value, str):
-        return value[:4000]
-    if isinstance(value, dict):
-        return {
-            str(key)[:200]: _browser_portal_debug_safe(child, depth=depth + 1)
-            for key, child in value.items()
-            if str(key) not in {"data_base64", "preview"}
-        }
-    if isinstance(value, (list, tuple, set)):
-        return [_browser_portal_debug_safe(child, depth=depth + 1) for child in list(value)[:50]]
-    return repr(value)[:4000]
-
-
-# Compact a portal POST body for debug.jsonl (typing floods the log otherwise): keep the identifying
-# fields and replace typed text and key presses by their length or a bounded key name.
-def _browser_portal_http_event_body_for_log(data: dict[str, Any] | None) -> dict[str, Any]:
-    if not isinstance(data, dict):
-        return {}
-    event_type = str(data.get("type") or "").strip().lower()
-    slim: dict[str, Any] = {}
-    for key in ("id", "created_at", "type", "version", "session_id"):
-        if key in data:
-            slim[key] = data[key]
-    client_meta = data.get("client_meta")
-    if isinstance(client_meta, dict):
-        slim["client_meta_keys"] = list(client_meta.keys())[:40]
-    if event_type == "type":
-        text = data.get("text")
-        slim["text_len"] = len(text) if isinstance(text, str) else 0
-    elif event_type == "key":
-        slim["key"] = str(data.get("key") or "")[:120]
-    else:
-        for key in ("x", "y", "delta_x", "delta_y", "viewport_width", "viewport_height"):
-            if key in data:
-                slim[key] = data[key]
-    return slim
-
-
-# Browser portal debug logging is intentionally disabled.
-def _write_browser_portal_debug_event(root: Path | None, event: str, **fields: Any) -> None:
-    return None
 
 
 # Read state.json from a portal root; return None when it is missing, unreadable or not a JSON object.
@@ -3563,22 +3501,6 @@ def _active_browser_portal_root() -> Path | None:
     return candidates[0][1]
 
 
-# Return the state.json path of the active portal session, or of the first root when none is active.
-def _browser_portal_state_path() -> Path:
-    root = _active_browser_portal_root()
-    if root is None:
-        return _browser_portal_roots()[0] / "state.json"
-    return root / "state.json"
-
-
-# Return the events folder of the active portal session, or of the first root when none is active.
-def _browser_portal_events_dir() -> Path:
-    root = _active_browser_portal_root()
-    if root is None:
-        return _browser_portal_roots()[0] / "events"
-    return root / "events"
-
-
 # Return the state of the active portal session, or an {"ok": False, "error": ...} payload when there is
 # no active session or its state is invalid.
 def _read_browser_portal_state() -> dict[str, Any]:
@@ -3591,73 +3513,31 @@ def _read_browser_portal_state() -> dict[str, Any]:
 
 # Return the latest frame published by browser_wait_for_user.
 def browser_portal_frame_api(request):
-    global _frame404_burst_log_count, _frame404_burst_log_last_ts
-
     if request.method != "GET":
-        _write_browser_portal_debug_event(None, "frame_rejected_method", method=request.method)
         return JsonResponse({"error": "Invalid request method"}, status=405)
 
-    # A missing portal state is a 404, and a successful read resets the burst counter.
     payload = _read_browser_portal_state()
     status = 200 if payload.get("ok") else 404
-    if status == 200:
-        _frame404_burst_log_count = 0
-    if status != 200:
-        # Throttle debug logging of repeated 404s: log the first 8, then at most one every 5 seconds.
-        should_log_frame = True
-        if status == 404:
-            now_ts = time.time()
-            _frame404_burst_log_count += 1
-            if _frame404_burst_log_count <= 8:
-                should_log_frame = True
-            elif now_ts - _frame404_burst_log_last_ts >= 5.0:
-                _frame404_burst_log_last_ts = now_ts
-                should_log_frame = True
-            else:
-                should_log_frame = False
-        if should_log_frame:
-            _write_browser_portal_debug_event(
-                _active_browser_portal_root(),
-                "frame_response",
-                status_code=status,
-                payload_status=payload.get("status"),
-                session_id=payload.get("session_id"),
-                ok=payload.get("ok"),
-                error=payload.get("error"),
-                has_frame=isinstance(payload.get("frame"), dict),
-                url=payload.get("url"),
-            )
     return JsonResponse(payload, status=status)
 
 
 # Queue one human portal event for the active browser_wait_for_user loop.
 def browser_portal_event_api(request):
     if request.method != "POST":
-        _write_browser_portal_debug_event(None, "event_rejected_method", method=request.method)
         return JsonResponse({"error": "Invalid request method"}, status=405)
 
     try:
         data = _read_json_request_body(request)
     except ValueError as exc:
-        _write_browser_portal_debug_event(None, "event_rejected_invalid_json", error=str(exc))
         return JsonResponse({"error": str(exc)}, status=400)
 
     # Validate the event type and that a portal session is waiting for input.
     event_type = str(data.get("type") or "").strip().lower()
-    _write_browser_portal_debug_event(
-        _active_browser_portal_root(),
-        "event_received",
-        event_type=event_type,
-        payload=_browser_portal_http_event_body_for_log(data),
-        request_path=request.path,
-    )
     if event_type not in {"click", "scroll", "key", "type", "finish", "click_ref"}:
-        _write_browser_portal_debug_event(None, "event_rejected_unsupported_type", event_type=event_type, payload=_browser_portal_http_event_body_for_log(data))
         return JsonResponse({"error": "Unsupported browser portal event type."}, status=400)
 
     active_root = _active_browser_portal_root()
     if active_root is None:
-        _write_browser_portal_debug_event(None, "event_rejected_no_active_session", event_type=event_type, payload=_browser_portal_http_event_body_for_log(data))
         return JsonResponse({"error": "No active browser_wait_for_user session is available."}, status=409)
 
     # Reject events addressed to a session other than the active one.
@@ -3665,14 +3545,6 @@ def browser_portal_event_api(request):
     active_session_id = str(active_state.get("session_id") or "").strip()
     requested_session_id = str(data.get("session_id") or "").strip()
     if requested_session_id and active_session_id and requested_session_id != active_session_id:
-        _write_browser_portal_debug_event(
-            active_root,
-            "event_rejected_session_mismatch",
-            event_type=event_type,
-            requested_session_id=requested_session_id,
-            active_session_id=active_session_id,
-            payload=_browser_portal_http_event_body_for_log(data),
-        )
         return JsonResponse({"error": "This browser_wait_for_user session is no longer active."}, status=409)
 
     # Write the event as a file in the session's events folder, where the waiting tool loop picks it up.
@@ -3689,16 +3561,6 @@ def browser_portal_event_api(request):
         event_payload["session_id"] = active_session_id
     event_path = events_dir / f"event_{int(time.time() * 1000)}_{event_id}.json"
     event_path.write_text(json.dumps(event_payload, ensure_ascii=False), encoding="utf-8")
-    _write_browser_portal_debug_event(
-        active_root,
-        "event_written",
-        event_id=event_id,
-        event_type=event_type,
-        event_path=str(event_path),
-        active_session_id=active_session_id,
-        requested_session_id=requested_session_id,
-        payload=_browser_portal_http_event_body_for_log(event_payload),
-    )
 
     # Build the response: a "finish" event marks the portal session as done immediately, any other event
     # returns the current portal state, flagged as queued.
@@ -3716,15 +3578,6 @@ def browser_portal_event_api(request):
         payload = {"ok": True, "event_id": event_id, "queued": True}
     else:
         payload = {**payload, "event_id": event_id, "queued": True}
-    _write_browser_portal_debug_event(
-        active_root,
-        "event_response",
-        event_id=event_id,
-        event_type=event_type,
-        queued=True,
-        response_status=payload.get("status"),
-        response_session_id=payload.get("session_id"),
-    )
     return JsonResponse(payload)
 
 

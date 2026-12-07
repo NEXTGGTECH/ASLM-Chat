@@ -13,7 +13,7 @@ from unittest import mock
 
 
 from Tools.deep_research import runner as deep_research
-from Tools.deep_research import service
+from Tools.deep_research import orchestrator, service
 from API import mcp as tool_registry
 from Services import venv_manager
 from Services.tool_worker import WorkerEventEmitter
@@ -188,7 +188,7 @@ class OrchestrationTests(unittest.TestCase):
 
         # Act: run the research with the model, tool registry and control directories patched out.
         with (
-            mock.patch.object(deep_research.llm_api, "generate", side_effect=generation_chunks) as generate,
+            mock.patch.object(orchestrator.llm_api, "generate", side_effect=generation_chunks) as generate,
             mock.patch.object(tool_registry, "build_ollama_tools", return_value=([], {"web_search__web_search": {}, "web_search__read_page": {}})),
             mock.patch.object(tool_registry, "call_ollama_tool", side_effect=fake_tool) as call_tool,
             mock.patch.object(tool_registry, "clear_tool_runtime_scope"),
@@ -229,11 +229,11 @@ class OrchestrationTests(unittest.TestCase):
         # original handle as an alias, and the UI summary reports the counts.
         self.assertEqual(
             result["report"],
-            "Verified report [Primary source](https://example.com/source)",
+            "Verified report [c0042-1](https://example.com/source)",
         )
         self.assertEqual(
             result["model_context"],
-            "Verified report [Primary source](https://example.com/source)",
+            "Verified report [c0042-1](https://example.com/source)",
         )
         self.assertEqual(result["sources"][0]["id"], "c11111111-1")
         self.assertEqual(result["sources"][0]["citation_aliases"], ["c0042-1"])
@@ -289,11 +289,11 @@ class OrchestrationTests(unittest.TestCase):
     # Verify that grouped citation handles "[a, b]" become separate markdown links, while a handle whose URL
     # is a javascript: URL stays as plain text.
     def test_parent_model_context_resolves_grouped_citations_to_links(self):
-        result = deep_research.replace_citation_handles_with_markdown_links(
+        result = orchestrator._citation_links(
             "Claim [c0008-2, c0008-7]; unknown [c9999-1].",
             [
-                {"id": "c0008-2", "url": "https://example.com/primary"},
-                {"id": "c0008-7", "url": "https://example.com/second"},
+                {"id": "c0008-2", "title": "Primary source", "url": "https://example.com/primary"},
+                {"id": "c0008-7", "title": "Second source", "url": "https://example.com/second"},
                 {"id": "c9999-1", "url": "javascript:alert(1)"},
             ],
         )
@@ -309,7 +309,7 @@ class OrchestrationTests(unittest.TestCase):
     # Verify that a citation at the end of a paragraph is linked even when the next paragraph starts with
     # a parenthesis, and that the following paragraph is left unchanged.
     def test_parent_model_context_links_citation_before_parenthesized_paragraph(self):
-        result = deep_research.replace_citation_handles_with_markdown_links(
+        result = orchestrator._citation_links(
             "Claim [c0002-1]\n\n(Additional context.)",
             [{"id": "c0002-1", "url": "https://example.com/source"}],
         )
@@ -318,41 +318,6 @@ class OrchestrationTests(unittest.TestCase):
             result,
             "Claim [c0002-1](https://example.com/source)\n\n(Additional context.)",
         )
-
-    # Verify that the event logger numbers model output deltas by iteration: output before a tool result
-    # belongs to iteration 1, output after it to iteration 2, and an iteration_started event is recorded.
-    def test_event_logger_advances_iteration_after_tool_results(self):
-        # Arrange: an event logger writing into a temporary directory.
-        logs = tempfile.TemporaryDirectory()
-        self.addCleanup(logs.cleanup)
-        logger = deep_research.ResearchEventLogger(
-            "deep-research:test",
-            logs_dir=Path(logs.name),
-        )
-        self.addCleanup(logger.close)
-
-        # Act: feed a reasoning chunk, a tool result and a following content chunk.
-        logger.observe_chunk(
-            "research",
-            {"message": {"thinking": "First reasoning"}},
-        )
-        logger.observe_chunk(
-            "research",
-            {"tool_result": {"role": "tool", "content": "Evidence"}},
-        )
-        logger.observe_chunk(
-            "research",
-            {"message": {"content": "Second iteration"}},
-        )
-
-        # Assert: the two output deltas carry iterations 1 and 2.
-        records = [
-            json.loads(line)
-            for line in logger.path.read_text(encoding="utf-8").splitlines()
-        ]
-        deltas = [event for event in records if event["type"] == "model_output_delta"]
-        self.assertEqual([event["iteration"] for event in deltas], [1, 2])
-        self.assertIn("iteration_started", [event["type"] for event in records])
 
     # Verify that a worker emits events over the tool event socket channel and the receiving side gets them
     # without involving the worker's stdout.

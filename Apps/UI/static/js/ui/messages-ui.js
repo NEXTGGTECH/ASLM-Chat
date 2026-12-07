@@ -6,6 +6,7 @@ import {
   addCitationSource,
   addSegmentCitationSources,
   addSegmentsCitationSources,
+  citationSourceForId,
   createCitationRegistry,
   decorateCitationsInHtml as decorateCitationHandlesInHtml,
   normalizeCitationBrackets as normalizeCitationHandleBrackets,
@@ -40,8 +41,6 @@ export function createMessagesUi(context, dependencies) {
   const EDIT_PREVIEW_COLLAPSED_ROWS = 4;
   const EDIT_PREVIEW_EXPANDED_ROWS = 120;
   const SANDBOX_INPUT_PREVIEW_CHARS = 12000;
-  const REASONING_CHUNK_TARGET_CHARS = 132;
-  const REASONING_CHUNK_MAX_CHARS = 168;
   const REASONING_LABEL_CHANGE_DELAY_MS = 1400;
   const REASONING_LABEL_MAX_TYPING_DURATION_MS = 700;
   const REASONING_LABEL_MAX_CHARACTER_DELAY_MS = 26;
@@ -95,7 +94,6 @@ export function createMessagesUi(context, dependencies) {
   const MEDIA_POPOUT_ICON = icons.POPOUT_ICON || '';
   const MEDIA_DOCK_ICON = icons.DOCK_ICON || '';
   const MEDIA_CLOSE_ICON = icons.CLOSE_ICON || '&times;';
-  const MEDIA_AUDIO_ICON = icons.AUDIO_FILE_ICON || '';
   const MEDIA_VIDEO_ICON = icons.VIDEO_FILE_ICON || '';
   const CODE_SOURCE_ICON = icons.CODE_ICON || '&lt;/&gt;';
   const CODE_PREVIEW_ICON = icons.PLAY_ICON || '&#9658;';
@@ -5647,80 +5645,6 @@ export function createMessagesUi(context, dependencies) {
       || trustedSegmentThoughts;
   }
 
-  // Report whether  closed reasoning.
-  function hasClosedReasoning(rawText) {
-    return /<\/(?:think|thinking|reasoning|analysis)>/i.test(String(rawText || ''));
-  }
-
-  // Handle split long reasoning sentence.
-  function splitLongReasoningSentence(sentence, targetLength) {
-    const words = String(sentence || '').trim().split(/\s+/).filter(Boolean);
-    const chunks = [];
-    let current = '';
-
-    words.forEach(function addWord(word) {
-      const next = current ? `${current} ${word}` : word;
-      if (current && next.length > targetLength) {
-        chunks.push(current);
-        current = word;
-        return;
-      }
-      current = next;
-    });
-
-    if (current) {
-      chunks.push(current);
-    }
-    return chunks;
-  }
-
-  // Handle split reasoning text.
-  function splitReasoningText(content) {
-    const normalized = String(content || '').replace(/\s+/g, ' ').trim();
-    if (!normalized) {
-      return [];
-    }
-
-    const sentenceParts = normalized.match(/[^.!?…]+[.!?…]+["')\]]*|[^.!?…]+$/g) || [normalized];
-    const chunks = [];
-    let current = '';
-
-    sentenceParts.forEach(function addSentence(part) {
-      const sentence = String(part || '').trim();
-      if (!sentence) {
-        return;
-      }
-
-      if (sentence.length > REASONING_CHUNK_MAX_CHARS) {
-        if (current) {
-          chunks.push(current);
-          current = '';
-        }
-        splitLongReasoningSentence(sentence, REASONING_CHUNK_TARGET_CHARS).forEach(function pushLongChunk(chunk) {
-          if (chunk) {
-            chunks.push(chunk);
-          }
-        });
-        return;
-      }
-
-      const next = current ? `${current} ${sentence}` : sentence;
-      if (current && next.length > REASONING_CHUNK_MAX_CHARS) {
-        chunks.push(current);
-        current = sentence;
-        return;
-      }
-
-      current = next;
-    });
-
-    if (current) {
-      chunks.push(current);
-    }
-
-    return chunks.length > 0 ? chunks : [normalized];
-  }
-
   // Render reasoning thought text.
   function renderReasoningThoughtText(content) {
     const text = sanitizeReasoningDisplayText(content);
@@ -5881,18 +5805,6 @@ export function createMessagesUi(context, dependencies) {
           ${!presentation.dynamic && summaryParts.length ? `<span class="msg-reasoning-summary">${escHtml(summaryParts.join(' · '))}</span>` : ''}
         </button>
         <div class="msg-thoughts-content msg-reasoning-content" style="display:${isExpanded ? 'block' : 'none'};">${contentHtml}</div>
-      </div>
-    `;
-  }
-
-  // Render thought block.
-  function renderThoughtBlock(content, thoughtIndex, isExpanded) {
-    return `
-      <div class="msg-thoughts-wrapper msg-reasoning-wrapper${isExpanded ? ' expanded' : ''}" data-thought-index="${thoughtIndex}">
-        <button type="button" class="msg-thoughts-toggle msg-reasoning-toggle" aria-expanded="${isExpanded ? 'true' : 'false'}">
-          <span class="msg-reasoning-title">Thought</span>
-        </button>
-        <div class="msg-thoughts-content msg-reasoning-content" style="display:${isExpanded ? 'block' : 'none'};">${renderReasoningThoughtText(content)}</div>
       </div>
     `;
   }
@@ -8436,13 +8348,20 @@ export function createMessagesUi(context, dependencies) {
       },
       report(report, sources) {
         const citationRegistry = createCitationRegistry();
-        (Array.isArray(sources) ? sources : []).forEach(function registerResearchSource(source, index) {
+        const reportSources = Array.isArray(sources) ? sources : [];
+        reportSources.forEach(function registerResearchSource(source, index) {
           addCitationSource(citationRegistry, source, index + 1);
+        });
+
+        // Preserve durable IDs and keep the first mapping for any reused worker alias.
+        reportSources.forEach(function registerResearchAliases(source, index) {
           const aliases = source && (
             source.citation_aliases || source.citationAliases || source.aliases
           );
           (Array.isArray(aliases) ? aliases : []).forEach(function registerResearchAlias(alias) {
-            addCitationSource(citationRegistry, { ...source, id: alias }, index + 1);
+            if (!citationSourceForId(citationRegistry, alias)) {
+              addCitationSource(citationRegistry, { ...source, id: alias }, index + 1);
+            }
           });
         });
         return renderMarkdownSegment(report, citationRegistry);

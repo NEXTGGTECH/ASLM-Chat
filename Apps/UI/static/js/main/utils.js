@@ -164,18 +164,6 @@ export function markdownToPlainText(value) {
 }
 
 
-// Nested object helpers.
-// Read one nested value by dot-separated path.
-export function getNestedValue(source, path) {
-  return String(path || '').split('.').reduce(function reduceValue(current, key) {
-    if (!current || typeof current !== 'object') {
-      return undefined;
-    }
-
-    return current[key];
-  }, source);
-}
-
 // Write one nested value by dot-separated path.
 export function setNestedValue(target, path, value) {
   const parts = String(path || '').split('.').filter(Boolean);

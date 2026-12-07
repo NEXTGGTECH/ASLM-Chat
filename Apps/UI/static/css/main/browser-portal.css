@@ -56,13 +56,6 @@
   text-align: right;
 }
 
-.browser-portal-request-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex: 0 0 auto;
-}
-
 .browser-portal-finish {
   min-height: 28px;
   padding: 4px 9px;

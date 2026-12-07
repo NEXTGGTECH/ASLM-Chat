@@ -1477,26 +1477,6 @@ def clear_tool_runtime_scope(context: dict[str, Any] | None) -> None:
             _TOOL_COOLDOWNS.pop(key, None)
 
 
-# Delegate read_page cooldown checks to the shared tool cooldown helper.
-def consume_read_page_cooldown(
-    tool_event: dict[str, Any] | None,
-    arguments: dict[str, Any] | None,
-    *,
-    context: dict[str, Any] | None = None,
-) -> str | None:
-    return consume_tool_cooldown(tool_event, arguments, context=context)
-
-
-# Delegate read_page cooldown bookkeeping to the shared tool cooldown helper.
-def remember_read_page_cooldown(
-    tool_event: dict[str, Any] | None,
-    arguments: dict[str, Any] | None,
-    *,
-    context: dict[str, Any] | None = None,
-) -> None:
-    remember_tool_cooldown(tool_event, arguments, context=context)
-
-
 # Server discovery cache
 
 # Clear the cached registry, the user MCP clients and the persistent workers, so local edits are
@@ -1573,11 +1553,6 @@ def _server_signature_for(tools_dir: Path, module_dir: Path) -> tuple[tuple[str,
     return tuple(entries)
 
 
-# Build the cache signature of the default scope.
-def _server_signature() -> tuple[tuple[str, int], ...]:
-    return _server_signature_for(TOOLS_DIR, MODULE_ROOT)
-
-
 # Yield the top-level MCP server entrypoints (one mcp-server.py per directory) of one Tools
 # directory.
 def _iter_server_files_for(tools_dir: Path):
@@ -1588,11 +1563,6 @@ def _iter_server_files_for(tools_dir: Path):
         server_file = child / SERVER_FILENAME
         if child.is_dir() and server_file.is_file():
             yield server_file
-
-
-# Yield the server entrypoint files of the default Tools directory.
-def _iter_server_files():
-    yield from _iter_server_files_for(TOOLS_DIR)
 
 
 # Server loading

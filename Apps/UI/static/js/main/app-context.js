@@ -133,7 +133,6 @@ export function createAppContext() {
     POPOUT_ICON: svgIcon(uiIconPaths.popout, 'width="18" height="18" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"'),
     DOCK_ICON: svgIcon(uiIconPaths.dock, 'width="18" height="18" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"'),
     DOWNLOAD_FILE_ICON: svgIcon(uiIconPaths.download, 'width="20" height="20" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"'),
-    AUDIO_FILE_ICON: svgIcon(uiIconPaths.audio, 'width="20" height="20" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"'),
     VIDEO_FILE_ICON: svgIcon(uiIconPaths.video, 'width="20" height="20" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"'),
     CLOSE_ICON: svgIcon(uiIconPaths.removeAttachment, 'width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.25" viewBox="0 0 24 24" aria-hidden="true"'),
     SKILLS_FOLDER_ICON: svgIcon(uiIconPaths.skillsFolder, 'width="16" height="16" fill="currentColor" viewBox="0 -960 960 960" aria-hidden="true"'),
