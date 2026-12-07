@@ -83,6 +83,7 @@ export function createMessagesUi(context, dependencies) {
   const REASONING_PREVIEW_PRIVATE_MARKER_PATTERN = /\uE200[^\uE201]*(?:\uE201|$)/g;
   const REASONING_PREVIEW_INVISIBLE_PATTERN = /[\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
   const DOWNLOAD_FILE_ICON = icons.DOWNLOAD_FILE_ICON || '';
+  const SHARED_FILE_DOWNLOAD_PATH = '/api/shared-file/download/';
   const SHARED_FILE_FOLDER_ICON = icons.SKILLS_FOLDER_ICON || '';
   const OPEN_FILE_LOCATION_LABEL = t('messages.openFileLocation', null, 'Open file location');
   const MEDIA_PLAY_ICON = icons.PLAY_ICON || '&#9658;';
@@ -540,8 +541,8 @@ export function createMessagesUi(context, dependencies) {
     });
   }
 
-  // Wrap fenced code blocks with copy UI and highlighting.
-  function enhanceMarkdownCodeBlocks(html) {
+  // Enhance code blocks and mark shared-file links in rendered messages as downloads.
+  function enhanceMarkdownCodeBlocks(html, withSharedFileDownloads = false) {
     if (typeof document === 'undefined' || !html) {
       return html;
     }
@@ -549,6 +550,14 @@ export function createMessagesUi(context, dependencies) {
     const template = document.createElement('template');
     template.innerHTML = String(html || '');
     linkifyInlineCodeUrls(template);
+    if (withSharedFileDownloads) {
+      template.content.querySelectorAll('a[href]').forEach(function markSharedFileDownload(link) {
+        const url = localSharedFileUrl(link.getAttribute('href'));
+        if (!url) return;
+        link.setAttribute('href', url.href);
+        if (!url.searchParams.has('preview')) link.setAttribute('download', '');
+      });
+    }
     template.content.querySelectorAll('pre > code').forEach(function wrapMarkdownCodeBlock(codeEl) {
       const preEl = codeEl.parentElement;
       if (!preEl || preEl.closest('.md-code-card, .md-mermaid-card')) {
@@ -682,7 +691,7 @@ export function createMessagesUi(context, dependencies) {
       ),
       imageTokens.blocks
     );
-    return enhanceMarkdownCodeBlocks(renderLatexInHtml(html));
+    return enhanceMarkdownCodeBlocks(renderLatexInHtml(html), true);
   }
 
   // Render text cheaply while a message is still streaming.
@@ -2858,49 +2867,35 @@ export function createMessagesUi(context, dependencies) {
       });
   }
 
-  // Resolve the download URL for one shared file card.
-  function sharedFileDownloadUrl(file, options) {
-    if (!file) {
-      return '';
-    }
-    if (file.downloadUrl) {
-      const downloadUrl = String(file.downloadUrl || '').trim();
-      if (!(options && options.preview) || !downloadUrl) {
-        return downloadUrl;
-      }
+  // Resolve this module's file links under its current mount and remember the chat for browser navigation.
+  function localSharedFileUrl(href, { preview = false } = {}) {
+    try {
+      const { origin } = window.location;
+      const base = document.querySelector('base[href]')?.href || `${origin}/`;
+      const endpoint = new URL(SHARED_FILE_DOWNLOAD_PATH.slice(1), base);
+      const url = new URL(href, base);
+      if (url.origin !== origin || endpoint.origin !== origin ||
+          (url.pathname !== SHARED_FILE_DOWNLOAD_PATH && url.pathname !== endpoint.pathname)) return null;
 
-      // The backend intentionally serves the same shared-file endpoint as an
-      // attachment for downloads and inline for previews. Preserve external
-      // or signed URLs, but opt our own endpoint into inline rendering so
-      // large animated GIF/SVG files keep working when no base64 preview fits.
-      try {
-        const baseUrl = typeof window !== 'undefined' && window.location
-          ? window.location.href
-          : 'http://localhost/';
-        const parsedUrl = new URL(downloadUrl, baseUrl);
-        const baseOrigin = new URL(baseUrl).origin;
-        if (parsedUrl.origin === baseOrigin && parsedUrl.pathname === '/api/shared-file/download/') {
-          parsedUrl.searchParams.set('preview', '1');
-          return /^https?:\/\//i.test(downloadUrl)
-            ? parsedUrl.toString()
-            : `${parsedUrl.pathname}${parsedUrl.search}${parsedUrl.hash}`;
-        }
-      } catch (_error) {
-        // Keep malformed or non-standard URLs unchanged.
-      }
-      return downloadUrl;
+      url.pathname = endpoint.pathname;
+      if (preview) url.searchParams.set('preview', '1');
+      if (state.currentChatId) url.searchParams.set('return_chat', state.currentChatId);
+      return url;
+    } catch (_error) {
+      // Non-URL tool payloads are passed through to the existing renderer.
+      return null;
     }
-    if (!file.path) {
-      return '';
+  }
+
+  // Resolve local file URLs for downloads and previews without rewriting external tool URLs.
+  function sharedFileDownloadUrl(file, options) {
+    if (!file) return '';
+    let href = String(file.downloadUrl || '').trim();
+    if (!href && file.path) {
+      const params = new URLSearchParams({ path: file.path, name: file.filename || 'download' });
+      href = `${SHARED_FILE_DOWNLOAD_PATH}?${params.toString()}`;
     }
-    const params = new URLSearchParams({
-      path: file.path,
-      name: file.filename || 'download'
-    });
-    if (options && options.preview) {
-      params.set('preview', '1');
-    }
-    return `/api/shared-file/download/?${params.toString()}`;
+    return href ? localSharedFileUrl(href, options)?.href || href : '';
   }
 
   // Build image preview metadata for one shared file.

@@ -22,7 +22,8 @@ from urllib.parse import quote, urljoin, urlparse
 
 from django.db import transaction
 from django.db.models import Q
-from django.http import FileResponse, HttpResponse, JsonResponse, StreamingHttpResponse
+from django.http import FileResponse, HttpResponse, HttpResponseRedirect, JsonResponse, StreamingHttpResponse
+from django.urls import Resolver404, resolve, reverse
 from django.utils import timezone
 from django.utils.http import content_disposition_header
 from django.views.generic import TemplateView
@@ -1739,6 +1740,56 @@ def uploaded_file_content_api(request, file_id: str):
         return JsonResponse({"error": str(exc)}, status=500)
 
 
+# Resolve the chat to reopen from a file link or, for older links, a same-origin chat referrer.
+def _shared_file_return_path(request) -> str:
+    chat_id = request.GET.get("return_chat", "")
+    if chat_id:
+        try:
+            return reverse("chat_view", kwargs={"chat_id": uuid.UUID(chat_id)})
+        except ValueError:
+            # An invalid chat ID can still fall back to the originating page.
+            pass
+
+    try:
+        referer = urlparse(request.headers.get("Referer", ""))
+        if referer.scheme == request.scheme and referer.netloc.lower() == request.get_host().lower():
+            match = resolve(referer.path)
+            if match.url_name == "chat_view":
+                return reverse("chat_view", kwargs=match.kwargs)
+    except (ValueError, Resolver404):
+        # A malformed or unknown referrer leaves the chat home as the fallback.
+        pass
+    return reverse("main")
+
+
+# Address the public loopback origin directly so ASLM Mirror leaves the redirect to the browser.
+def _shared_file_return_location(request) -> str:
+    path = _shared_file_return_path(request)
+    route = request.headers.get("X-ASLM-Mirror-Route", "")
+    host = request.headers.get("X-Forwarded-Host", "")
+    port = re.fullmatch(r"127\.0\.0\.1:([1-9][0-9]{0,4})", host)
+    if port and int(port[1]) <= 65535 and re.fullmatch(r"/[\w-]+/[\w-]+", route, flags=re.ASCII):
+        return f"http://{host}{route}{path}"
+    return path
+
+
+# Redirect a failed document navigation while preserving file errors for downloads and media clients.
+def _shared_file_error_response(request, error: str, status: int) -> HttpResponse:
+    if request.method == "GET" and not request.headers.get("Range"):
+        destination = request.headers.get("Sec-Fetch-Dest")
+        mode = request.headers.get("Sec-Fetch-Mode")
+        if destination or mode:
+            is_document = destination in {None, "document"} and mode in {None, "navigate"}
+        else:
+            accept = request.headers.get("Accept", "").lower().split(",")
+            is_document = any(value.partition(";")[0].strip() == "text/html" for value in accept)
+        if is_document:
+            return HttpResponseRedirect(
+                _shared_file_return_location(request), status=303, headers={"Cache-Control": "no-store"}
+            )
+    return JsonResponse({"error": error}, status=status)
+
+
 # Download a model-shared local file after validating its workspace path.
 def shared_file_download_api(request):
     if request.method not in {"GET", "HEAD"}:
@@ -1767,12 +1818,12 @@ def shared_file_download_api(request):
         response["Cache-Control"] = "private, no-cache"
         return response
     except FileNotFoundError:
-        return JsonResponse({"error": "Shared file not found"}, status=404)
+        return _shared_file_error_response(request, "Shared file not found", 404)
     except ValueError as exc:
-        return JsonResponse({"error": str(exc)}, status=400)
+        return _shared_file_error_response(request, str(exc), 400)
     except Exception as exc:
         logger.exception("Failed to download shared file")
-        return JsonResponse({"error": str(exc)}, status=500)
+        return _shared_file_error_response(request, str(exc), 500)
 
 
 # Open the host file manager and select one validated shared file.
