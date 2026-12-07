@@ -5365,6 +5365,111 @@ body.is-resizing-reasoning-drawer * {
   color: var(--c-text);
 }
 
+.mcp-config-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.mcp-config-header .mcp-config-docs {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: 38px;
+  padding-inline: 14px;
+  border-radius: var(--r-sm);
+  background: var(--c-primary);
+  color: var(--c-white);
+  font-size: var(--font-size-caption-1);
+  font-weight: 600;
+  text-decoration: none;
+  transition: none;
+}
+
+.mcp-config-docs:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 2px;
+}
+
+.mcp-config-create {
+  width: min(520px, 100%);
+}
+
+.mcp-config-content {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.mcp-config-form,
+.mcp-config-fields,
+.mcp-config-field {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.mcp-config-buttons,
+.mcp-config-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.mcp-config-buttons .preset-action-btn,
+.mcp-config-row .preset-action-btn,
+.mcp-config-collection > .preset-action-btn {
+  flex: 0 1 auto;
+}
+
+.mcp-config-buttons [aria-pressed="true"] {
+  border-color: var(--c-primary);
+}
+
+.mcp-config-input {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 6px 10px;
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--r-md);
+  background: var(--surface-tertiary);
+  color: var(--c-text);
+  font: inherit;
+  box-sizing: border-box;
+}
+
+.mcp-config-buttons > .settings-select-wrap,
+.mcp-config-row .mcp-config-input {
+  flex: 1 1 9rem;
+  min-width: 0;
+}
+
+.mcp-config-collection {
+  min-inline-size: 0;
+  margin: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--r-md);
+}
+
+.mcp-config-fields:not(:empty) + .preset-action-btn {
+  margin-block-start: var(--space-2);
+}
+
+.mcp-config-input[aria-invalid="true"] {
+  border-color: var(--c-error);
+}
+
+.mcp-config-field label,
+.mcp-config-collection legend,
+.mcp-config-notice {
+  font-size: var(--font-size-caption-1);
+  color: var(--c-text);
+}
+
 .mcp-json-editor {
   display: flex;
   flex-direction: column;
@@ -5377,7 +5482,7 @@ body.is-resizing-reasoning-drawer * {
   flex-direction: row;
   align-items: stretch;
   min-height: 200px;
-  max-height: min(56vh, 560px);
+  height: min(56vh, 560px);
   border: 1px solid var(--c-border-strong);
   border-radius: var(--r-md);
   background: var(--surface-tertiary);
@@ -5400,7 +5505,7 @@ body.is-resizing-reasoning-drawer * {
   line-height: var(--leading-ui);
   white-space: pre;
   text-align: right;
-  color: var(--c-gray-2);
+  color: var(--c-text);
   tab-size: 2;
   transform: translateY(0);
   will-change: transform;
@@ -5476,6 +5581,8 @@ body.is-resizing-reasoning-drawer * {
   font-size: var(--font-size-caption-2);
   color: var(--c-error);
   line-height: var(--leading-ui);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
 }
 
 .mcp-json-modal-actions {
@@ -5495,7 +5602,7 @@ body.is-resizing-reasoning-drawer * {
 /* Highlight.js JSON inside MCP modal — theme-driven (overrides vendor atom-one-dark) */
 .mcp-json-modal .hljs {
   background: transparent;
-  color: var(--c-text-muted);
+  color: var(--c-text);
 }
 
 .mcp-json-modal .hljs-attr,
@@ -5517,7 +5624,7 @@ body.is-resizing-reasoning-drawer * {
 
 .mcp-json-modal .hljs-punctuation,
 .mcp-json-modal .hljs-meta {
-  color: var(--c-gray-2);
+  color: var(--c-text);
 }
 
 .mcp-json-modal .hljs-keyword {

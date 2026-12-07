@@ -13,13 +13,14 @@ import {
   isThinkingParameterKey,
   setNestedValue
 } from '../main/utils.js';
-import { getJson, patchJson, postJson } from '../main/api.js';
+import { getJson, postJson } from '../main/api.js';
 import { t } from '../main/i18n.js';
 import { messageDialog } from './dialogs.js';
+import { mcpConnectionStatus, openMcpEditor } from './mcp-editor.js';
 
 // Parameters UI.
 // Create helpers for model controls, tool selection, and option payloads.
-export function createParametersUi(context) {
+export function createParametersUi(context, settingsSelectUi) {
   const { dom, state, icons } = context;
 
   // Tool selection helpers.
@@ -306,6 +307,7 @@ export function createParametersUi(context) {
             }
           });
 
+          $row.attr('title', mcpConnectionStatus(server));
           $row.append($rowName).append($checkbox);
           $list.append($row);
         });
@@ -331,7 +333,7 @@ export function createParametersUi(context) {
       $manage.on('click', function onOpenMcp(ev) {
         ev.preventDefault();
         ev.stopPropagation();
-        openMcpJsonEditor();
+        openMcpEditor(() => state.userMcpToolServers || [], reloadAvailableToolServers, settingsSelectUi);
       });
 
       const $divider = $('<div class="composer-skills-flyout-divider" aria-hidden="true">');
@@ -343,36 +345,6 @@ export function createParametersUi(context) {
       $entry.append($trigger).append($flyout);
       $host.append($entry);
     });
-  }
-
-  // MCP JSON editor helpers.
-  function escapeHtmlPlain(value) {
-    return String(value || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
-  }
-
-  // Highlight JSON source for the MCP JSON editor.
-  function highlightJsonHtml(source) {
-    const text = String(source || '');
-    if (typeof hljs === 'undefined' || !hljs.highlight) {
-      return escapeHtmlPlain(text);
-    }
-    try {
-      return hljs.highlight(text, { language: 'json', ignoreIllegals: true }).value;
-    } catch (_err) {
-      return escapeHtmlPlain(text);
-    }
-  }
-
-  // Build line numbers for the MCP JSON editor gutter.
-  function buildGutterLines(lineCount) {
-    const lines = [];
-    for (let i = 1; i <= lineCount; i += 1) {
-      lines.push(String(i));
-    }
-    return lines.join('\n');
   }
 
   // Re-fetch the live tool server list and refresh the composer controls.
@@ -411,113 +383,6 @@ export function createParametersUi(context) {
       }
     }
   }
-
-  // Reload tool servers after MCP config is saved.
-  async function refreshToolServersAfterMcpSave() {
-    await reloadAvailableToolServers();
-  }
-
-  // Open the modal MCP JSON configuration editor.
-  async function openMcpJsonEditor() {
-    let data;
-    try {
-      data = await getJson('/api/mcp_config/');
-    } catch (err) {
-      await messageDialog(t('errors.generic', null, 'Something went wrong'), err && err.message ? err.message : String(err));
-      return;
-    }
-
-    const initial = typeof data.content === 'string' ? data.content : '';
-
-    const $modal = $('<div class="mcp-json-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="mcpJsonModalTitle">');
-    const $box = $('<div class="mcp-json-modal">');
-    const $title = $('<div class="mcp-json-modal-title" id="mcpJsonModalTitle">').text(t('mcp.modalTitle'));
-    const $editor = $('<div class="mcp-json-editor">');
-    const $body = $('<div class="mcp-json-editor-body">');
-    const $gutter = $('<div class="mcp-json-editor-gutter" aria-hidden="true">');
-    const $gutterInner = $('<div class="mcp-json-editor-gutter-inner">');
-    const $cell = $('<div class="mcp-json-editor-cell">');
-    const $hlWrap = $('<div class="mcp-json-highlight-layer">');
-    const $pre = $('<pre class="mcp-json-highlight-pre">');
-    const $code = $('<code class="hljs language-json">');
-    const $ta = $('<textarea class="mcp-json-editor-textarea" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off">').val(initial);
-
-    $pre.append($code);
-    $hlWrap.append($pre);
-    $gutter.append($gutterInner);
-    $cell.append($hlWrap).append($ta);
-    $body.append($gutter).append($cell);
-    $editor.append($body);
-
-    const $err = $('<div class="mcp-json-modal-error" role="alert">').hide();
-    const $actions = $('<div class="mcp-json-modal-actions">');
-    const $cancel = $('<button type="button" class="preset-action-btn">').text(t('mcp.cancel'));
-    const $save = $('<button type="button" class="preset-action-btn preset-action-btn-primary">').text(t('mcp.save'));
-    $actions.append($cancel).append($save);
-
-    function syncLayers() {
-      const raw = $ta.val();
-      $code.html(highlightJsonHtml(raw));
-      const lines = raw.length === 0 ? 1 : raw.split('\n').length;
-      $gutterInner.text(buildGutterLines(lines));
-      const sh = $ta.prop('scrollHeight');
-      $pre.css('min-height', `${Math.max(sh, $ta.outerHeight() || 0)}px`);
-    }
-
-    function syncScroll() {
-      const st = $ta.scrollTop();
-      $hlWrap.css('transform', `translateY(-${st}px)`);
-      $gutterInner.css('transform', `translateY(-${st}px)`);
-    }
-
-    $ta.on('input', function onInput() {
-      syncLayers();
-      syncScroll();
-    });
-    $ta.on('scroll', syncScroll);
-
-    function closeModal() {
-      $modal.remove();
-    }
-
-    $cancel.on('click', closeModal);
-    $modal.on('click', function onBackdrop(ev) {
-      if (ev.target === $modal[0]) {
-        closeModal();
-      }
-    });
-
-    $save.on('click', async function onSave(ev) {
-      if (ev) {
-        ev.preventDefault();
-        ev.stopPropagation();
-      }
-      $err.hide();
-      try {
-        await patchJson('/api/mcp_config/', { content: $ta.val() });
-        closeModal();
-        try {
-          await refreshToolServersAfterMcpSave();
-        } catch (refreshErr) {
-          if (typeof window.console !== 'undefined' && window.console.warn) {
-            window.console.warn(refreshErr);
-          }
-        }
-      } catch (err) {
-        $err.text(err && err.message ? err.message : String(err)).show();
-      }
-    });
-
-    $box.append($title).append($editor).append($err).append($actions);
-    $modal.append($box);
-    $('body').append($modal);
-    requestAnimationFrame(function afterLayout() {
-      syncLayers();
-      syncScroll();
-      $ta.trigger('focus');
-    });
-  }
-
 
   // Dynamic panel helpers.
   // Show a placeholder in the model selector while models are unavailable.

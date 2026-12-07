@@ -2509,15 +2509,17 @@ def load_chat_api(request, chat_id):
 
 # Model and tool discovery APIs
 
-# Read or replace the raw text of the user MCP configuration file. A GET returns the current text; a
-# PUT or PATCH validates and saves the new text and drops the tool server caches so it takes effect.
+# Read, preview or save the MCP editor draft. Only saves invalidate the live tool registry.
 def mcp_config_api(request):
-    mcp_json.ensure_default_mcp_json()
-
     if request.method == "GET":
-        return JsonResponse({"content": mcp_json.load_raw_text()})
+        text = mcp_json.load_raw_text()
+        try:
+            return JsonResponse(mcp_json.prepare_editor_document(text))
+        except mcp_json.McpConfigError as exc:
+            # Keep malformed files editable in the JSON view.
+            return JsonResponse({"content": text, "issue": exc.details, "error": str(exc)})
 
-    if request.method not in {"PUT", "PATCH"}:
+    if request.method not in {"POST", "PUT", "PATCH"}:
         return JsonResponse({"error": "Invalid request method"}, status=405)
 
     # Read the new configuration text from the request body.
@@ -2529,10 +2531,17 @@ def mcp_config_api(request):
     content = payload.get("content")
     if not isinstance(content, str):
         return JsonResponse({"error": "Expected JSON object with string field 'content'"}, status=400)
+    rows = payload.get("servers")
+    if rows is not None and not isinstance(rows, list):
+        return JsonResponse({"error": "Expected a list in the 'servers' field"}, status=400)
 
-    # Save it; save_raw_text rejects invalid configuration with a ValueError.
+    # Preview edits with the same validator as a save, without touching the file or the MCP servers.
     try:
-        mcp_json.save_raw_text(content)
+        if request.method == "POST":
+            return JsonResponse(mcp_json.prepare_editor_document(content, rows))
+        saved = mcp_json.save_raw_text(content, rows)
+    except mcp_json.McpConfigError as exc:
+        return JsonResponse({"error": str(exc), "issue": exc.details}, status=400)
     except ValueError as exc:
         return JsonResponse({"error": str(exc)}, status=400)
 
@@ -2540,7 +2549,7 @@ def mcp_config_api(request):
     tool_registry.reset_cache()
     _clear_tool_server_cache()
 
-    return JsonResponse({"ok": True, "content": mcp_json.load_raw_text()})
+    return JsonResponse({"ok": True, **saved})
 
 
 # Restart configured user MCP sessions and return freshly discovered tools.

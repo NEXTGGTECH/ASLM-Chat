@@ -1923,19 +1923,17 @@ def _merge_user_mcp_servers(
             else mcp_json.iter_user_mcp_entries_for(resolved_module_dir, reserved)
         )
 
-        # Fetch each user server's tools; a fetch error is surfaced in its description.
+        # Keep the connection outcome distinct from a successful empty tool list.
         for entry in entries:
             tools, err = user_mcp_client.fetch_tool_definitions(entry)
-            description = f"User MCP server ({entry.transport})"
-            if err:
-                description = f"{description}. {err}"
             placeholder = resolved_module_dir / "MCP" / f".user_mcp_{entry.server_id}"
             discovered[entry.server_id] = {
                 "id": entry.server_id,
                 "name": entry.display_name,
-                "description": description[:500],
+                "description": f"User MCP server ({entry.transport})",
                 "tools": tools,
                 "user_mcp": True,
+                "connection_error": err,
                 "user_mcp_entry": entry,
                 "module": None,
                 "supports": None,
@@ -2191,6 +2189,8 @@ def _serialize_server(server_definition: dict[str, Any]) -> dict[str, Any]:
         payload["requires_docker"] = True
     if server_definition.get("user_mcp"):
         payload["user_mcp"] = True
+        payload["config_key"] = server_definition["user_mcp_entry"].config_key
+        payload["connection_error"] = server_definition["connection_error"]
     return payload
 
 
