@@ -1708,23 +1708,29 @@ def _extract_model_name(model_entry: Any) -> str:
     return ""
 
 
-# Return the sorted, deduplicated model names of an engine, using the model list cache. A failed
-# or unsupported listing returns an empty list and is not cached.
-def _load_models_for_engine(engine: str) -> list[str]:
+# Return sorted, deduplicated model names. Propagate Ollama listing failures when the selector needs
+# to distinguish an unavailable runtime from an empty inventory.
+def _load_models_for_engine(engine: str, *, raise_ollama_errors: bool = False) -> list[str]:
     cached_models = _get_cached_model_list(engine)
     if cached_models is not None:
         return cached_models
 
-    # Ask the engine; listing errors degrade to an empty list so the UI keeps working.
     try:
-        raw_models = llm_api.get_models(engine)
+        if raise_ollama_errors:
+            raw_models = llm_api.get_models(engine, raise_on_error=True)
+        else:
+            raw_models = llm_api.get_models(engine)
     except NotImplementedError:
         logger.info("Model listing is not implemented for engine %s", engine)
         _print_runtime_event(f"Models not supported for engine={engine}.")
+        if raise_ollama_errors:
+            raise
         return []
     except Exception as exc:
         logger.warning("Failed to load models for engine %s: %s", engine, exc)
         _print_runtime_event(f"Model list failed: engine={engine}, error={exc}")
+        if raise_ollama_errors:
+            raise
         return []
 
     model_names = []
@@ -5437,7 +5443,15 @@ def get_models_api(request):
         _clear_cached_model_list(engine)
 
     started_at = time.perf_counter()
-    models = _load_models_for_engine(engine)
+    if settings.is_ollama_engine(engine):
+        try:
+            models = _load_models_for_engine(engine, raise_ollama_errors=True)
+        except Exception:
+            # The loader already logs the failure. Keep the error distinct from a successful empty list.
+            return JsonResponse({"error": "Could not load Ollama models"}, status=503)
+    else:
+        models = _load_models_for_engine(engine)
+
     _print_runtime_event(
         f"Models loaded: engine={engine}, count={len(models)}, took={(time.perf_counter() - started_at):.2f}s"
     )

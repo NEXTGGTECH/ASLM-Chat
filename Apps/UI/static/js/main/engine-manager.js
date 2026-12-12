@@ -242,6 +242,7 @@ export function createEngineManager(context, dependencies) {
 
   // Reset all model-dependent UI state to a neutral placeholder.
   function resetModelUiState(message) {
+    dom.$ollamaModelsHint.prop('hidden', true);
     parametersUi.showModelPlaceholder(message || 'Models load on demand');
     state.currentModelInfo = null;
     resetPresetUi();
@@ -361,7 +362,14 @@ export function createEngineManager(context, dependencies) {
 
 
   // Model list rendering.
-  // Rebuild the model selector and return the chosen model value.
+  // Explain a failed Ollama probe while keeping the generic placeholder for other engines.
+  function modelListErrorMessage(engine) {
+    return engine === 'ollama-service'
+      ? t('settings.ollamaUnavailable', null, 'Could not load Ollama models')
+      : 'No models available';
+  }
+
+  // Rebuild the model selector from a successful model list and return the chosen value.
   function renderModelOptions(models, preferredModel) {
     const uniqueModels = normalizeModelNames(models);
     const fallbackModel = uniqueModels[0] || '';
@@ -370,13 +378,16 @@ export function createEngineManager(context, dependencies) {
       ? preferredModel
       : (uniqueModels.includes(rememberedModel) ? rememberedModel : fallbackModel);
 
-    dom.$modelSelector.empty();
-
+    const showHint = getActiveEngine() === 'ollama-service' && uniqueModels.length === 0;
+    dom.$ollamaModelsHint.prop('hidden', !showHint);
     if (!uniqueModels.length) {
-      dom.$modelSelector.append('<option value="">No models available</option>');
+      parametersUi.showModelPlaceholder(showHint
+        ? t('settings.ollamaNoModels', null, 'No Ollama models found')
+        : 'No models available');
       return '';
     }
 
+    dom.$modelSelector.empty();
     uniqueModels.forEach(function appendModel(modelName) {
       const $option = $('<option>').val(modelName).text(modelName);
       if (modelName === selectedModel) {
@@ -388,26 +399,11 @@ export function createEngineManager(context, dependencies) {
     return selectedModel;
   }
 
-  // Fetch the model list for one engine, including Ollama warm-up retry.
+  // Fetch one model list. The backend retries Ollama while its runtime starts.
   async function fetchModelsForEngine(engine, fetchOptions) {
-    const forceRefresh = Boolean(fetchOptions && fetchOptions.refresh);
-    const refreshSuffix = forceRefresh ? '&refresh=1' : '';
-
-    // Perform one raw /api/models request.
-    async function runFetch() {
-      const data = await getJson(`/api/models/?engine=${encodeURIComponent(engine)}${refreshSuffix}`);
-      return data.models || [];
-    }
-
-    const models = await runFetch();
-    if (models.length > 0 || normalizeEngineValue(engine) !== 'ollama-service') {
-      return models;
-    }
-
-    await new Promise(function waitForWarmup(resolve) {
-      window.setTimeout(resolve, 1200);
-    });
-    return runFetch();
+    const refreshSuffix = fetchOptions?.refresh ? '&refresh=1' : '';
+    const data = await getJson(`/api/models/?engine=${encodeURIComponent(engine)}${refreshSuffix}`);
+    return data.models;
   }
 
   // Ensure the active engine has a rendered model list and loaded model info.
@@ -422,8 +418,13 @@ export function createEngineManager(context, dependencies) {
       return selectedModel;
     }
 
+    const selectionVersion = state.engineSelectionVersion;
     resetModelUiState('Loading models...');
     const models = await fetchModelsForEngine(engine);
+    if (selectionVersion !== state.engineSelectionVersion) {
+      return '';
+    }
+
     state.modelsCache[engine] = models;
     const selectedModel = renderModelOptions(models, preferredModel);
     await loadModelInfo(selectedModel);
@@ -488,11 +489,16 @@ export function createEngineManager(context, dependencies) {
             preferredModel: settingsOptions.preferredModel || ''
           });
         } catch (error) {
+          if (selectionVersion !== state.engineSelectionVersion) {
+            return;
+          }
           console.error('Failed to load models after engine initialization:', error);
-          resetModelUiState('No models available');
+          resetModelUiState(modelListErrorMessage(normalizedEngine));
         }
       }
-      syncModelsRefresh();
+      if (selectionVersion === state.engineSelectionVersion) {
+        syncModelsRefresh();
+      }
       return;
     }
 
@@ -515,13 +521,21 @@ export function createEngineManager(context, dependencies) {
             preferredModel: settingsOptions.preferredModel || ''
           });
         } catch (error) {
+          if (selectionVersion !== state.engineSelectionVersion) {
+            return;
+          }
           console.error('Failed to load models after engine switch:', error);
-          resetModelUiState('No models available');
+          resetModelUiState(modelListErrorMessage(normalizedEngine));
         }
       }
 
-      syncModelsRefresh();
+      if (selectionVersion === state.engineSelectionVersion) {
+        syncModelsRefresh();
+      }
     } catch (error) {
+      if (selectionVersion !== state.engineSelectionVersion) {
+        return;
+      }
       state.activeEngine = previousEngine;
       state.runtimeSettings['llm-engine'] = previousEngine;
       dom.$body.data('llm-engine', previousEngine);
@@ -563,7 +577,8 @@ export function createEngineManager(context, dependencies) {
 
       const shouldRerender = !hadRenderedOptions
         || !areModelListsEqual(previousModels, refreshedModels)
-        || (previousSelectedModel && !refreshedModels.includes(previousSelectedModel));
+        || (previousSelectedModel && !refreshedModels.includes(previousSelectedModel))
+        || (engine === 'ollama-service' && refreshedModels.length === 0 && dom.$ollamaModelsHint.prop('hidden'));
 
       if (!shouldRerender) {
         return;
@@ -573,6 +588,17 @@ export function createEngineManager(context, dependencies) {
       if (selectedModel !== previousSelectedModel) {
         await loadModelInfo(selectedModel);
       }
+    } catch (error) {
+      if (refreshVersion === state.engineSelectionVersion && engine === 'ollama-service') {
+        dom.$ollamaModelsHint.prop('hidden', true);
+        if (previousModels.length === 0) {
+          const message = modelListErrorMessage(engine);
+          if (dom.$modelSelector.children('option').text() !== message) {
+            parametersUi.showModelPlaceholder(message);
+          }
+        }
+      }
+      throw error;
     } finally {
       state.modelsRefreshInFlight = false;
 

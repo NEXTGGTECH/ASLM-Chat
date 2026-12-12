@@ -48,6 +48,7 @@ export function createAppContext() {
     $engineApiKeyInput: $('#engineApiKeyInput'),
     $engineApiKeyStatus: $('#engineApiKeyStatus'),
     $modelSelector: $('#modelSelector'),
+    $ollamaModelsHint: $('#ollamaModelsHint'),
     $presetGroup: $('#ollamaPresetGroup'),
     $presetSelector: $('#ollamaPresetSelector'),
     $presetCreateBtn: $('#ollamaPresetCreateBtn'),

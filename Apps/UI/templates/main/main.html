@@ -224,6 +224,10 @@
                             {% endif %}
                         </select>
                     </div>
+                    <div class="ollama-models-hint" id="ollamaModelsHint" hidden>
+                        <p>{% t "settings.ollamaModelsDownloadHint" %}</p>
+                        <p>{% t "settings.ollamaModelsPathHint" %}</p>
+                    </div>
                 </div>
                 <div class="setting-group" id="ollamaPresetGroup" style="display:none;">
                     <label class="setting-label" for="ollamaPresetSelector">{% t "settings.preset" %}</label>

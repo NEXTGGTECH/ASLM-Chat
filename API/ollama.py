@@ -193,20 +193,21 @@ def _call_with_runtime_retry(operation: Any, description: str) -> Any:
     raise RuntimeError(f"Ollama operation failed: {description}")
 
 
-# Return the locally available Ollama models, or an empty list when listing fails. The SDK answer may
-# be a dict or an object with a models attribute.
-def get_models() -> list[dict[str, Any]]:
+# Return local models, optionally propagating listing failures to callers that display the inventory.
+def get_models(*, raise_on_error: bool = False) -> list[dict[str, Any]]:
     client = get_client()
     try:
         response = _call_with_runtime_retry(client.list, "list models")
     except Exception as exc:
+        if raise_on_error:
+            raise
         logger.error("[Ollama API] Error listing models: %s", exc)
         return []
 
-    if isinstance(response, dict):
-        return response.get("models", [])
-
-    return getattr(response, "models", []) or []
+    models = response.get("models") if isinstance(response, dict) else getattr(response, "models", None)
+    if raise_on_error and not isinstance(models, list):
+        raise ValueError("Ollama did not return a model list")
+    return models or []
 
 
 # Pull a model from Ollama and return the SDK result; with stream=True in kwargs it is a progress

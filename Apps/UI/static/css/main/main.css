@@ -449,6 +449,23 @@
   position: relative;
 }
 
+.ollama-models-hint {
+  padding: 8px;
+  border-radius: var(--r-sm);
+  background: var(--surface-tertiary);
+  color: var(--c-text);
+  font-size: var(--font-size-caption-1);
+  line-height: var(--leading-ui);
+}
+
+.ollama-models-hint p {
+  margin: 0;
+}
+
+.ollama-models-hint p + p {
+  margin-block-start: 4px;
+}
+
 .model-selector-wrap .model-selector {
   padding-right: 58px;
 }

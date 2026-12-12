@@ -68,11 +68,11 @@ def _get_engine_module(engine: str | None) -> ModuleType:
 
 
 # Prepare the engine runtime and return the list of models exposed by the selected engine.
-def get_models(engine: str | None) -> Any:
+def get_models(engine: str | None, **kwargs: Any) -> Any:
     prepare_runtime(engine)
     module = _get_engine_module(engine)
     if hasattr(module, "get_models"):
-        return module.get_models()
+        return module.get_models(**kwargs)
 
     raise NotImplementedError(f"Engine {engine} does not implement get_models")
 
