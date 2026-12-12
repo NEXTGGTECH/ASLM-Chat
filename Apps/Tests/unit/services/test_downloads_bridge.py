@@ -406,6 +406,76 @@ def test_huggingface_readme_renders_badges_inside_html():
     assert "[![Example](literal.svg)](example.md)" in output
 
 
+# Verify that split weights form one installable variant and keep the same key in the local inventory.
+def test_huggingface_split_gguf_round_trips_through_the_bridge(monkeypatch, tmp_path):
+    repo = "owner/Model"
+    revision = "f" * 40
+    files = [
+        ("quant/Model-Q4_K_M-00002-of-00002.gguf", 110, "a"),
+        ("quant/Model-Q4_K_M-00001-of-00002.gguf", 240, "b"),
+        ("quant/Model-Q6_K-00001-of-00002.gguf", 480, "c"),
+        ("Model-Q8_0.gguf", 550, "d"),
+        ("Model-LoRA.gguf", 15, "e"),
+        ("mmproj-F16.gguf", 13, "1"),
+        ("MTP/Model-Q8_0.gguf", 20, "2"),
+    ]
+    record = {
+        "id": repo,
+        "sha": revision,
+        "tags": ["vision"],
+        "siblings": [{"rfilename": name, "size": size, "lfs": {"sha256": digest * 64}} for name, size, digest in files],
+    }
+    monkeypatch.setattr(huggingface_catalog, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(huggingface_catalog, "_request_json", lambda *args: (record, ""))
+    request = {"protocolVersion": 1, "categoryId": huggingface_catalog.CATEGORY_ID}
+    detail = downloads_bridge.dispatch({**request, "operation": "describe_item", "resourceKey": f"hf:{repo}"})
+    assert detail["itemDetail"]["allowImplicitVariant"] is False
+    assert [variant["title"] for variant in detail["itemDetail"]["variants"]] == ["Model-Q8_0", "Model-Q4_K_M"]
+    variant = detail["itemDetail"]["variants"][1]
+    key = variant["resourceKey"]
+    assert detail["itemDetail"]["defaultVariantResourceKey"] == key
+    assert variant["size"] == 363
+    assert "_importFiles" not in variant
+    install = downloads_bridge.dispatch({**request, "operation": "resolve_install", "resourceKey": key})
+    action = install["installManifest"]["actions"][0]
+    assert action["type"] == "ollama_import"
+    assert [file["name"] for file in action["files"]] == [
+        "Model-Q4_K_M-00001-of-00002.gguf", "Model-Q4_K_M-00002-of-00002.gguf", "mmproj-F16.gguf",
+    ]
+    assert action["files"][0]["url"].endswith(f"/resolve/{revision}/quant/Model-Q4_K_M-00001-of-00002.gguf")
+    assert action["files"][0]["sha256"] == "b" * 64
+    reference = action["model"]
+    local = ollama_inventory._parse_model({"model": reference, "size": 363})
+    assert local is not None
+    assert downloads_bridge.inventory_resources((local,))[huggingface_catalog.CATEGORY_ID] == [key]
+    uninstall = downloads_bridge.dispatch({**request, "operation": "resolve_uninstall", "resourceKey": key})
+    assert uninstall["uninstallManifest"]["actions"][0]["model"] == reference
+    direct = huggingface_catalog.build_manifest(f"hf:{repo}:Model-Q8_0.gguf", uninstall=False)
+    assert direct["actions"][0]["type"] == "ollama_pull"
+
+
+# Verify that tree pagination can complete a shard set and supply the correct LFS digests.
+def test_huggingface_tree_fallback_combines_shards_across_pages(monkeypatch):
+    repo = "owner/Model"
+    revision = "f" * 40
+    calls = []
+
+    # Return one part per tree page, with the Hub's continuation URL on the first page.
+    def request(path, params, response_type, timeout=None):
+        calls.append((path, params))
+        if response_type is dict:
+            return {"id": repo, "sha": revision}, ""
+        index = 2 if ("cursor", "next-page") in params else 1
+        path = f"sub/Model-0000{index}-of-00002.gguf"
+        link = "https://huggingface.co/api/models/repo/tree/main?cursor=next-page" if index == 1 else ""
+        return [{"type": "file", "path": path, "size": 100, "lfs": {"oid": str(index) * 64}}], link
+
+    monkeypatch.setattr(huggingface_catalog, "_request_json", request)
+    variant, = huggingface_catalog._describe(repo)["variants"]
+    assert variant["size"] == 200
+    assert [file["sha256"] for file in variant["_importFiles"]] == ["1" * 64, "2" * 64]
+    assert calls[-1] == (f"/{repo}/tree/{revision}", [("recursive", "true"), ("cursor", "next-page")])
+
 
 # Verify that an unknown operation and an unknown category id each fail with an explicit error.
 def test_dispatch_rejects_unknown_operations_and_categories():
@@ -586,8 +656,8 @@ def test_downloaded_hf_detail_keeps_original_variants_and_documents(monkeypatch)
         lambda *args: ({
             "id": "Author/Model",
             "siblings": [
-                {"rfilename": "Model-Q4_K_M.gguf", "lfs": {"sha256": "a" * 64}},
-                {"rfilename": "Model-Q8_0.gguf", "lfs": {"sha256": "b" * 64}},
+                    {"rfilename": "Model-Q4_K_M.gguf", "size": 20, "lfs": {"sha256": "a" * 64}},
+                    {"rfilename": "Model-Q8_0.gguf", "size": 40, "lfs": {"sha256": "b" * 64}},
                 {"rfilename": "README.md"},
             ],
         }, None),

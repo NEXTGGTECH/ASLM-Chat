@@ -649,6 +649,7 @@ def _localize_response(payload: dict[str, Any]) -> dict[str, Any]:
         # Variant summaries mention the supported input types ("text", "image").
         for variant in owner.get("variants", []):
             variant.pop("_blobDigest", None)
+            variant.pop("_importFiles", None)
             variant["summary"] = re.sub(
                 r"\b(text|image)\b",
                 lambda match: translate(f"downloadsBridge.summary.{match.group().lower()}", locale=locale),
@@ -1825,8 +1826,11 @@ def _build_uninstall_manifest(resource_key: str) -> dict[str, Any]:
 def _downloaded_variant_key(model: ollama_inventory.LocalModel) -> str:
     if model.provider == "ollama":
         return _variant_resource_key(model.family, model.tag)
-    if model.reference.lower().startswith("hf.co/") and huggingface_catalog.is_model_file(model.tag):
-        return f"hf:{model.family}:{model.tag}"
+    if model.reference.lower().startswith("hf.co/"):
+        if imported := huggingface_catalog.imported_resource_key(model.family, model.tag):
+            return imported
+        if huggingface_catalog.is_model_file(model.tag):
+            return f"hf:{model.family}:{model.tag}"
     return f"{LOCAL_VARIANT_PREFIX}{model.reference}"
 
 
@@ -2137,11 +2141,13 @@ def dispatch(request: dict[str, Any]) -> dict[str, Any]:
             try:
                 if operation == "describe_item":
                     return _response(**huggingface_catalog.describe_item(resource_key, use_cache))
-                manifest = huggingface_catalog.build_manifest(resource_key, uninstall=operation == "resolve_uninstall")
+                manifest = huggingface_catalog.build_manifest(
+                    resource_key, uninstall=operation == "resolve_uninstall", prefer_cached=use_cache,
+                )
                 if operation == "resolve_uninstall":
                     return _response(uninstall_manifest=manifest)
                 return _response(install_manifest=manifest)
-            except ValueError as exc:
+            except (requests.RequestException, ValueError) as exc:
                 return _response(success=False, error=str(exc))
 
     # Route the request explicitly so unsupported operations fail clearly.
