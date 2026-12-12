@@ -48,6 +48,7 @@ from Services.upload_storage import (
 )
 from Settings import settings
 from Settings import skills as skills_config
+from Tools.generative_ui import SNAPSHOT_PREFIX, widget_text
 from Tools.system_prompts import get_system_prompt, is_instant_generation
 
 logger = logging.getLogger(__name__)
@@ -1844,6 +1845,11 @@ def _llm_entries_from_assistant_transcript(
                 if summary_content:
                     llm_entries.append({"role": "system", "content": summary_content})
                 continue
+            if entry["role"] == "tool" and str(entry.get("alias") or "").startswith(SNAPSHOT_PREFIX):
+                summary = widget_text(entry)
+                if summary:
+                    llm_entries.append({"role": "assistant", "content": summary})
+                    continue
             payload = {
                 "role": entry["role"],
                 "content": entry.get("content", ""),
@@ -2284,7 +2290,8 @@ def _serialize_tool_call_marker(tool_event: dict[str, Any]) -> str:
     }
     if isinstance(tool_event.get("tool_ui"), dict):
         payload["tool_ui"] = tool_event["tool_ui"]
-    return f'<tool_call>{json.dumps(payload, ensure_ascii=False)}</tool_call>'
+    encoded = json.dumps(payload, ensure_ascii=False).replace("<", "\\u003c")
+    return f"<tool_call>{encoded}</tool_call>"
 
 
 # Serialize a tool result into the <tool_result> marker that is streamed to the frontend.
@@ -2300,7 +2307,8 @@ def _serialize_tool_result_marker(
         payload["tool_ui"] = tool_ui
     if isinstance(structured_content, dict):
         payload["structured_content"] = structured_content
-    return f'<tool_result>{json.dumps(payload, ensure_ascii=False)}</tool_result>'
+    encoded = json.dumps(payload, ensure_ascii=False).replace("<", "\\u003c")
+    return f"<tool_result>{encoded}</tool_result>"
 
 
 # Encode one realtime tool activity event for the frontend event timeline.
@@ -4611,6 +4619,7 @@ def _stream_chat_response(
     current_user_message_id: int | str | None = None,
     persist_messages: bool = True,
     job: ChatJob | None = None,
+    preserved_widgets: list[dict[str, Any]] | None = None,
 ):
     # Output buffers and flags of the running stream: visible text, reasoning, the structured
     # transcript, the last reported token usage, and whether a <think> block is currently open.
@@ -4816,10 +4825,24 @@ def _stream_chat_response(
         tool_context = generate_kwargs.get("tool_context")
         if isinstance(tool_context, dict):
             tool_context["generation_id"] = str(generation_id or "")
+        # Restore completed widgets when context compression replaces the streamed draft.
         if isinstance(compression_event, dict):
             transcript_entries.append(compression_event)
+        restored_widgets = []
+        for result in preserved_widgets or []:
+            widget = result["structured_content"]["widget"]
+            alias = f"{SNAPSHOT_PREFIX}{widget['id']}"
+            restored_widgets.append({**result, "alias": alias})
+        transcript_entries.extend(restored_widgets)
+        if transcript_entries:
             persist_stream_snapshot(force=True)
+        if isinstance(compression_event, dict):
             yield _serialize_context_compression_marker(compression_event)
+        for result in restored_widgets:
+            yield _serialize_tool_result_marker(
+                result["alias"], result["content"],
+                tool_ui=result["tool_ui"], structured_content=result["structured_content"],
+            )
 
         # Consume the adapter's chunks. Dict chunks carry tool progress, transcript entries, tool
         # results or tool calls; every other chunk carries reasoning and visible text.

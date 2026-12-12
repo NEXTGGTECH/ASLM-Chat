@@ -31,6 +31,13 @@ from Settings import mcp_json
 from Settings import skills as skills_config
 from Settings import settings as runtime_settings
 from Settings.proxy_policy import apply_loopback_proxy_bypass
+from Tools.generative_ui import (
+    SERVER_ID as WIDGET_SERVER_ID,
+    TOOL_NAME as WIDGET_TOOL_ID,
+    WIDGET_CALL_QUOTA,
+    WIDGET_REJECTED,
+    WIDGET_SERVER,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -801,6 +808,8 @@ def _summarize_tool_context(context: dict[str, Any]) -> str:
 def _quota_tool_id(tool_event: dict[str, Any] | None) -> str:
     if not isinstance(tool_event, dict):
         return ""
+    if tool_event.get("server_id") == WIDGET_SERVER_ID and tool_event.get("tool_id") == WIDGET_TOOL_ID:
+        return WIDGET_TOOL_ID
     tool_id = _slugify(str(tool_event.get("tool_id") or ""))
     alias = _slugify(str(tool_event.get("alias") or ""))
     for quota_tool_id in TOOL_CALL_QUOTAS:
@@ -828,6 +837,8 @@ def _tool_quota_limit(
     arguments: dict[str, Any] | None = None,
     tool_event: dict[str, Any] | None = None,
 ) -> int:
+    if quota_tool_id == WIDGET_TOOL_ID:
+        return WIDGET_CALL_QUOTA
     if bool((tool_event or {}).get("instant_mode")):
         return INSTANT_TOOL_CALL_QUOTAS.get(quota_tool_id, TOOL_CALL_QUOTAS[quota_tool_id])
     if quota_tool_id == "web_search" and _search_effort(arguments) == "high":
@@ -920,14 +931,26 @@ def consume_tool_quota(
     tool_event: dict[str, Any] | None,
     counters: dict[str, int],
     arguments: dict[str, Any] | None = None,
+    *,
+    context: dict[str, Any] | None = None,
 ) -> str | None:
     quota_tool_id = _quota_tool_id(tool_event)
     if not quota_tool_id:
         return None
 
+    if quota_tool_id == WIDGET_TOOL_ID:
+        widget_counters = (context or {}).get("widget_quota_counters")
+        if isinstance(widget_counters, dict):
+            counters = widget_counters
+
     limit = _tool_quota_limit(quota_tool_id, arguments, tool_event)
     current = int(counters.get(quota_tool_id, 0) or 0)
     if current >= limit:
+        if quota_tool_id == WIDGET_TOOL_ID:
+            return (
+                f"Tool quota exceeded: The limit of {limit} widget calls applies until the next user message. "
+                "Continue this answer in text and refer to any widgets already displayed."
+            )
         display_name = str((tool_event or {}).get("tool_name") or quota_tool_id).strip() or quota_tool_id
         if quota_tool_id == "web_search" and _search_effort(arguments) == "high":
             return (
@@ -959,6 +982,7 @@ def is_blocking_tool_result(result: Any) -> bool:
         text = str(result or "").strip()
     return text.startswith(
         (
+            WIDGET_REJECTED,
             "INVALID_SEARCH_PLAN:",
             "PARALLEL_SEARCH_BATCH_REJECTED:",
             "Duplicate tool call blocked:",
@@ -1157,17 +1181,20 @@ def available_tools_prompt(tool_lookup: dict[str, dict[str, Any]]) -> str:
         return ""
 
     # Start with the instructions and one summary line per exposed tool.
-    lines = [
-        "Available tools for this request (use their supplied parameter schemas):",
-        "For tasks beyond basic conversation, you MUST call the relevant tools before answering. "
-        "Inspect this list before claiming a capability is unavailable. "
-        "Do not call unrelated tools just to satisfy the requirement.",
-    ]
+    lines = ["Available tools for this request (use their supplied parameter schemas):"]
+    if any(not (entry.get("tool") or {}).get("optional_for_answers") for entry in tool_lookup.values()):
+        lines.append(
+            "For tasks beyond basic conversation, you MUST call the relevant tools the task depends on before answering. "
+            "Tools marked optional are discretionary. "
+            "Inspect this list before claiming a capability is unavailable. "
+            "Do not call unrelated tools just to satisfy the requirement."
+        )
     for alias, entry in tool_lookup.items():
         tool = entry.get("tool") or {}
         description = str(tool.get("description") or tool.get("name") or "").strip()
         summary = description.splitlines()[0][:200] if description else ""
-        lines.append(f"- {alias}: {summary}")
+        optional = " (optional)" if tool.get("optional_for_answers") else ""
+        lines.append(f"- {alias}{optional}: {summary}")
 
     # Append each server's model context once; external servers are asked through their worker.
     seen_servers: set[str] = set()
@@ -1298,6 +1325,8 @@ def consume_duplicate_tool_call(
     signature = f"{quota_tool_id}:{args_key}"
 
     if signature in seen_signatures:
+        if quota_tool_id == WIDGET_TOOL_ID:
+            return f"{WIDGET_REJECTED} These arguments were already submitted. Finish the answer in text."
         display_name = str((tool_event or {}).get("tool_name") or quota_tool_id).strip() or quota_tool_id
         return (
             f"Duplicate tool call blocked: {display_name} was already called with the same arguments "
@@ -2227,11 +2256,8 @@ def build_ollama_tools(
 
     # Collect the tools of each selected server, applying the alias, vision and duplicate filters.
     for server_id in server_ids:
-        server_definition = get_server(
-            server_id,
-            engine=engine,
-            model_name=model_name,
-            tool_source_map=tool_source_map,
+        server_definition = WIDGET_SERVER if server_id == WIDGET_SERVER_ID else get_server(
+            server_id, engine=engine, model_name=model_name, tool_source_map=tool_source_map,
         )
         if not server_definition:
             continue
@@ -2294,7 +2320,7 @@ def build_ollama_tools(
     if tools and _is_debug_logging_enabled():
         selected_servers = []
         for server_id in server_ids:
-            server_definition = get_server(
+            server_definition = WIDGET_SERVER if server_id == WIDGET_SERVER_ID else get_server(
                 server_id,
                 engine=engine,
                 model_name=model_name,

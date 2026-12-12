@@ -225,6 +225,7 @@
     "extraHigh": "极高"
   },
   "messages": {
+    "widgetReset": "重置参数",
     "branch": "从此处分支",
     "editMessage": "编辑消息",
     "editTitle": "编辑消息",

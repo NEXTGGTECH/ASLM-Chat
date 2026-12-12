@@ -225,6 +225,7 @@
     "extraHigh": "極高"
   },
   "messages": {
+    "widgetReset": "重設參數",
     "branch": "從這裡建立分支",
     "editMessage": "編輯訊息",
     "editTitle": "編輯訊息",

@@ -265,6 +265,7 @@
     "extraHigh": "مرتفع جدًا"
   },
   "messages": {
+    "widgetReset": "إعادة تعيين المعلمات",
     "branch": "إنشاء فرع من هنا",
     "editMessage": "تعديل الرسالة",
     "editTitle": "تعديل الرسالة",

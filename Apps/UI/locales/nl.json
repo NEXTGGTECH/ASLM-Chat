@@ -233,6 +233,7 @@
     "extraHigh": "Extra hoog"
   },
   "messages": {
+    "widgetReset": "Parameters herstellen",
     "branch": "Vanaf hier vertakken",
     "editMessage": "Bericht bewerken",
     "editTitle": "Bericht bewerken",

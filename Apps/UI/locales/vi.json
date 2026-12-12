@@ -225,6 +225,7 @@
     "extraHigh": "Rất cao"
   },
   "messages": {
+    "widgetReset": "Đặt lại tham số",
     "branch": "Tạo nhánh từ đây",
     "editMessage": "Chỉnh sửa tin nhắn",
     "editTitle": "Chỉnh sửa tin nhắn",

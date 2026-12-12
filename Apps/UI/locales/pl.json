@@ -241,6 +241,7 @@
     "extraHigh": "Bardzo wysoki"
   },
   "messages": {
+    "widgetReset": "Resetuj parametry",
     "branch": "Utwórz odgałęzienie od tego miejsca",
     "editMessage": "Edytuj wiadomość",
     "editTitle": "Edytuj wiadomość",

@@ -2304,6 +2304,7 @@ def _run_tool_loop(
                             tool_event,
                             tool_quota_counters,
                             arguments=tool_call.get("arguments") or {},
+                            context=tool_context,
                         )
                         if quota_error is not None:
                             tool_result = quota_error

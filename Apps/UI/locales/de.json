@@ -233,6 +233,7 @@
     "extraHigh": "Sehr hoch"
   },
   "messages": {
+    "widgetReset": "Parameter zurücksetzen",
     "branch": "Ab hier verzweigen",
     "editMessage": "Nachricht bearbeiten",
     "editTitle": "Nachricht bearbeiten",

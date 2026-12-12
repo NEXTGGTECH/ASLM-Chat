@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import json
+
+import httpx
+import ollama
 import pytest
 
 from API import ollama as ollama_api
 from Apps.Tests.fakes.ollama_server import ollama_server  # noqa: F401 - registers the fixture
+from Tools.generative_ui import SERVER_ID as WIDGET_SERVER_ID, TOOL_NAME as WIDGET_TOOL_NAME, WIDGET_REJECTED
 
 
 pytestmark = [pytest.mark.integration]
@@ -115,6 +120,48 @@ def test_generate_error_response_raises(ollama_endpoint):
 
     with pytest.raises(Exception):
         list(ollama_api.generate("fake-model", [{"role": "user", "content": "hi"}], stream=True))
+
+
+# Verify that an optional widget rejected during decoding, cut short, or returned with invalid
+# arguments leaves a plain-text answer instead of an aborted generation or repeated tool loop.
+@pytest.mark.parametrize("failure", ["sdk", "runtime", "length", "validation"])
+def test_generate_continues_after_widget_failure(monkeypatch, isolated_settings, failure):
+    requests = []
+    empty_message = {"role": "assistant", "content": ""}
+    invalid_call = {"function": {"name": WIDGET_TOOL_NAME, "arguments": {}}}
+    rounds = {
+        "sdk": [[{"message": {**empty_message, "tool_calls": [
+            {"function": {"name": WIDGET_TOOL_NAME, "arguments": "unfinished"}},
+        ]}, "done": False}]],
+        "runtime": [[{"message": {**empty_message, "content": "The setup.\n\n"}, "done": False},
+                     {"error": "error parsing tool call: incomplete arguments"}]],
+        "length": [[{"message": {**empty_message, "thinking": "Planning the figure."}, "done": True,
+                     "done_reason": "length"}]],
+        "validation": [[{"message": {**empty_message, "tool_calls": [invalid_call]}, "done": True}]] * 2,
+    }[failure]
+    rounds.append([{"message": {"role": "assistant", "content": "Here is the result."}, "done": True}])
+
+    # Return one canned NDJSON stream per SDK call and retain its outgoing request for assertions.
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, text="\n".join(json.dumps(chunk) for chunk in rounds[len(requests) - 1]))
+
+    client = ollama.Client(host="http://ollama.test", transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(ollama_api, "get_client", lambda: client)
+    chunks = list(ollama_api.generate(
+        "fake-model", [{"role": "user", "content": "Show the result."}],
+        stream=True, tool_server_ids=[WIDGET_SERVER_ID],
+    ))
+
+    expected_prefix = "The setup.\n\n" if failure == "runtime" else ""
+    assert _chunk_text(chunks) == expected_prefix + "Here is the result."
+    assert requests[0]["tools"][0]["function"]["name"] == WIDGET_TOOL_NAME
+    assert not requests[-1].get("tools")
+    if expected_prefix:
+        assert requests[-1]["messages"][-2]["content"] == expected_prefix
+    if failure == "validation":
+        results = [chunk["tool_result"]["content"] for chunk in chunks if "tool_result" in chunk]
+        assert len(results) == 2 and all(result.startswith(WIDGET_REJECTED) for result in results)
 
 
 # Verify that unsupported runtime options (vocab_only, numa) are dropped from the request options.

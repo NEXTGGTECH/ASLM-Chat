@@ -241,6 +241,7 @@
     "extraHigh": "Molto alto"
   },
   "messages": {
+    "widgetReset": "Ripristina parametri",
     "branch": "Crea una diramazione da qui",
     "editMessage": "Modifica messaggio",
     "editTitle": "Modifica messaggio",

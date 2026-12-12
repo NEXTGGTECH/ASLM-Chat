@@ -225,6 +225,7 @@
     "extraHigh": "매우 높음"
   },
   "messages": {
+    "widgetReset": "매개변수 초기화",
     "branch": "여기에서 분기",
     "editMessage": "메시지 수정",
     "editTitle": "메시지 수정",

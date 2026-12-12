@@ -233,6 +233,7 @@
     "extraHigh": "Extra High"
   },
   "messages": {
+    "widgetReset": "Reset parameters",
     "branch": "Branch from here",
     "editMessage": "Edit message",
     "editTitle": "Edit message",

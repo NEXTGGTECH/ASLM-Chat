@@ -225,6 +225,7 @@
     "extraHigh": "最高"
   },
   "messages": {
+    "widgetReset": "パラメータをリセット",
     "branch": "ここから分岐",
     "editMessage": "メッセージを編集",
     "editTitle": "メッセージを編集",

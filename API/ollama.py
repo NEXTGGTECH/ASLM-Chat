@@ -11,11 +11,13 @@ from typing import Any
 
 import httpx
 import ollama
+from pydantic import ValidationError
 
 from API import mcp as tool_registry
 from API.generation_cancellation import CancellationSignal
 from API.generation_metrics import GenerationMetrics, InferenceRound
 from Settings import settings
+from Tools.generative_ui import SERVER_ID as WIDGET_SERVER_ID
 
 logger = logging.getLogger(__name__)
 
@@ -536,6 +538,18 @@ def _build_tool_event(tool_lookup: dict[str, dict[str, Any]], tool_call: dict[st
     return tool_registry.build_tool_event(tool_lookup, tool_call)
 
 
+# Recover only from tool decoding errors. Engine, network and model-loading errors still propagate.
+def _is_tool_parse_error(error: Exception) -> bool:
+    if isinstance(error, ValidationError):
+        issues = error.errors(include_url=False, include_context=False, include_input=False)
+        return bool(issues) and all("tool_calls" in issue["loc"] for issue in issues)
+    message = str(error.error).casefold()
+    return any(fragment in message for fragment in (
+        "error parsing tool call", "failed to parse tool call", "failed to decode tool call",
+        "invalid tool call", "tool call arguments must be",
+    ))
+
+
 # Stream one Ollama round as a generator: yield {"message": ...} chunks for the UI while the model
 # answers and return the assembled assistant message (content, thinking and tool calls) as the
 # generator result. When no chunk had visible text, the final message is yielded once at the end.
@@ -547,11 +561,13 @@ def _stream_round(
     tools: list[dict[str, Any]] | None = None,
     *,
     metrics: GenerationMetrics | None = None,
+    widget_aliases: set[str] | None = None,
 ):
     assistant_message: dict[str, Any] = {"role": "assistant", "content": ""}
     thinking_buffer = ""
     tool_calls: list[dict[str, Any]] = []
-    yielded_visible_chunk = False
+    done_reason = None
+    tool_parse_failed = False
 
     stream_kwargs = dict(base_kwargs)
     if tools:
@@ -560,32 +576,43 @@ def _stream_round(
     # Keep a full assistant message in parallel with streamed chunks so the
     # caller receives both incremental UI updates and one final transcript.
     round_metrics = InferenceRound(metrics)
-    response = client.chat(model=model_name, messages=conversation, stream=True, **stream_kwargs)
-    for raw_chunk in _iter_with_abort(response, round_metrics):
-        normalized_chunk = _normalize_message(_get_field(raw_chunk, "message", default=raw_chunk))
-        thinking_part = normalized_chunk.get("thinking", "") or ""
-        content_part = normalized_chunk.get("content", "") or ""
-        incoming_tool_calls = [
-            _normalize_tool_call(raw_call)
-            for raw_call in normalized_chunk.get("tool_calls", [])
-        ]
-        incoming_tool_calls = [tool_call for tool_call in incoming_tool_calls if tool_call]
+    response = None
+    try:
+        response = client.chat(model=model_name, messages=conversation, stream=True, **stream_kwargs)
+        for raw_chunk in _iter_with_abort(response, round_metrics):
+            normalized_chunk = _normalize_message(_get_field(raw_chunk, "message", default=raw_chunk))
+            thinking_part = normalized_chunk.get("thinking", "") or ""
+            content_part = normalized_chunk.get("content", "") or ""
+            incoming_tool_calls = [
+                _normalize_tool_call(raw_call)
+                for raw_call in normalized_chunk.get("tool_calls", [])
+            ]
+            incoming_tool_calls = [tool_call for tool_call in incoming_tool_calls if tool_call]
 
-        # Accumulate the chunk into the final message and merge any tool calls it carries.
-        if thinking_part:
-            thinking_buffer += thinking_part
-        if content_part:
-            assistant_message["content"] += content_part
-        if incoming_tool_calls:
-            tool_calls = _merge_tool_calls(tool_calls, incoming_tool_calls)
-
-        # Forward only chunks that carry visible text or thinking to the UI.
-        if thinking_part or content_part:
-            yielded_visible_chunk = True
-            chunk_payload = {"role": "assistant", "content": content_part}
+            # Accumulate the result while forwarding visible text or thinking to the UI.
             if thinking_part:
-                chunk_payload["thinking"] = thinking_part
-            yield {"message": chunk_payload}
+                thinking_buffer += thinking_part
+            if content_part:
+                assistant_message["content"] += content_part
+            if incoming_tool_calls:
+                tool_calls = _merge_tool_calls(tool_calls, incoming_tool_calls)
+            if _get_field(raw_chunk, "done") is True:
+                done_reason = _get_field(raw_chunk, "done_reason")
+            if thinking_part or content_part:
+                chunk_payload = {"role": "assistant", "content": content_part}
+                if thinking_part:
+                    chunk_payload["thinking"] = thinking_part
+                yield {"message": chunk_payload}
+    except (ollama.ResponseError, ValidationError) as error:
+        # A bad function payload can prevent the SDK from ever delivering a tool call.
+        if not widget_aliases or not _is_tool_parse_error(error):
+            raise
+        tool_parse_failed = True
+        tool_calls = [call for call in tool_calls if call["name"] not in widget_aliases]
+    finally:
+        close = getattr(response, "close", None)
+        if close is not None:
+            close()
 
     # Finish the assembled assistant message with the collected thinking and tool calls.
     if thinking_buffer:
@@ -596,8 +623,10 @@ def _stream_round(
             for call in tool_calls
         ]
 
-    if not yielded_visible_chunk and (assistant_message.get("thinking") or assistant_message.get("content")):
-        yield {"message": assistant_message}
+    # A truncated call can leave a length stop with neither a parsed call nor any answer text.
+    if widget_aliases and (tool_parse_failed or (done_reason == "length" and not tool_calls
+                                                and not assistant_message["content"].strip())):
+        assistant_message["_widget_interrupted"] = True
 
     return assistant_message
 
@@ -668,14 +697,41 @@ def _run_tool_loop(
     required_tool_server_ids = tool_registry.required_tool_server_ids_from_context(tool_context, tool_lookup)
     satisfied_tool_server_ids: set[str] = set()
     required_nudges_left = tool_registry.MAX_REQUIRED_TOOL_NUDGES if required_tool_server_ids else 0
+    widget_aliases = {
+        alias for alias in tool_lookup
+        if tool_registry.tool_server_id_for_alias(tool_lookup, alias) == WIDGET_SERVER_ID
+    }
 
     # Run model rounds until the model stops calling tools or the round limit is reached.
     max_tool_rounds = tool_registry.tool_round_limit_from_context(tool_context, MAX_TOOL_ROUNDS)
     for round_index in range(max_tool_rounds):
         round_started_at = time.perf_counter()
         assistant_message = yield from _yield_stream_round(
-            _stream_round(client, model_name, conversation, base_kwargs, tools=tools, **round_kwargs)
+            _stream_round(client, model_name, conversation, base_kwargs, tools=tools,
+                          widget_aliases=widget_aliases, **round_kwargs)
         )
+        if _abort_event.is_set():
+            return
+
+        # Retry an interrupted widget round once without the optional function. Keep any partial
+        # answer and execute other successfully decoded calls before resuming the conversation.
+        if assistant_message.pop("_widget_interrupted", False):
+            tools = [tool for tool in tools if tool["function"]["name"] not in widget_aliases]
+            widget_aliases.clear()
+            logger.info("Continuing the Ollama response after an incomplete widget tool round")
+            if not assistant_message.get("tool_calls"):
+                if assistant_message.get("content") or assistant_message.get("thinking"):
+                    conversation.append(assistant_message)
+                    yield {"transcript_message": assistant_message}
+                conversation.append({"role": "user", "content": (
+                    "Continue the original answer in text without a widget. "
+                    "If you already gave part of the answer, continue from there."
+                )})
+                assistant_message = yield from _yield_stream_round(
+                    _stream_round(client, model_name, conversation, base_kwargs, tools=tools, **round_kwargs)
+                )
+                if _abort_event.is_set():
+                    return
         conversation.append(assistant_message)
 
         # Tool calls may arrive in parts, so normalize the final payload again.
@@ -808,6 +864,7 @@ def _run_tool_loop(
                             tool_event,
                             tool_quota_counters,
                             arguments=tool_call.get("arguments") or {},
+                            context=tool_context,
                         )
                         if quota_error is not None:
                             tool_result = quota_error

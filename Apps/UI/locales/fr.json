@@ -241,6 +241,7 @@
     "extraHigh": "Très élevé"
   },
   "messages": {
+    "widgetReset": "Réinitialiser les paramètres",
     "branch": "Créer une branche à partir d’ici",
     "editMessage": "Modifier le message",
     "editTitle": "Modifier le message",

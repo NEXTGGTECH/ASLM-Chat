@@ -225,6 +225,7 @@
     "extraHigh": "Sangat Tinggi"
   },
   "messages": {
+    "widgetReset": "Atur ulang parameter",
     "branch": "Buat cabang dari sini",
     "editMessage": "Edit pesan",
     "editTitle": "Edit pesan",

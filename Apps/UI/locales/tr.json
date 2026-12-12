@@ -233,6 +233,7 @@
     "extraHigh": "Çok Yüksek"
   },
   "messages": {
+    "widgetReset": "Parametreleri sıfırla",
     "branch": "Buradan dallandır",
     "editMessage": "Mesajı düzenle",
     "editTitle": "Mesajı düzenle",
