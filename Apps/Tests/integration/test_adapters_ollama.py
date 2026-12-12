@@ -137,12 +137,14 @@ def test_generate_drops_unsupported_options_with_warning(ollama_endpoint, caplog
 
 # Model metadata
 
-# Verify that model settings come from the /api/show payload and the request carries the model name.
+# Verify that /api/show preserves runner and cloud fields alongside the model details.
 def test_get_model_settings_uses_show_endpoint(ollama_endpoint):
+    ollama_endpoint.show_payload["remote_host"] = "https://ollama.com"
+    ollama_endpoint.show_payload["details"]["runner"] = "mlx"
     payload = ollama_api.get_model_settings("fake-model")
 
-    details = payload["details"] if isinstance(payload, dict) else payload.details
-    assert details.parameter_size == "8B"
-    license_text = payload["license"] if isinstance(payload, dict) else payload.license
-    assert license_text == "MIT"
+    assert payload["details"]["parameter_size"] == "8B"
+    assert payload["details"]["runner"] == "mlx"
+    assert payload["remote_host"] == "https://ollama.com"
+    assert payload["license"] == "MIT"
     assert ollama_endpoint.show_payload["_request"]["model"] == "fake-model"

@@ -405,6 +405,9 @@
       "label": "NUMA",
       "note": "NUMA 対応のメモリ配置"
     },
+    "load_only_on_cpu": {
+      "label": "CPU のみにロードする"
+    },
     "num_batch": {
       "label": "バッチサイズ",
       "note": "プロンプトのバッチサイズ"

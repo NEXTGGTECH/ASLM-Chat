@@ -468,6 +468,9 @@
       "label": "NUMA",
       "note": "NUMA-aware memory placement"
     },
+    "load_only_on_cpu": {
+      "label": "Load only on CPU"
+    },
     "num_batch": {
       "label": "Batch Size",
       "note": "Prompt batch size"

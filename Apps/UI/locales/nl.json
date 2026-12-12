@@ -413,6 +413,9 @@
       "label": "NUMA",
       "note": "NUMA-bewuste geheugenplaatsing"
     },
+    "load_only_on_cpu": {
+      "label": "Alleen op de CPU laden"
+    },
     "num_batch": {
       "label": "Batchgrootte",
       "note": "Batchgrootte voor prompts"

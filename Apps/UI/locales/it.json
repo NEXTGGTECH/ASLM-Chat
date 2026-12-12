@@ -421,6 +421,9 @@
       "label": "NUMA",
       "note": "Allocazione memoria con consapevolezza NUMA"
     },
+    "load_only_on_cpu": {
+      "label": "Carica solo sulla CPU"
+    },
     "num_batch": {
       "label": "Dimensione batch",
       "note": "Dimensione del batch del prompt"

@@ -413,6 +413,9 @@
       "label": "NUMA",
       "note": "NUMA-जागरूक मेमोरी प्लेसमेंट"
     },
+    "load_only_on_cpu": {
+      "label": "केवल CPU पर लोड करें"
+    },
     "num_batch": {
       "label": "बैच आकार",
       "note": "प्रॉम्प्ट बैच आकार"

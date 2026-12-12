@@ -405,6 +405,9 @@
       "label": "NUMA",
       "note": "NUMA 感知的内存分配"
     },
+    "load_only_on_cpu": {
+      "label": "仅使用 CPU 加载"
+    },
     "num_batch": {
       "label": "批处理大小",
       "note": "提示词的批处理大小"

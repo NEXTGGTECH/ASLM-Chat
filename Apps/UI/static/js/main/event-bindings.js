@@ -696,6 +696,9 @@ export function bindEventHandlers(context, dependencies) {
   });
 
   $(document).on('change', '.dyn-param', function onDynamicParamChange() {
+    if (this.id === 'dyn_load_only_on_cpu') {
+      parametersUi.updateOllamaGpuControls();
+    }
     engineManager.schedulePresetSync();
   });
 

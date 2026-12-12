@@ -405,6 +405,9 @@
       "label": "NUMA",
       "note": "NUMA 인식 메모리 배치입니다"
     },
+    "load_only_on_cpu": {
+      "label": "CPU에만 로드"
+    },
     "num_batch": {
       "label": "배치 크기",
       "note": "프롬프트 배치 크기입니다"

@@ -445,6 +445,9 @@
       "label": "NUMA",
       "note": "تخصيص ذاكرة مدرك لـ NUMA"
     },
+    "load_only_on_cpu": {
+      "label": "التحميل على CPU فقط"
+    },
     "num_batch": {
       "label": "حجم الدفعة",
       "note": "حجم دفعة الموجّه"

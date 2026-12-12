@@ -413,6 +413,9 @@
       "label": "NUMA",
       "note": "NUMA uyumlu bellek yerleşimi"
     },
+    "load_only_on_cpu": {
+      "label": "Yalnızca CPU'ya yükle"
+    },
     "num_batch": {
       "label": "Toplu İş Boyutu",
       "note": "İstem toplu iş boyutu"

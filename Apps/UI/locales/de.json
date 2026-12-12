@@ -413,6 +413,9 @@
       "label": "NUMA",
       "note": "NUMA-bewusste Speicherplatzierung"
     },
+    "load_only_on_cpu": {
+      "label": "Nur auf der CPU laden"
+    },
     "num_batch": {
       "label": "Batch-Größe",
       "note": "Batch-Größe für Prompts"

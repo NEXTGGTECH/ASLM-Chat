@@ -2619,8 +2619,39 @@ def _extract_model_info(engine: str, model_name: str, settings_data: Any) -> dic
     if settings.is_ollama_engine(engine):
         payload = _extract_ollama_model_info(settings_data)
         payload["is_cloud"] = _ollama_model_is_cloud(model_name, settings_data)
+        details = ollama_api._get_field(settings_data, "details")
+        model_format = ollama_api._get_field(details, "format")
+        payload["supports_cpu_only"] = (
+            not payload["is_cloud"]
+            and str(model_format or "").lower() == "gguf"
+            and ollama_api._get_field(details, "runner") != "mlx"
+        )
         return payload
     return _extract_generic_model_info(settings_data)
+
+
+# Snapshot Ollama placement for the main request and any auxiliary calls using the same model.
+def _with_ollama_placement(
+    engine: str, options: dict[str, Any], model_info: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    if not settings.is_ollama_engine(engine):
+        return options, model_info
+
+    cpu_key = ollama_api.CPU_ONLY_OPTION
+    if model_info.get("supports_cpu_only") is not True:
+        if options.get(cpu_key) is True:
+            raise ValueError("CPU-only loading is available for local Ollama GGUF models")
+        return options, model_info
+
+    defaults = model_info.get("defaults", {}) or {}
+    placement_source = options if cpu_key in options else defaults
+    cpu_only = placement_source.get(cpu_key) is True
+    if cpu_key not in options and not cpu_only:
+        return options, model_info
+
+    placement = {key: placement_source[key] for key in ("num_gpu", "main_gpu") if key in placement_source}
+    placement[cpu_key] = cpu_only
+    return {**options, **placement}, {**model_info, "ollama_placement_options": placement}
 
 
 # Build the full model info payload for the frontend: adapter metadata plus the active presets
@@ -3744,6 +3775,7 @@ def _generate_history_summary_with_model(
         "temperature": 0.0,
         "max_tokens": 8192,
     }
+    options.update((model_info_payload or {}).get("ollama_placement_options", {}))
     chunks = llm_api.generate(
         engine=engine,
         model_name=model_name,
@@ -4111,6 +4143,7 @@ def _prepare_generation_request(
         tool_sources=tool_sources,
     )
     model_info_payload = _build_model_info_payload(engine, model_name, allow_fallback=True)
+    options, model_info_payload = _with_ollama_placement(engine, options, model_info_payload)
     _sync_runtime_model_metadata(
         engine,
         model_name,
@@ -5592,6 +5625,7 @@ def context_compression_build_event_api(request):
         model_info_payload = data.get("model_info")
         if not isinstance(model_info_payload, dict):
             model_info_payload = _build_model_info_payload(engine, model_name, allow_fallback=True)
+        _, model_info_payload = _with_ollama_placement(engine, data.get("options") or {}, model_info_payload)
 
         # The history is supplied by the caller; list fields of the wrong type are treated as empty.
         overflow_entries = data.get("overflow_entries") or []
@@ -5684,6 +5718,7 @@ def context_compress_api(request):
 
         # Build the summary event and store it as an assistant message that acts as a timeline marker.
         model_info_payload = _build_model_info_payload(engine, model_name, allow_fallback=True)
+        _, model_info_payload = _with_ollama_placement(engine, data.get("options") or {}, model_info_payload)
         event = _build_manual_compression_event(
             chat=chat,
             system_prompt=system_prompt,

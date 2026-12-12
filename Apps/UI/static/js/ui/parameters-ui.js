@@ -1101,6 +1101,12 @@ export function createParametersUi(context, settingsSelectUi) {
 
 
   // Model parameter rendering.
+  // Hide GPU controls while preserving their values for the active preset.
+  function updateOllamaGpuControls() {
+    const cpuOnly = $('#dyn_load_only_on_cpu').is(':checked');
+    $('#dyn_num_gpu, #dyn_main_gpu').closest('.setting-group').toggle(!cpuOnly);
+  }
+
   // Render all supported and experimental parameters for the active model.
   function renderModelParameters(modelInfo, defaults) {
     const data = modelInfo || {};
@@ -1118,7 +1124,8 @@ export function createParametersUi(context, settingsSelectUi) {
     const hideLocalRuntimeParams = Boolean(data.is_cloud);
 
     getSupportedParameterDefinitions(engine).forEach(function renderDefinition([key, config]) {
-      if (hideLocalRuntimeParams && config.group === 'load') {
+      if ((hideLocalRuntimeParams && config.group === 'load')
+        || (key === 'load_only_on_cpu' && data.supports_cpu_only !== true)) {
         delete remainingDefaults[key];
         return;
       }
@@ -1186,6 +1193,9 @@ export function createParametersUi(context, settingsSelectUi) {
       }
     });
 
+    if (engine === 'ollama-service') {
+      updateOllamaGpuControls();
+    }
     updateVisibleDividers();
   }
 
@@ -1288,6 +1298,12 @@ export function createParametersUi(context, settingsSelectUi) {
   function collectOptionsPayload() {
     let payload = collectParameterPayload('#dynamicParameters .dyn-param');
     const adapter = getEngineAdapter(state.activeEngine);
+    const selectedModel = String(dom.$modelSelector.val() || '').trim();
+    if (payload.load_only_on_cpu !== undefined && state.currentModelInfo?.model !== selectedModel) {
+      delete payload.load_only_on_cpu;
+      delete payload.num_gpu;
+      delete payload.main_gpu;
+    }
 
     if (
       state.thinkState.supported
@@ -1436,6 +1452,7 @@ export function createParametersUi(context, settingsSelectUi) {
     showModelPlaceholder,
     toggleOptionalParameter,
     updateAvailableToolServers,
+    updateOllamaGpuControls,
     updateThinkControls,
     updateVisibleDividers
   };

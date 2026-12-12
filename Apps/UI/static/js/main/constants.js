@@ -72,6 +72,12 @@ export const PARAMETER_DEFINITIONS = {
     fallback: false,
     note: 'NUMA-aware memory placement'
   },
+  load_only_on_cpu: {
+    label: 'Load only on CPU',
+    type: 'boolean',
+    group: 'load',
+    engines: ['ollama-service']
+  },
   num_batch: {
     label: 'Batch Size',
     type: 'optional-number',

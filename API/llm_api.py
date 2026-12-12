@@ -208,6 +208,7 @@ def generate_chat_title(
             except (TypeError, ValueError):
                 context_limit = CHAT_TITLE_CONTEXT_LIMIT
             options = {"num_ctx": context_limit, "num_predict": output_limit}
+            options.update(model_info.get("ollama_placement_options", {}))
         elif canonical_engine == "lms":
             options = {"maxTokens": output_limit}
         elif canonical_engine == "google-genai":

@@ -405,6 +405,9 @@
       "label": "NUMA",
       "note": "Bố trí bộ nhớ nhận biết NUMA"
     },
+    "load_only_on_cpu": {
+      "label": "Chỉ dùng CPU để nạp mô hình"
+    },
     "num_batch": {
       "label": "Kích thước batch",
       "note": "Kích thước batch cho prompt"

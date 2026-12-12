@@ -405,6 +405,9 @@
       "label": "NUMA",
       "note": "Penempatan memori aware NUMA"
     },
+    "load_only_on_cpu": {
+      "label": "Muat hanya di CPU"
+    },
     "num_batch": {
       "label": "Ukuran Batch",
       "note": "Ukuran batch prompt"

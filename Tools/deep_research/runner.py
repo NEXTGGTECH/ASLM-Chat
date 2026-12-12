@@ -127,10 +127,14 @@ def run_deep_research(
         raise
 
     # Hand over to the orchestrator with the resolved model.
+    generation_options = _generation_options(runtime)
+    placement = (context or {}).get("ollama_placement_options")
+    if runtime["engine"] in {"ollama", "ollama-service"} and isinstance(placement, dict) and placement:
+        generation_options["options"] = placement
     return run_deep_research_v2(
         arguments,
         context,
         runtime=runtime,
-        generation_options=_generation_options(runtime),
+        generation_options=generation_options,
         logs_dir=logs_dir,
     )

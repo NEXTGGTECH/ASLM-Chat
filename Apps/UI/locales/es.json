@@ -421,6 +421,9 @@
       "label": "NUMA",
       "note": "Ubicación de memoria consciente de NUMA"
     },
+    "load_only_on_cpu": {
+      "label": "Cargar solo en la CPU"
+    },
     "num_batch": {
       "label": "Tamaño de lote",
       "note": "Tamaño del lote del prompt"

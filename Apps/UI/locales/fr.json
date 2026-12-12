@@ -421,6 +421,9 @@
       "label": "NUMA",
       "note": "Placement mémoire compatible NUMA"
     },
+    "load_only_on_cpu": {
+      "label": "Charger uniquement sur le CPU"
+    },
     "num_batch": {
       "label": "Taille du lot",
       "note": "Taille du lot pour l'invite"

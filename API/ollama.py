@@ -6,8 +6,10 @@ import importlib
 import logging
 import threading
 import time
+from contextlib import contextmanager
 from typing import Any
 
+import httpx
 import ollama
 
 from API import mcp as tool_registry
@@ -30,6 +32,9 @@ def abort_generation() -> None:
 # Option keys that the Ollama chat API expects at the top level of the request instead of inside
 # the nested options dict.
 OLLAMA_TOP_LEVEL_CHAT_KEYS = {"format", "keep_alive", "logprobs", "top_logprobs"}
+
+# ASLM Chat preset option translated into native Ollama options at dispatch.
+CPU_ONLY_OPTION = "load_only_on_cpu"
 
 # ASLM-Chat request keys that only drive the adapter and must never be forwarded to client.chat.
 OLLAMA_INTERNAL_CHAT_KEYS = {
@@ -76,6 +81,11 @@ RUNTIME_RETRY_DELAY_SECONDS = 0.5
 # guards the registry across request threads.
 _unsupported_options_lock = threading.Lock()
 _reported_unsupported_option_sets: set[tuple[str, ...]] = set()
+
+# Track the placement of models pinned by ASLM Chat.
+_cpu_placement_lock = threading.Lock()
+_cpu_placement_locks: dict[tuple[str, str], threading.Lock] = {}
+_cpu_pinned_models: set[tuple[str, str]] = set()
 
 
 # Runtime lifecycle
@@ -141,11 +151,10 @@ def _preview_jsonish(value: Any, limit: int = 240) -> str:
     return f"{rendered[:max(0, limit - 3)].rstrip()}..."
 
 
-# Return whether an option name can be forwarded to the current Ollama chat API, which is true for
-# any non-empty name that is not listed in OLLAMA_UNSUPPORTED_OPTION_KEYS.
+# Return whether an option name can be sent to Ollama without ASLM Chat translating it first.
 def is_supported_runtime_option_key(option_name: Any) -> bool:
     normalized = str(option_name or "").strip()
-    return bool(normalized) and normalized not in OLLAMA_UNSUPPORTED_OPTION_KEYS
+    return bool(normalized) and normalized != CPU_ONLY_OPTION and normalized not in OLLAMA_UNSUPPORTED_OPTION_KEYS
 
 
 # Return a readable comma-separated list of the tool aliases requested by the model, or "none".
@@ -157,14 +166,15 @@ def _summarize_tool_names(tool_calls: list[dict[str, Any]]) -> str:
 
 # Client and models
 
-# Create an Ollama client for the managed local service on the configured port.
-def get_client() -> ollama.Client:
+# Resolve the loopback address of the managed Ollama service.
+def _runtime_address() -> str:
     port = settings.get("ollama-service_port", 30002)
-    host = f"http://127.0.0.1:{port}"
+    return f"http://127.0.0.1:{port}"
 
-    # This client only ever talks to the managed loopback service. Do not let
-    # HTTPX reinterpret a Windows system proxy as a route to local Ollama.
-    return ollama.Client(host=host, trust_env=False)
+
+# Connect to the managed Ollama service without routing loopback traffic through the system proxy.
+def get_client() -> ollama.Client:
+    return ollama.Client(host=_runtime_address(), trust_env=False)
 
 
 # Run one Ollama SDK call and retry it a few times with a growing delay, giving the managed runtime
@@ -223,11 +233,21 @@ def download_model(model_name: str, **kwargs: Any) -> Any:
         raise
 
 
-# Return the metadata and Modelfile-style settings of an Ollama model. Failures are logged and re-raised.
-def get_model_settings(model_name: str) -> Any:
-    client = get_client()
+# Return model metadata, including cloud and runner fields omitted by the SDK's response type.
+def get_model_settings(model_name: str) -> dict[str, Any]:
+    # Read the full show response and preserve Ollama's error message and status.
+    def show_model() -> dict[str, Any]:
+        response = client.post("/api/show", json={"model": model_name})
+        if response.is_error:
+            raise ollama.ResponseError(response.text, response.status_code)
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise ValueError("Ollama did not return model metadata")
+        return payload
+
     try:
-        return _call_with_runtime_retry(lambda: client.show(model_name), f"show model {model_name}")
+        with httpx.Client(base_url=_runtime_address(), trust_env=False, timeout=30) as client:
+            return _call_with_runtime_retry(show_model, f"show model {model_name}")
     except Exception as exc:
         logger.error("[Ollama API] Error fetching settings for %s: %s", model_name, exc)
         raise
@@ -361,6 +381,11 @@ def _prepare_chat_kwargs_with_metadata(kwargs: dict[str, Any]) -> tuple[dict[str
     dropped_options: list[str] = []
 
     if isinstance(options, dict):
+        options = dict(options)
+        if options.pop(CPU_ONLY_OPTION, None) is True:
+            options["num_gpu"] = 0
+            options.pop("main_gpu", None)
+
         # Older runtimes reject some bundled option keys, so sanitize first and
         # then hoist the subset that belongs at the top request level.
         options, dropped_options = _sanitize_request_options(options)
@@ -393,6 +418,66 @@ def _prepare_chat_kwargs_with_metadata(kwargs: dict[str, Any]) -> tuple[dict[str
 def _prepare_chat_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
     call_kwargs, _ = _prepare_chat_kwargs_with_metadata(kwargs)
     return call_kwargs
+
+
+# Model placement
+
+# Match the explicit tag used in the running model list even when the request omitted it.
+def _placement_model_name(model_name: str) -> str:
+    name = model_name.casefold()
+    return name if ":" in name.rsplit("/", 1)[-1] else f"{name}:latest"
+
+
+# Release the selected CPU runner and wait for Ollama to stop reporting it as loaded.
+def _unload_cpu_runner(client: ollama.Client, model_name: str, placement_name: str) -> None:
+    # Find this model by name without changing the state of any other loaded model.
+    def find_runner():
+        return next((
+            model for model in _get_field(client.ps(), "models", default=[]) or []
+            if _placement_model_name(str(_get_field(model, "model", "name", default="") or "")) == placement_name
+        ), None)
+
+    runner = find_runner()
+    if runner is None or _get_field(runner, "size_vram") != 0:
+        return
+
+    client.generate(model=model_name, prompt="", keep_alive=0)
+    deadline = time.monotonic() + 10
+    while find_runner() is not None:
+        if _abort_event.is_set():
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Ollama did not unload '{model_name}' before restoring automatic placement")
+        time.sleep(0.1)
+
+
+# Finish CPU-only requests before restoring automatic placement for the same model.
+@contextmanager
+def _model_placement(client: ollama.Client, model_name: str, options: Any, cpu_only: bool):
+    key = (_runtime_address(), _placement_model_name(model_name))
+    with _cpu_placement_lock:
+        lock = _cpu_placement_locks.get(key)
+        if lock is None and cpu_only:
+            lock = _cpu_placement_locks[key] = threading.Lock()
+
+    if lock is None:
+        yield
+        return
+
+    with lock:
+        if cpu_only:
+            _cpu_pinned_models.add(key)
+            yield
+            return
+
+        if key in _cpu_pinned_models:
+            gpu_layers = options.get("num_gpu") if isinstance(options, dict) else None
+            if gpu_layers is None or gpu_layers == -1:
+                # Automatic placement can reuse the CPU runner until it is explicitly unloaded.
+                _unload_cpu_runner(client, model_name, key[1])
+                if not _abort_event.is_set():
+                    _cpu_pinned_models.discard(key)
+    yield
 
 
 # Tool-aware streaming
@@ -858,16 +943,32 @@ def generate(model_name: str, messages: list[dict[str, Any]], **kwargs: Any) -> 
         _abort_event.clear()
         call_kwargs, dropped_options = _prepare_chat_kwargs_with_metadata(kwargs)
         _report_dropped_options(dropped_options)
+        options = kwargs.get("options")
+        cpu_only = isinstance(options, dict) and options.get(CPU_ONLY_OPTION) is True
 
-        # Tool-enabled flows stay inside the local tool loop; plain chats can
-        # stream directly from the Ollama client iterator.
-        if tool_server_ids:
-            return _run_tool_loop(
-                client, model_name, messages, call_kwargs, tool_server_ids, tool_context, metrics=metrics,
-            )
+        with _model_placement(client, model_name, call_kwargs.get("options"), cpu_only):
+            if _abort_event.is_set():
+                return
 
-        round_metrics = InferenceRound(metrics, stream=bool(call_kwargs.get("stream")))
-        return _iter_with_abort(client.chat(model=model_name, messages=messages, **call_kwargs), round_metrics)
+            # Keep the placement until the current generation, including tool rounds, ends.
+            if tool_server_ids:
+                yield from _run_tool_loop(
+                    client, model_name, messages, call_kwargs, tool_server_ids, tool_context, metrics=metrics,
+                )
+                return
+
+            stream = bool(call_kwargs.get("stream"))
+            round_metrics = InferenceRound(metrics, stream=stream)
+            response = client.chat(model=model_name, messages=messages, **call_kwargs)
+            if stream:
+                try:
+                    yield from _iter_with_abort(response, round_metrics)
+                finally:
+                    close = getattr(response, "close", None)
+                    if close is not None:
+                        close()
+            else:
+                yield from _iter_with_abort((response,), round_metrics)
     except Exception as exc:
         logger.error("[Ollama API] Error generating response from %s: %s", model_name, exc)
         raise

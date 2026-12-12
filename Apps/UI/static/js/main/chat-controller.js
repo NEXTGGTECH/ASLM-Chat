@@ -276,6 +276,7 @@ export function createChatController(context, dependencies) {
         engine: engineManager.getActiveEngine(),
         model: engineManager.getSelectedModelName() || '',
         chat_id: state.currentChatId,
+        options: parametersUi.collectOptionsPayload(),
         system_prompt: String(dom.$systemPrompt && dom.$systemPrompt.length ? dom.$systemPrompt.val() : ''),
         draft: draftText,
         force: !!force

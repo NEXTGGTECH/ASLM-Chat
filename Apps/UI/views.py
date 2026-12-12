@@ -83,6 +83,7 @@ from Apps.API.views import (
     _sync_runtime_model_metadata,
     _upload_manifest_file_ids,
     _validate_tool_server_support,
+    _with_ollama_placement,
 )
 from Apps.Data.ollama_presets import (
     activate_ollama_preset,
@@ -813,6 +814,7 @@ def _stream_deep_research_response(
     engine: str,
     model_name: str,
     request_message: dict[str, Any] | None = None,
+    ollama_placement_options: dict[str, Any] | None = None,
     job: chat_generation.ChatJob | None = None,
 ):
     # Describe the research as a synthetic tool call so the UI renders it like any other tool card.
@@ -868,6 +870,7 @@ def _stream_deep_research_response(
                 "engine": engine,
                 "model_name": model_name,
                 "request_message": dict(request_message or {}),
+                "ollama_placement_options": ollama_placement_options or {},
             },
         )
         if not isinstance(result, dict):
@@ -1194,6 +1197,7 @@ def _prepare_chat_response(
         command_plan.tool_server_ids,
     )
     model_info_payload = _build_model_info_payload(engine, model_name, allow_fallback=True)
+    options, model_info_payload = _with_ollama_placement(engine, options, model_info_payload)
     _sync_runtime_model_metadata(
         engine,
         model_name,
@@ -1473,6 +1477,7 @@ def _prepare_chat_response(
             engine=engine,
             model_name=model_name,
             request_message=research_request_message,
+            ollama_placement_options=model_info_payload.get("ollama_placement_options"),
             job=job,
         )
         if job is not None:
@@ -2336,6 +2341,7 @@ def regenerate_chat_api(request, chat_id):
         _remember_active_model(engine, model_name)
         selected_tool_servers = _resolve_tool_servers(engine, model_name, tool_server_ids)
         model_info_payload = _build_model_info_payload(engine, model_name, allow_fallback=True)
+        options, model_info_payload = _with_ollama_placement(engine, options, model_info_payload)
         _sync_runtime_model_metadata(
             engine,
             model_name,
