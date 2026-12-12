@@ -47,8 +47,3 @@ export function getModelEndpoint(engine, runtimeSettings) {
     ? ''
     : String(runtimeSettings.engine_urls?.[canonical] || '').trim().replace(/\/+$/, '');
 }
-
-// Report whether the engine supports presets.
-export function isPresetCapableEngine(engine) {
-  return !!getEngineAdapter(engine).supportsPresets;
-}

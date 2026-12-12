@@ -210,23 +210,6 @@ export function createBrowserPortalUi(context) {
     return null;
   }
 
-  // Resolve the active page URL from frame metadata or navigate args.
-  function extractUrl(segments, frame) {
-    if (frame && frame.url) {
-      return String(frame.url);
-    }
-    for (let index = segments.length - 1; index >= 0; index -= 1) {
-      const segment = segments[index];
-      const args = segment && segment.arguments && typeof segment.arguments === 'object'
-        ? segment.arguments
-        : {};
-      if (args.url) {
-        return String(args.url);
-      }
-    }
-    return '';
-  }
-
   // Render the live viewport image or an empty-state placeholder.
   function renderFrame(frame, status) {
     const keyCapture = status === 'waiting'
@@ -345,16 +328,13 @@ export function createBrowserPortalUi(context) {
       const status = portal.querySelector('.browser-portal-status');
       const statusText = status ? status.querySelector('span:last-child') : null;
       const actionTitle = portal.querySelector('.browser-portal-action-title');
-      const actionDetail = portal.querySelector('.browser-portal-detail');
       const finishButton = portal.querySelector('[data-browser-portal-finish]');
       let framePollTimer = 0;
       let framePollInFlight = false;
       let eventInFlight = false;
       let latestVersion = 0;
       let latestSessionId = String(portal.dataset.browserSessionId || '');
-      let consecutiveFrameNoSession = 0;
       let hadSuccessfulPortalFramePoll = false;
-      let lastPortalFrameSrc = '';
 
       const FRAME_POLL_MS_FOREGROUND = 100;
       const FRAME_POLL_MS_BACKGROUND = 1000;
@@ -425,14 +405,6 @@ export function createBrowserPortalUi(context) {
         }
         const attr = String(portal.getAttribute('data-browser-status') || portal.dataset.browserStatus || '').trim().toLowerCase();
         return attr === 'done' || attr === 'failed';
-      }
-
-      // Read the frame object from one browser portal API payload.
-      function frameFromPayload(payload) {
-        if (!payload || typeof payload !== 'object') {
-          return null;
-        }
-        return payload.frame && typeof payload.frame === 'object' ? payload.frame : null;
       }
 
 
@@ -618,7 +590,6 @@ export function createBrowserPortalUi(context) {
             applyFramePayload(await getJson('/api/browser_portal/frame/'));
             setManualStatus('Ready');
             hadSuccessfulPortalFramePoll = true;
-            consecutiveFrameNoSession = 0;
           } catch (error) {
             let httpStatus = error && error.response ? error.response.status : 0;
             const errMsg = String((error && error.message) || '');
@@ -629,7 +600,6 @@ export function createBrowserPortalUi(context) {
               httpStatus = 404;
             }
             if (httpStatus === 404 || looksLikeNoSession) {
-              consecutiveFrameNoSession += 1;
               if (!hadSuccessfulPortalFramePoll) {
                 setManualStatus('Starting browser');
               } else {
@@ -640,7 +610,6 @@ export function createBrowserPortalUi(context) {
               }
             } else {
               setManualStatus('Frame unavailable');
-              consecutiveFrameNoSession = 0;
             }
           } finally {
             framePollInFlight = false;

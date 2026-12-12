@@ -1,12 +1,14 @@
 {
   "downloadsBridge": {
     "filters": {
+      "downloaded": "تم تنزيلها",
       "mostDownloads": "الأكثر تنزيلًا",
       "mostLikes": "الأكثر إعجابًا",
       "newest": "الأحدث",
       "popular": "الأكثر رواجًا",
       "trending": "الرائجة"
     },
+    "inventorySynchronized": "تمت مزامنة كتالوج Ollama",
     "downloads": {
       "zero": "لا تنزيلات",
       "one": "تنزيل واحد",
@@ -628,6 +630,51 @@
     "cancel": "إلغاء",
     "save": "حفظ",
     "noServers": "لا توجد خوادم MCP",
-    "reload": "إعادة تحميل خوادم MCP"
+    "reload": "إعادة تحميل خوادم MCP",
+    "addRow": "إضافة صف",
+    "addServer": "إضافة خادم",
+    "args": "وسائط الأمر",
+    "chooseTransport": "اختر نوع الاتصال",
+    "command": "الأمر",
+    "cwd": "دليل العمل",
+    "discard": "تجاهل التغييرات",
+    "documentation": "وثائق طرق النقل في MCP",
+    "env": "متغيرات البيئة",
+    "headers": "ترويسات HTTP",
+    "http": "Streamable HTTP",
+    "name": "الاسم",
+    "refreshFailed": "تم حفظ الإعدادات، لكن تعذّر تحديث قائمة الأدوات",
+    "refreshing": "تم حفظ الإعدادات، جارٍ التحقق من الخوادم…",
+    "remove": "إزالة",
+    "servers": "الخوادم",
+    "stdio": "عملية محلية (stdio)",
+    "transport": "نوع الاتصال",
+    "url": "عنوان MCP",
+    "value": "القيمة",
+    "status": {
+      "auth": "فشل التخويل",
+      "empty": "متصل · لا توجد أدوات",
+      "endpoint": "نقطة نهاية MCP غير موجودة",
+      "failed": "تعذّر الاتصال بالخادم",
+      "httpError": "أعاد الخادم خطأ HTTP",
+      "pathMissing": "لم يُعثر على الأمر أو دليل العمل",
+      "permission": "رُفض الإذن",
+      "protocol": "تعذّر بدء جلسة MCP أو جلب الأدوات",
+      "timeout": "لم يستجب الخادم في الوقت المحدد",
+      "unchecked": "لم يُفحص الاتصال بعد",
+      "unreachable": "يتعذّر الوصول إلى الخادم"
+    },
+    "validation": {
+      "duplicateKey": "هذا الاسم مستخدم بالفعل",
+      "expectedList": "أدخل مصفوفة من السلاسل النصية",
+      "expectedMap": "أدخل كائنًا قيمه سلاسل نصية",
+      "expectedObject": "أدخل كائن JSON",
+      "invalidJson": "تنسيق JSON غير صالح",
+      "invalidUrl": "أدخل عنوان URL كاملًا يبدأ بـ HTTP أو HTTPS",
+      "location": "السطر {line}، العمود {column}",
+      "pickTransport": "أدخل أمرًا أو عنوان URL، أحدهما فقط",
+      "required": "املأ هذا الحقل",
+      "wrongTransport": "هذا الحقل مخصص لنوع الاتصال الآخر"
+    }
   }
 }

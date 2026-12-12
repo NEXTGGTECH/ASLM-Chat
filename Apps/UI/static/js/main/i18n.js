@@ -56,11 +56,6 @@ export function initI18n() {
   }
 }
 
-// Read the active locale code chosen by the host bridge.
-export function getEffectiveLocale() {
-  return effectiveLocale;
-}
-
 // Report whether the active locale uses right-to-left layout.
 export function isRtl() {
   return isRtlLayout;

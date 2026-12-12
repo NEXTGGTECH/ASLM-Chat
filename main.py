@@ -141,6 +141,7 @@ def cmd_runserver(port: int, log: bool) -> None:
 
     import socket
     from socketserver import ThreadingMixIn
+    from threading import Event, Thread
     from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
     # Large file uploads (video, audio) require a much longer socket timeout than
@@ -171,6 +172,7 @@ def cmd_runserver(port: int, log: bool) -> None:
     # Import Django before opening its listening socket.
     from ASLM.wsgi import application
     from Apps.UI.chat_generation import recover_interrupted
+    from Services.ollama_inventory import watch_models
 
     app = application
     with make_server(
@@ -182,8 +184,13 @@ def cmd_runserver(port: int, log: bool) -> None:
     ) as httpd:
         recover_interrupted()
         _probe_docker_status_async(log=log)
+        stop_inventory = Event()
+        Thread(target=watch_models, args=(stop_inventory,), name="ollama-catalog-sync", daemon=True).start()
         print(f"[ASLM-Chat] UI server listening at http://127.0.0.1:{httpd.server_port}/", flush=True)
-        httpd.serve_forever()
+        try:
+            httpd.serve_forever()
+        finally:
+            stop_inventory.set()
 
 
 # Management commands

@@ -22,7 +22,8 @@ from urllib.parse import quote, urljoin, urlparse
 
 from django.db import transaction
 from django.db.models import Q
-from django.http import FileResponse, HttpResponse, JsonResponse, StreamingHttpResponse
+from django.http import FileResponse, HttpResponse, HttpResponseRedirect, JsonResponse, StreamingHttpResponse
+from django.urls import Resolver404, resolve, reverse
 from django.utils import timezone
 from django.utils.http import content_disposition_header
 from django.views.generic import TemplateView
@@ -1739,6 +1740,56 @@ def uploaded_file_content_api(request, file_id: str):
         return JsonResponse({"error": str(exc)}, status=500)
 
 
+# Resolve the chat to reopen from a file link or, for older links, a same-origin chat referrer.
+def _shared_file_return_path(request) -> str:
+    chat_id = request.GET.get("return_chat", "")
+    if chat_id:
+        try:
+            return reverse("chat_view", kwargs={"chat_id": uuid.UUID(chat_id)})
+        except ValueError:
+            # An invalid chat ID can still fall back to the originating page.
+            pass
+
+    try:
+        referer = urlparse(request.headers.get("Referer", ""))
+        if referer.scheme == request.scheme and referer.netloc.lower() == request.get_host().lower():
+            match = resolve(referer.path)
+            if match.url_name == "chat_view":
+                return reverse("chat_view", kwargs=match.kwargs)
+    except (ValueError, Resolver404):
+        # A malformed or unknown referrer leaves the chat home as the fallback.
+        pass
+    return reverse("main")
+
+
+# Address the public loopback origin directly so ASLM Mirror leaves the redirect to the browser.
+def _shared_file_return_location(request) -> str:
+    path = _shared_file_return_path(request)
+    route = request.headers.get("X-ASLM-Mirror-Route", "")
+    host = request.headers.get("X-Forwarded-Host", "")
+    port = re.fullmatch(r"127\.0\.0\.1:([1-9][0-9]{0,4})", host)
+    if port and int(port[1]) <= 65535 and re.fullmatch(r"/[\w-]+/[\w-]+", route, flags=re.ASCII):
+        return f"http://{host}{route}{path}"
+    return path
+
+
+# Redirect a failed document navigation while preserving file errors for downloads and media clients.
+def _shared_file_error_response(request, error: str, status: int) -> HttpResponse:
+    if request.method == "GET" and not request.headers.get("Range"):
+        destination = request.headers.get("Sec-Fetch-Dest")
+        mode = request.headers.get("Sec-Fetch-Mode")
+        if destination or mode:
+            is_document = destination in {None, "document"} and mode in {None, "navigate"}
+        else:
+            accept = request.headers.get("Accept", "").lower().split(",")
+            is_document = any(value.partition(";")[0].strip() == "text/html" for value in accept)
+        if is_document:
+            return HttpResponseRedirect(
+                _shared_file_return_location(request), status=303, headers={"Cache-Control": "no-store"}
+            )
+    return JsonResponse({"error": error}, status=status)
+
+
 # Download a model-shared local file after validating its workspace path.
 def shared_file_download_api(request):
     if request.method not in {"GET", "HEAD"}:
@@ -1767,12 +1818,12 @@ def shared_file_download_api(request):
         response["Cache-Control"] = "private, no-cache"
         return response
     except FileNotFoundError:
-        return JsonResponse({"error": "Shared file not found"}, status=404)
+        return _shared_file_error_response(request, "Shared file not found", 404)
     except ValueError as exc:
-        return JsonResponse({"error": str(exc)}, status=400)
+        return _shared_file_error_response(request, str(exc), 400)
     except Exception as exc:
         logger.exception("Failed to download shared file")
-        return JsonResponse({"error": str(exc)}, status=500)
+        return _shared_file_error_response(request, str(exc), 500)
 
 
 # Open the host file manager and select one validated shared file.
@@ -2509,15 +2560,17 @@ def load_chat_api(request, chat_id):
 
 # Model and tool discovery APIs
 
-# Read or replace the raw text of the user MCP configuration file. A GET returns the current text; a
-# PUT or PATCH validates and saves the new text and drops the tool server caches so it takes effect.
+# Read, preview or save the MCP editor draft. Only saves invalidate the live tool registry.
 def mcp_config_api(request):
-    mcp_json.ensure_default_mcp_json()
-
     if request.method == "GET":
-        return JsonResponse({"content": mcp_json.load_raw_text()})
+        text = mcp_json.load_raw_text()
+        try:
+            return JsonResponse(mcp_json.prepare_editor_document(text))
+        except mcp_json.McpConfigError as exc:
+            # Keep malformed files editable in the JSON view.
+            return JsonResponse({"content": text, "issue": exc.details, "error": str(exc)})
 
-    if request.method not in {"PUT", "PATCH"}:
+    if request.method not in {"POST", "PUT", "PATCH"}:
         return JsonResponse({"error": "Invalid request method"}, status=405)
 
     # Read the new configuration text from the request body.
@@ -2529,10 +2582,17 @@ def mcp_config_api(request):
     content = payload.get("content")
     if not isinstance(content, str):
         return JsonResponse({"error": "Expected JSON object with string field 'content'"}, status=400)
+    rows = payload.get("servers")
+    if rows is not None and not isinstance(rows, list):
+        return JsonResponse({"error": "Expected a list in the 'servers' field"}, status=400)
 
-    # Save it; save_raw_text rejects invalid configuration with a ValueError.
+    # Preview edits with the same validator as a save, without touching the file or the MCP servers.
     try:
-        mcp_json.save_raw_text(content)
+        if request.method == "POST":
+            return JsonResponse(mcp_json.prepare_editor_document(content, rows))
+        saved = mcp_json.save_raw_text(content, rows)
+    except mcp_json.McpConfigError as exc:
+        return JsonResponse({"error": str(exc), "issue": exc.details}, status=400)
     except ValueError as exc:
         return JsonResponse({"error": str(exc)}, status=400)
 
@@ -2540,7 +2600,7 @@ def mcp_config_api(request):
     tool_registry.reset_cache()
     _clear_tool_server_cache()
 
-    return JsonResponse({"ok": True, "content": mcp_json.load_raw_text()})
+    return JsonResponse({"ok": True, **saved})
 
 
 # Restart configured user MCP sessions and return freshly discovered tools.
@@ -3392,73 +3452,11 @@ def runtime_settings_api(request):
 
 # Browser portal control APIs
 
-# Throttle state for logging repeated "no frame" 404 responses: the current burst length and the time of
-# the last logged one.
-_frame404_burst_log_count = 0
-_frame404_burst_log_last_ts = 0.0
-
-
 # Return the runtime folders that hold browser portal sessions (state.json and events).
 def _browser_portal_roots() -> list[Path]:
     return [
         settings.BASE_DIR / "Data" / "runtime" / "browser_portal",
     ]
-
-
-# Return the path of the portal debug.jsonl file, inside the given root or the first portal root.
-def _browser_portal_debug_log_path(root: Path | None = None) -> Path:
-    return (root or _browser_portal_roots()[0]) / "debug.jsonl"
-
-
-# Convert a value into a JSON-safe, size-bounded form for debug logs: strings are cut to 4000 characters,
-# containers to 50 items, nesting beyond depth 4 becomes repr text, and bulky "data_base64" and "preview"
-# keys are dropped.
-def _browser_portal_debug_safe(value: Any, *, depth: int = 0) -> Any:
-    if depth > 4:
-        return repr(value)[:4000]
-    if value is None or isinstance(value, (int, float, bool)):
-        return value
-    if isinstance(value, str):
-        return value[:4000]
-    if isinstance(value, dict):
-        return {
-            str(key)[:200]: _browser_portal_debug_safe(child, depth=depth + 1)
-            for key, child in value.items()
-            if str(key) not in {"data_base64", "preview"}
-        }
-    if isinstance(value, (list, tuple, set)):
-        return [_browser_portal_debug_safe(child, depth=depth + 1) for child in list(value)[:50]]
-    return repr(value)[:4000]
-
-
-# Compact a portal POST body for debug.jsonl (typing floods the log otherwise): keep the identifying
-# fields and replace typed text and key presses by their length or a bounded key name.
-def _browser_portal_http_event_body_for_log(data: dict[str, Any] | None) -> dict[str, Any]:
-    if not isinstance(data, dict):
-        return {}
-    event_type = str(data.get("type") or "").strip().lower()
-    slim: dict[str, Any] = {}
-    for key in ("id", "created_at", "type", "version", "session_id"):
-        if key in data:
-            slim[key] = data[key]
-    client_meta = data.get("client_meta")
-    if isinstance(client_meta, dict):
-        slim["client_meta_keys"] = list(client_meta.keys())[:40]
-    if event_type == "type":
-        text = data.get("text")
-        slim["text_len"] = len(text) if isinstance(text, str) else 0
-    elif event_type == "key":
-        slim["key"] = str(data.get("key") or "")[:120]
-    else:
-        for key in ("x", "y", "delta_x", "delta_y", "viewport_width", "viewport_height"):
-            if key in data:
-                slim[key] = data[key]
-    return slim
-
-
-# Browser portal debug logging is intentionally disabled.
-def _write_browser_portal_debug_event(root: Path | None, event: str, **fields: Any) -> None:
-    return None
 
 
 # Read state.json from a portal root; return None when it is missing, unreadable or not a JSON object.
@@ -3503,22 +3501,6 @@ def _active_browser_portal_root() -> Path | None:
     return candidates[0][1]
 
 
-# Return the state.json path of the active portal session, or of the first root when none is active.
-def _browser_portal_state_path() -> Path:
-    root = _active_browser_portal_root()
-    if root is None:
-        return _browser_portal_roots()[0] / "state.json"
-    return root / "state.json"
-
-
-# Return the events folder of the active portal session, or of the first root when none is active.
-def _browser_portal_events_dir() -> Path:
-    root = _active_browser_portal_root()
-    if root is None:
-        return _browser_portal_roots()[0] / "events"
-    return root / "events"
-
-
 # Return the state of the active portal session, or an {"ok": False, "error": ...} payload when there is
 # no active session or its state is invalid.
 def _read_browser_portal_state() -> dict[str, Any]:
@@ -3531,73 +3513,31 @@ def _read_browser_portal_state() -> dict[str, Any]:
 
 # Return the latest frame published by browser_wait_for_user.
 def browser_portal_frame_api(request):
-    global _frame404_burst_log_count, _frame404_burst_log_last_ts
-
     if request.method != "GET":
-        _write_browser_portal_debug_event(None, "frame_rejected_method", method=request.method)
         return JsonResponse({"error": "Invalid request method"}, status=405)
 
-    # A missing portal state is a 404, and a successful read resets the burst counter.
     payload = _read_browser_portal_state()
     status = 200 if payload.get("ok") else 404
-    if status == 200:
-        _frame404_burst_log_count = 0
-    if status != 200:
-        # Throttle debug logging of repeated 404s: log the first 8, then at most one every 5 seconds.
-        should_log_frame = True
-        if status == 404:
-            now_ts = time.time()
-            _frame404_burst_log_count += 1
-            if _frame404_burst_log_count <= 8:
-                should_log_frame = True
-            elif now_ts - _frame404_burst_log_last_ts >= 5.0:
-                _frame404_burst_log_last_ts = now_ts
-                should_log_frame = True
-            else:
-                should_log_frame = False
-        if should_log_frame:
-            _write_browser_portal_debug_event(
-                _active_browser_portal_root(),
-                "frame_response",
-                status_code=status,
-                payload_status=payload.get("status"),
-                session_id=payload.get("session_id"),
-                ok=payload.get("ok"),
-                error=payload.get("error"),
-                has_frame=isinstance(payload.get("frame"), dict),
-                url=payload.get("url"),
-            )
     return JsonResponse(payload, status=status)
 
 
 # Queue one human portal event for the active browser_wait_for_user loop.
 def browser_portal_event_api(request):
     if request.method != "POST":
-        _write_browser_portal_debug_event(None, "event_rejected_method", method=request.method)
         return JsonResponse({"error": "Invalid request method"}, status=405)
 
     try:
         data = _read_json_request_body(request)
     except ValueError as exc:
-        _write_browser_portal_debug_event(None, "event_rejected_invalid_json", error=str(exc))
         return JsonResponse({"error": str(exc)}, status=400)
 
     # Validate the event type and that a portal session is waiting for input.
     event_type = str(data.get("type") or "").strip().lower()
-    _write_browser_portal_debug_event(
-        _active_browser_portal_root(),
-        "event_received",
-        event_type=event_type,
-        payload=_browser_portal_http_event_body_for_log(data),
-        request_path=request.path,
-    )
     if event_type not in {"click", "scroll", "key", "type", "finish", "click_ref"}:
-        _write_browser_portal_debug_event(None, "event_rejected_unsupported_type", event_type=event_type, payload=_browser_portal_http_event_body_for_log(data))
         return JsonResponse({"error": "Unsupported browser portal event type."}, status=400)
 
     active_root = _active_browser_portal_root()
     if active_root is None:
-        _write_browser_portal_debug_event(None, "event_rejected_no_active_session", event_type=event_type, payload=_browser_portal_http_event_body_for_log(data))
         return JsonResponse({"error": "No active browser_wait_for_user session is available."}, status=409)
 
     # Reject events addressed to a session other than the active one.
@@ -3605,14 +3545,6 @@ def browser_portal_event_api(request):
     active_session_id = str(active_state.get("session_id") or "").strip()
     requested_session_id = str(data.get("session_id") or "").strip()
     if requested_session_id and active_session_id and requested_session_id != active_session_id:
-        _write_browser_portal_debug_event(
-            active_root,
-            "event_rejected_session_mismatch",
-            event_type=event_type,
-            requested_session_id=requested_session_id,
-            active_session_id=active_session_id,
-            payload=_browser_portal_http_event_body_for_log(data),
-        )
         return JsonResponse({"error": "This browser_wait_for_user session is no longer active."}, status=409)
 
     # Write the event as a file in the session's events folder, where the waiting tool loop picks it up.
@@ -3629,16 +3561,6 @@ def browser_portal_event_api(request):
         event_payload["session_id"] = active_session_id
     event_path = events_dir / f"event_{int(time.time() * 1000)}_{event_id}.json"
     event_path.write_text(json.dumps(event_payload, ensure_ascii=False), encoding="utf-8")
-    _write_browser_portal_debug_event(
-        active_root,
-        "event_written",
-        event_id=event_id,
-        event_type=event_type,
-        event_path=str(event_path),
-        active_session_id=active_session_id,
-        requested_session_id=requested_session_id,
-        payload=_browser_portal_http_event_body_for_log(event_payload),
-    )
 
     # Build the response: a "finish" event marks the portal session as done immediately, any other event
     # returns the current portal state, flagged as queued.
@@ -3656,15 +3578,6 @@ def browser_portal_event_api(request):
         payload = {"ok": True, "event_id": event_id, "queued": True}
     else:
         payload = {**payload, "event_id": event_id, "queued": True}
-    _write_browser_portal_debug_event(
-        active_root,
-        "event_response",
-        event_id=event_id,
-        event_type=event_type,
-        queued=True,
-        response_status=payload.get("status"),
-        response_session_id=payload.get("session_id"),
-    )
     return JsonResponse(payload)
 
 

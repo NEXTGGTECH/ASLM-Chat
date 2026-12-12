@@ -364,10 +364,10 @@ export function addSegmentsCitationSources(citationRegistry, segments) {
   return citationRegistry;
 }
 
-// Replace registered citation handles with their direct source URLs for plain-text export.
+// Replace bare citation handles with source URLs while preserving complete Markdown links.
 export function replaceCitationHandlesWithSourceUrls(value, citationRegistry) {
   const text = normalizeCitationSpacing(normalizeCitationBrackets(value));
-  const bracketPattern = /\[\s*([^\]]+)\s*\]/gi;
+  const bracketPattern = /\[\s*([^\]]+)\s*\](?!\()/gi;
 
   return text.replace(bracketPattern, function replaceCitationGroup(match, body) {
     const normalizedBody = normalizeCitationHandleGlyphs(body);
@@ -460,15 +460,31 @@ function renderCitationChip(source, sourceId) {
   return `<a class="msg-citation-chip" aria-label="${escapeAttributeValue(title)}" href="${escapeAttributeValue(url)}" target="_blank" rel="noopener noreferrer" data-citation-id="${escapeAttributeValue(id)}" data-citation-preview="${escapeAttributeValue(JSON.stringify(previewData))}">${faviconHtml}<span class="msg-citation-fallback"${fallbackStyle}>${escHtml(domain.charAt(0).toUpperCase() || 'C')}</span><span class="msg-citation-domain">${escHtml(domain)}</span></a>`;
 }
 
-// Replace bracketed citation handles in HTML with interactive chips.
+// Replace citation handles and their Markdown links with interactive chips.
 export function decorateCitationsInHtml(html, citationRegistry) {
   const template = document.createElement('template');
   template.innerHTML = html;
-  const ignoredTags = new Set(['A', 'CODE', 'PRE', 'SCRIPT', 'STYLE', 'TEXTAREA']);
+  const ignoredTags = new Set(['CODE', 'PRE', 'SCRIPT', 'STYLE', 'TEXTAREA']);
 
-  // Walk the DOM tree and replace citation brackets in text nodes.
+  // Walk the DOM tree without treating ordinary links or code as citations.
   function walk(node) {
-    if (!node || (node.nodeType === Node.ELEMENT_NODE && ignoredTags.has(node.tagName))) {
+    if (node.nodeType === Node.ELEMENT_NODE && ignoredTags.has(node.tagName)) {
+      return;
+    }
+
+    if (node.nodeType === Node.ELEMENT_NODE && node.tagName === 'A') {
+      const label = node.textContent.trim();
+      if (!CITATION_ID_PATTERN.test(label)) {
+        return;
+      }
+
+      const source = citationSourceForId(citationRegistry, label);
+      const href = safeExternalUrl(node.getAttribute('href'));
+      const sourceHref = safeExternalUrl(source && source.url);
+      const markdownHref = sourceHref.replace(/\(/g, '%28').replace(/\)/g, '%29');
+      if (href && (href === sourceHref || href === markdownHref)) {
+        node.outerHTML = renderCitationChip(source, label);
+      }
       return;
     }
 

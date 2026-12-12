@@ -1,12 +1,14 @@
 {
   "downloadsBridge": {
     "filters": {
+      "downloaded": "Téléchargés",
       "mostDownloads": "Les plus téléchargés",
       "mostLikes": "Les plus aimés",
       "newest": "Plus récents",
       "popular": "Populaires",
       "trending": "Tendances"
     },
+    "inventorySynchronized": "Catalogue Ollama synchronisé",
     "downloads": {
       "one": "{count} téléchargement",
       "other": "{count} téléchargements",
@@ -604,6 +606,51 @@
     "cancel": "Annuler",
     "save": "Enregistrer",
     "noServers": "Aucun serveur MCP",
-    "reload": "Recharger les serveurs MCP"
+    "reload": "Recharger les serveurs MCP",
+    "addRow": "Ajouter une ligne",
+    "addServer": "Ajouter un serveur",
+    "args": "Arguments",
+    "chooseTransport": "Sélectionnez un type de connexion",
+    "command": "Commande",
+    "cwd": "Répertoire de travail",
+    "discard": "Ignorer les modifications",
+    "documentation": "Documentation sur les transports MCP",
+    "env": "Variables d’environnement",
+    "headers": "En-têtes HTTP",
+    "http": "Streamable HTTP",
+    "name": "Nom",
+    "refreshFailed": "Configuration enregistrée, mais la liste des outils n’a pas pu être actualisée",
+    "refreshing": "Configuration enregistrée, vérification des serveurs…",
+    "remove": "Retirer",
+    "servers": "Serveurs",
+    "stdio": "Processus local (stdio)",
+    "transport": "Type de connexion",
+    "url": "URL MCP",
+    "value": "Valeur",
+    "status": {
+      "auth": "Échec de l’autorisation",
+      "empty": "Connecté · Aucun outil",
+      "endpoint": "Point d’accès MCP introuvable",
+      "failed": "Impossible de se connecter au serveur",
+      "httpError": "Le serveur a renvoyé une erreur HTTP",
+      "pathMissing": "Commande ou répertoire de travail introuvable",
+      "permission": "Accès refusé",
+      "protocol": "Échec de l’ouverture de la session MCP ou de la recherche d’outils",
+      "timeout": "Le serveur n’a pas répondu à temps",
+      "unchecked": "Connexion pas encore vérifiée",
+      "unreachable": "Serveur inaccessible"
+    },
+    "validation": {
+      "duplicateKey": "Ce nom est déjà utilisé",
+      "expectedList": "Saisissez un tableau de chaînes",
+      "expectedMap": "Saisissez un objet dont les valeurs sont des chaînes",
+      "expectedObject": "Saisissez un objet JSON",
+      "invalidJson": "JSON non valide",
+      "invalidUrl": "Saisissez une URL absolue en HTTP ou HTTPS",
+      "location": "Ligne {line}, colonne {column}",
+      "pickTransport": "Indiquez soit une commande, soit une URL",
+      "required": "Renseignez ce champ",
+      "wrongTransport": "Ce champ appartient à l’autre type de connexion"
+    }
   }
 }

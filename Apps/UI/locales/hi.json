@@ -1,12 +1,14 @@
 {
   "downloadsBridge": {
     "filters": {
+      "downloaded": "डाउनलोड किए गए",
       "mostDownloads": "सबसे ज़्यादा डाउनलोड किए गए",
       "mostLikes": "सबसे ज़्यादा पसंद किए गए",
       "newest": "सबसे नए",
       "popular": "लोकप्रिय",
       "trending": "रुझान में"
     },
+    "inventorySynchronized": "Ollama कैटलॉग सिंक हो गया",
     "downloads": {
       "one": "{count} डाउनलोड",
       "other": "{count} डाउनलोड"
@@ -596,6 +598,51 @@
     "cancel": "रद्द करें",
     "save": "सहेजें",
     "noServers": "कोई MCP सर्वर नहीं",
-    "reload": "MCP सर्वर पुनः लोड करें"
+    "reload": "MCP सर्वर पुनः लोड करें",
+    "addRow": "पंक्ति जोड़ें",
+    "addServer": "सर्वर जोड़ें",
+    "args": "आर्ग्युमेंट",
+    "chooseTransport": "कनेक्शन का प्रकार चुनें",
+    "command": "कमांड",
+    "cwd": "कार्य निर्देशिका",
+    "discard": "बदलाव त्यागें",
+    "documentation": "MCP ट्रांसपोर्ट की जानकारी",
+    "env": "एनवायरनमेंट वेरिएबल",
+    "headers": "HTTP हेडर",
+    "http": "Streamable HTTP",
+    "name": "नाम",
+    "refreshFailed": "कॉन्फ़िगरेशन सहेजा गया, लेकिन टूल की सूची रीफ़्रेश नहीं हो सकी",
+    "refreshing": "कॉन्फ़िगरेशन सहेजा गया, सर्वरों की जाँच हो रही है…",
+    "remove": "हटाएँ",
+    "servers": "सर्वर",
+    "stdio": "स्थानीय प्रक्रिया (stdio)",
+    "transport": "कनेक्शन का प्रकार",
+    "url": "MCP का URL",
+    "value": "मान",
+    "status": {
+      "auth": "प्राधिकरण विफल रहा",
+      "empty": "कनेक्ट है · कोई टूल नहीं",
+      "endpoint": "MCP एंडपॉइंट नहीं मिला",
+      "failed": "सर्वर से कनेक्ट नहीं हो सका",
+      "httpError": "सर्वर ने HTTP त्रुटि लौटाई",
+      "pathMissing": "कमांड या कार्य निर्देशिका नहीं मिली",
+      "permission": "अनुमति नहीं है",
+      "protocol": "MCP सेशन शुरू नहीं हो सका या टूल नहीं मिल सके",
+      "timeout": "सर्वर ने समय पर जवाब नहीं दिया",
+      "unchecked": "कनेक्शन की जाँच अभी नहीं हुई",
+      "unreachable": "सर्वर तक नहीं पहुँचा जा सका"
+    },
+    "validation": {
+      "duplicateKey": "यह नाम पहले से इस्तेमाल हो रहा है",
+      "expectedList": "स्ट्रिंग की सूची डालें",
+      "expectedMap": "ऐसा ऑब्जेक्ट डालें जिसके मान स्ट्रिंग हों",
+      "expectedObject": "JSON ऑब्जेक्ट डालें",
+      "invalidJson": "अमान्य JSON",
+      "invalidUrl": "http:// या https:// से शुरू होने वाला पूरा URL डालें",
+      "location": "पंक्ति {line}, कॉलम {column}",
+      "pickTransport": "कमांड या URL में से कोई एक दें",
+      "required": "यह फ़ील्ड भरें",
+      "wrongTransport": "यह फ़ील्ड दूसरे प्रकार के कनेक्शन के लिए है"
+    }
   }
 }

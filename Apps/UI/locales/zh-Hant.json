@@ -1,12 +1,14 @@
 {
   "downloadsBridge": {
     "filters": {
+      "downloaded": "已下載",
       "mostDownloads": "最多下載",
       "mostLikes": "最多按讚",
       "newest": "最新",
       "popular": "熱門",
       "trending": "趨勢"
     },
+    "inventorySynchronized": "Ollama 目錄已同步",
     "downloads": {
       "other": "{count} 次下載"
     },
@@ -588,6 +590,51 @@
     "cancel": "取消",
     "save": "儲存",
     "noServers": "沒有 MCP 伺服器",
-    "reload": "重新載入 MCP 伺服器"
+    "reload": "重新載入 MCP 伺服器",
+    "addRow": "新增一列",
+    "addServer": "新增伺服器",
+    "args": "引數",
+    "chooseTransport": "選擇連線方式",
+    "command": "命令",
+    "cwd": "工作目錄",
+    "discard": "捨棄變更",
+    "documentation": "MCP 傳輸方式文件",
+    "env": "環境變數",
+    "headers": "HTTP 標頭",
+    "http": "Streamable HTTP",
+    "name": "名稱",
+    "refreshFailed": "設定已儲存，但無法重新整理工具清單",
+    "refreshing": "設定已儲存，正在檢查伺服器…",
+    "remove": "移除",
+    "servers": "伺服器",
+    "stdio": "本機程序 (stdio)",
+    "transport": "連線方式",
+    "url": "MCP 網址",
+    "value": "值",
+    "status": {
+      "auth": "授權失敗",
+      "empty": "已連線 · 無工具",
+      "endpoint": "找不到 MCP 端點",
+      "failed": "無法連線到伺服器",
+      "httpError": "伺服器傳回 HTTP 錯誤",
+      "pathMissing": "找不到命令或工作目錄",
+      "permission": "權限不足",
+      "protocol": "無法建立 MCP 工作階段或取得工具清單",
+      "timeout": "伺服器未在時限內回應",
+      "unchecked": "尚未檢查連線",
+      "unreachable": "無法連線至伺服器"
+    },
+    "validation": {
+      "duplicateKey": "此名稱已被使用",
+      "expectedList": "請輸入字串陣列",
+      "expectedMap": "請輸入值皆為字串的物件",
+      "expectedObject": "請輸入 JSON 物件",
+      "invalidJson": "JSON 格式無效",
+      "invalidUrl": "請輸入以 http:// 或 https:// 開頭的完整網址",
+      "location": "第 {line} 行，第 {column} 欄",
+      "pickTransport": "請擇一填寫命令或網址",
+      "required": "請填寫此欄位",
+      "wrongTransport": "此欄位適用於另一種連線方式"
+    }
   }
 }

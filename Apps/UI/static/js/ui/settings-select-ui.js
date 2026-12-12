@@ -18,7 +18,7 @@ export function createSettingsSelectUi(context) {
   let documentBound = false;
 
   // Report whether a native select should be upgraded.
-  function isEligibleSelect(selectEl) {
+  function isEligibleSelect(selectEl, allowOutsidePanel = false) {
     if (!selectEl || selectEl.tagName !== 'SELECT') {
       return false;
     }
@@ -31,7 +31,7 @@ export function createSettingsSelectUi(context) {
     if (selectEl.closest('.model-selector-wrap')) {
       return false;
     }
-    if (!selectEl.closest('.settings-panel')) {
+    if (!allowOutsidePanel && !selectEl.closest('.settings-panel')) {
       return false;
     }
     return selectEl.classList.contains('model-selector')
@@ -71,8 +71,8 @@ export function createSettingsSelectUi(context) {
   }
 
   // Build one enhanced instance around a native select element.
-  function enhanceSelect(selectEl) {
-    if (!isEligibleSelect(selectEl) || selectEl.getAttribute(ENHANCED_ATTR) === '1') {
+  function enhanceSelect(selectEl, { popoverRoot = document.body } = {}) {
+    if (!isEligibleSelect(selectEl, popoverRoot !== document.body) || selectEl.getAttribute(ENHANCED_ATTR) === '1') {
       return null;
     }
 
@@ -99,7 +99,7 @@ export function createSettingsSelectUi(context) {
     $select.before($wrap);
     $wrap.append($select);
     $wrap.append($button);
-    $('body').append($popover);
+    $(popoverRoot).append($popover);
 
     let isOpen = false;
     let options = [];

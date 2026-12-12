@@ -473,26 +473,6 @@ export function bindEventHandlers(context, dependencies) {
     return event && (event.dataTransfer || (event.originalEvent && event.originalEvent.dataTransfer));
   }
 
-  // Report whether a drag event carries at least one file item.
-  function eventHasDraggedFiles(event) {
-    const dataTransfer = getDragDataTransfer(event);
-    if (!dataTransfer) {
-      return false;
-    }
-    if (dataTransfer.files && dataTransfer.files.length > 0) {
-      return true;
-    }
-    if (dataTransfer.items && dataTransfer.items.length > 0) {
-      return Array.from(dataTransfer.items).some(function isFileItem(item) {
-        return String(item && item.kind ? item.kind : '').toLowerCase() === 'file';
-      });
-    }
-
-    return Array.from(dataTransfer.types || []).some(function isFilesType(type) {
-      return String(type || '').toLowerCase() === 'files';
-    });
-  }
-
   // Report whether the skills manager modal is currently open.
   function isSkillsManagerOpen() {
     return document.body.classList.contains('skills-manager-open');

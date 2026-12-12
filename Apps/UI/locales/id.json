@@ -1,12 +1,14 @@
 {
   "downloadsBridge": {
     "filters": {
+      "downloaded": "Sudah diunduh",
       "mostDownloads": "Paling banyak diunduh",
       "mostLikes": "Paling disukai",
       "newest": "Terbaru",
       "popular": "Populer",
       "trending": "Sedang tren"
     },
+    "inventorySynchronized": "Katalog Ollama telah disinkronkan",
     "downloads": {
       "other": "{count} unduhan"
     },
@@ -588,6 +590,51 @@
     "cancel": "Batal",
     "save": "Simpan",
     "noServers": "Tidak ada server MCP",
-    "reload": "Muat ulang server MCP"
+    "reload": "Muat ulang server MCP",
+    "addRow": "Tambah baris",
+    "addServer": "Tambah server",
+    "args": "Argumen",
+    "chooseTransport": "Pilih jenis koneksi",
+    "command": "Perintah",
+    "cwd": "Direktori kerja",
+    "discard": "Buang perubahan",
+    "documentation": "Dokumentasi transport MCP",
+    "env": "Variabel lingkungan",
+    "headers": "Header HTTP",
+    "http": "Streamable HTTP",
+    "name": "Nama",
+    "refreshFailed": "Konfigurasi disimpan, tetapi daftar alat tidak dapat dimuat ulang",
+    "refreshing": "Konfigurasi disimpan, server sedang diperiksa…",
+    "remove": "Hapus",
+    "servers": "Server",
+    "stdio": "Proses lokal (stdio)",
+    "transport": "Jenis koneksi",
+    "url": "URL MCP",
+    "value": "Nilai",
+    "status": {
+      "auth": "Otorisasi gagal",
+      "empty": "Terhubung · Tidak ada alat",
+      "endpoint": "Endpoint MCP tidak ditemukan",
+      "failed": "Tidak dapat terhubung ke server",
+      "httpError": "Server mengembalikan kesalahan HTTP",
+      "pathMissing": "Perintah atau direktori kerja tidak ditemukan",
+      "permission": "Izin ditolak",
+      "protocol": "Gagal memulai sesi MCP atau mengambil daftar alat",
+      "timeout": "Server tidak merespons tepat waktu",
+      "unchecked": "Koneksi belum diperiksa",
+      "unreachable": "Server tidak dapat dijangkau"
+    },
+    "validation": {
+      "duplicateKey": "Nama ini sudah digunakan",
+      "expectedList": "Masukkan larik string",
+      "expectedMap": "Masukkan objek dengan nilai string",
+      "expectedObject": "Masukkan objek JSON",
+      "invalidJson": "JSON tidak valid",
+      "invalidUrl": "Masukkan URL absolut yang diawali http:// atau https://",
+      "location": "Baris {line}, kolom {column}",
+      "pickTransport": "Tentukan salah satu, perintah atau URL",
+      "required": "Isi kolom ini",
+      "wrongTransport": "Kolom ini untuk jenis koneksi yang lain"
+    }
   }
 }

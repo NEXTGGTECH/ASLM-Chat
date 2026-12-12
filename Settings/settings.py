@@ -337,7 +337,7 @@ DEFAULTS: dict[str, Any] = {
 # ASLM_* environment variables that describe the module itself rather than a setting.
 CONSOLE_LOG_LEVELS = {"basic", "debug", "trace"}
 NORMALIZED_ADDRESS_KEYS = {"lms_url", "openai_url", "google_genai_url"}
-IGNORED_ENV_KEYS = {"ASLM_MODULE_ID", "ASLM_MODULE_DIR"}
+IGNORED_ENV_KEYS = {"ASLM_MODULE_ID", "ASLM_MODULE_DIR", "ASLM_DOWNLOAD_INVENTORY_TOKEN"}
 
 # In-memory copy of the effective settings, the settings file mtime it was built from, and the
 # lock that guards both. A changed mtime invalidates the copy.

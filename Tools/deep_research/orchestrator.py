@@ -1199,12 +1199,10 @@ def _citation_records(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return records
 
 
-# Build a Markdown link with a sanitized label and a URL whose spaces and parentheses are escaped.
-def _markdown_link(label: str, url: str) -> str:
-    safe_label = re.sub(r"[\[\]\r\n]+", " ", str(label or "Source"))
-    safe_label = re.sub(r"\s+", " ", safe_label).strip()[:180] or "Source"
-    safe_url = str(url or "").strip().replace(" ", "%20").replace("(", "%28").replace(")", "%29")
-    return f"[{safe_label}]({safe_url})"
+# Build a Markdown citation link whose label preserves the handle used in the report.
+def _markdown_link(handle: str, url: str) -> str:
+    safe_url = url.replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+    return f"[{handle}]({safe_url})"
 
 
 # Replace bracketed citation handles, single or comma-separated, with Markdown links to their
@@ -1237,7 +1235,7 @@ def _citation_links(text: str, sources: list[dict[str, Any]]) -> str:
         for item in (part.strip() for part in match.group(1).split(",")):
             record = citation_index.get(item.casefold())
             links.append(
-                _markdown_link(str(record.get("title") or item), str(record.get("url") or ""))
+                _markdown_link(item, record["url"])
                 if record
                 else f"[{item}]"
             )

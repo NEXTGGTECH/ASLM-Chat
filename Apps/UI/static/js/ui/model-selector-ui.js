@@ -545,10 +545,4 @@ export function createModelSelectorUi(context) {
   }
 
   init();
-
-  return {
-    close,
-    open,
-    syncFromNative
-  };
 }

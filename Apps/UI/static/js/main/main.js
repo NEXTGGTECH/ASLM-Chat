@@ -24,12 +24,12 @@ $(function initChatApp() {
   const deepResearchUi = createDeepResearchUi(context, { toolInspector });
   const browserPortalUi = createBrowserPortalUi(context);
   const attachmentsUi = createAttachmentsUi(context);
-  const parametersUi = createParametersUi(context);
   const skillsUi = createSkillsUi(context);
   // Settings selects (engine / preset / dyn params) share the model-selector look
   // but stay independent of the model control itself.
   const settingsSelectUi = createSettingsSelectUi(context);
-  const modelSelectorUi = createModelSelectorUi(context);
+  const parametersUi = createParametersUi(context, settingsSelectUi);
+  createModelSelectorUi(context);
   const messagesUi = createMessagesUi(context, {
     attachmentUi: attachmentsUi,
     browserPortalUi,
@@ -60,7 +60,6 @@ $(function initChatApp() {
     engineManager,
     historyUi,
     messagesUi,
-    modelSelectorUi,
     parametersUi,
     settingsSelectUi
   });

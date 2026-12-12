@@ -3153,19 +3153,6 @@ def _estimate_llm_entry_chars(entry: dict[str, Any]) -> int:
     return cost
 
 
-# Approximate token count from UTF-8 character count.
-def _estimate_tokens_from_chars(char_count: int) -> int:
-    try:
-        chars = max(0, int(char_count))
-    except (TypeError, ValueError):
-        chars = 0
-    if chars <= 0:
-        return 0
-
-    # Backward-compatible fallback for legacy call sites.
-    return max(1, int(round(chars / 2.4)))
-
-
 # Return one base chars/token hint from model family and engine metadata.
 def _model_chars_per_token_hint(
     *,
@@ -4501,18 +4488,6 @@ def _build_generate_llm_messages(
 
     llm_messages.append(current_entry)
     return llm_messages, compression_event
-
-
-# Insert a one-off system notice after the main system prompt, without persisting a message.
-def _inject_ephemeral_system_notice(llm_messages: list[dict[str, Any]], notice: str) -> None:
-    cleaned = str(notice or "").strip()
-    if not cleaned:
-        return
-    entry = {"role": "system", "content": cleaned}
-    if llm_messages and llm_messages[0].get("role") == "system":
-        llm_messages.insert(1, entry)
-        return
-    llm_messages.insert(0, entry)
 
 
 # Build the keyword arguments for llm_api.generate. Thinking parameters are added only when

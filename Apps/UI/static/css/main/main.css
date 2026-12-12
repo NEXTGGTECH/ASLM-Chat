@@ -1103,29 +1103,6 @@
   color: var(--c-text-muted);
 }
 
-.setting-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 12px;
-}
-
-.setting-meta-chip {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 4px;
-  font-size: var(--font-size-caption-2);
-  line-height: var(--leading-ui);
-}
-
-.setting-meta-label {
-  color: var(--c-text-muted);
-}
-
-.setting-meta-value {
-  color: var(--c-text);
-  font-variant-numeric: tabular-nums;
-}
-
 .setting-value.is-pending {
   color: var(--c-warning);
 }
@@ -3619,31 +3596,11 @@
 /* Messages */
 .msg {
   display: grid;
-  grid-template-columns: 30px minmax(0, 1fr) 30px;
-  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 14px;
   align-items: start;
   min-width: 0;
   animation: fade-up 0.25s ease;
-}
-
-.msg.assistant .msg-avatar {
-  grid-column: 1;
-  grid-row: 1;
-}
-
-.msg.assistant .msg-body {
-  grid-column: 2;
-  grid-row: 1;
-}
-
-.msg.user .msg-body {
-  grid-column: 2;
-  grid-row: 1;
-}
-
-.msg.user .msg-avatar {
-  grid-column: 3;
-  grid-row: 1;
 }
 
 .messages-inner .msg-compression-marker {
@@ -3679,28 +3636,6 @@
     opacity: 1;
     transform: translateY(0);
   }
-}
-
-.msg-avatar {
-  width: 30px;
-  height: 30px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 6px;
-  font-size: var(--font-size-caption-2);
-  font-weight: 600;
-}
-
-.msg.user .msg-avatar {
-  background: var(--c-primary);
-  color: var(--c-white);
-}
-
-.msg.assistant .msg-avatar {
-  background: var(--c-accent-tertiary);
-  color: var(--c-white);
 }
 
 .msg-body {
@@ -3782,7 +3717,7 @@
   overflow-wrap: anywhere;
 }
 
-.msg.assistant .msg-time {
+.msg-time {
   flex-shrink: 0;
   white-space: nowrap;
 }
@@ -4073,46 +4008,6 @@
   border-color: var(--c-border);
 }
 
-.msg-tool-call-main {
-  min-width: 0;
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
-}
-
-.msg-tool-call-dot {
-  flex-shrink: 0;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-}
-
-.msg-tool-call-dot--done {
-  background: var(--c-accent);
-}
-
-.msg-tool-call-dot--pending {
-  background: var(--c-text-muted);
-  opacity: 0.5;
-}
-
-.msg-tool-call-name {
-  color: var(--c-text);
-  font-size: var(--font-size-caption-1);
-  font-weight: 600;
-}
-
-.msg-tool-call-badge {
-  flex-shrink: 0;
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--c-text-muted);
-  font-size: var(--font-size-caption-2);
-  line-height: 1;
-}
-
 .msg-tool-only-group {
   width: min(100%, 720px);
   min-width: 0;
@@ -4157,49 +4052,6 @@
   -webkit-user-select: none;
   -moz-user-select: none;
   -ms-user-select: none;
-}
-
-.msg-search-group {
-  max-width: min(100%, 620px);
-}
-
-.msg-search-group--batch {
-  display: grid;
-  grid-template-columns: 22px minmax(0, 1fr);
-  column-gap: 9px;
-  align-items: start;
-}
-
-.msg-search-group-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  align-self: start;
-  margin-top: var(--search-batch-icon-offset, 0);
-  color: var(--c-gray-2);
-  opacity: 0.9;
-}
-
-.msg-search-group-icon .msg-search-main-icon {
-  width: 16px;
-  height: 16px;
-  filter: var(--activity-monochrome-svg-filter);
-}
-
-.msg-search-group-list {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.msg-search-group--batch .msg-search-card {
-  max-width: 100%;
-  padding: 0;
-}
-
-.msg-search-group--batch .msg-search-line {
-  gap: 6px;
 }
 
 .msg-search-card--batch-item .msg-search-label {
@@ -4247,11 +4099,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.msg-search-group--batch .msg-search-chips,
-.msg-search-group--batch .msg-search-extra-chips {
-  padding-left: 0;
 }
 
 .msg-read-page-card {
@@ -5365,6 +5212,111 @@ body.is-resizing-reasoning-drawer * {
   color: var(--c-text);
 }
 
+.mcp-config-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.mcp-config-header .mcp-config-docs {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: 38px;
+  padding-inline: 14px;
+  border-radius: var(--r-sm);
+  background: var(--c-primary);
+  color: var(--c-white);
+  font-size: var(--font-size-caption-1);
+  font-weight: 600;
+  text-decoration: none;
+  transition: none;
+}
+
+.mcp-config-docs:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 2px;
+}
+
+.mcp-config-create {
+  width: min(520px, 100%);
+}
+
+.mcp-config-content {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.mcp-config-form,
+.mcp-config-fields,
+.mcp-config-field {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.mcp-config-buttons,
+.mcp-config-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.mcp-config-buttons .preset-action-btn,
+.mcp-config-row .preset-action-btn,
+.mcp-config-collection > .preset-action-btn {
+  flex: 0 1 auto;
+}
+
+.mcp-config-buttons [aria-pressed="true"] {
+  border-color: var(--c-primary);
+}
+
+.mcp-config-input {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 6px 10px;
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--r-md);
+  background: var(--surface-tertiary);
+  color: var(--c-text);
+  font: inherit;
+  box-sizing: border-box;
+}
+
+.mcp-config-buttons > .settings-select-wrap,
+.mcp-config-row .mcp-config-input {
+  flex: 1 1 9rem;
+  min-width: 0;
+}
+
+.mcp-config-collection {
+  min-inline-size: 0;
+  margin: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--r-md);
+}
+
+.mcp-config-fields:not(:empty) + .preset-action-btn {
+  margin-block-start: var(--space-2);
+}
+
+.mcp-config-input[aria-invalid="true"] {
+  border-color: var(--c-error);
+}
+
+.mcp-config-field label,
+.mcp-config-collection legend,
+.mcp-config-notice {
+  font-size: var(--font-size-caption-1);
+  color: var(--c-text);
+}
+
 .mcp-json-editor {
   display: flex;
   flex-direction: column;
@@ -5377,7 +5329,7 @@ body.is-resizing-reasoning-drawer * {
   flex-direction: row;
   align-items: stretch;
   min-height: 200px;
-  max-height: min(56vh, 560px);
+  height: min(56vh, 560px);
   border: 1px solid var(--c-border-strong);
   border-radius: var(--r-md);
   background: var(--surface-tertiary);
@@ -5400,7 +5352,7 @@ body.is-resizing-reasoning-drawer * {
   line-height: var(--leading-ui);
   white-space: pre;
   text-align: right;
-  color: var(--c-gray-2);
+  color: var(--c-text);
   tab-size: 2;
   transform: translateY(0);
   will-change: transform;
@@ -5476,6 +5428,8 @@ body.is-resizing-reasoning-drawer * {
   font-size: var(--font-size-caption-2);
   color: var(--c-error);
   line-height: var(--leading-ui);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
 }
 
 .mcp-json-modal-actions {
@@ -5495,7 +5449,7 @@ body.is-resizing-reasoning-drawer * {
 /* Highlight.js JSON inside MCP modal — theme-driven (overrides vendor atom-one-dark) */
 .mcp-json-modal .hljs {
   background: transparent;
-  color: var(--c-text-muted);
+  color: var(--c-text);
 }
 
 .mcp-json-modal .hljs-attr,
@@ -5517,7 +5471,7 @@ body.is-resizing-reasoning-drawer * {
 
 .mcp-json-modal .hljs-punctuation,
 .mcp-json-modal .hljs-meta {
-  color: var(--c-gray-2);
+  color: var(--c-text);
 }
 
 .mcp-json-modal .hljs-keyword {

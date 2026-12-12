@@ -1,12 +1,14 @@
 {
   "downloadsBridge": {
     "filters": {
+      "downloaded": "Descargados",
       "mostDownloads": "Más descargados",
       "mostLikes": "Con más Me gusta",
       "newest": "Más recientes",
       "popular": "Populares",
       "trending": "En tendencia"
     },
+    "inventorySynchronized": "Catálogo de Ollama sincronizado",
     "downloads": {
       "one": "{count} descarga",
       "other": "{count} descargas",
@@ -604,6 +606,51 @@
     "cancel": "Cancelar",
     "save": "Guardar",
     "noServers": "Sin servidores MCP",
-    "reload": "Recargar servidores MCP"
+    "reload": "Recargar servidores MCP",
+    "addRow": "Añadir fila",
+    "addServer": "Añadir servidor",
+    "args": "Argumentos",
+    "chooseTransport": "Selecciona un tipo de conexión",
+    "command": "Comando",
+    "cwd": "Directorio de trabajo",
+    "discard": "Descartar cambios",
+    "documentation": "Documentación de transportes MCP",
+    "env": "Variables de entorno",
+    "headers": "Cabeceras HTTP",
+    "http": "Streamable HTTP",
+    "name": "Nombre",
+    "refreshFailed": "Se guardó la configuración, pero no se pudo actualizar la lista de herramientas",
+    "refreshing": "Configuración guardada, comprobando los servidores…",
+    "remove": "Quitar",
+    "servers": "Servidores",
+    "stdio": "Proceso local (stdio)",
+    "transport": "Tipo de conexión",
+    "url": "URL de MCP",
+    "value": "Valor",
+    "status": {
+      "auth": "Error de autorización",
+      "empty": "Conectado · Sin herramientas",
+      "endpoint": "No se encontró el endpoint de MCP",
+      "failed": "No se pudo conectar con el servidor",
+      "httpError": "El servidor devolvió un error HTTP",
+      "pathMissing": "No se encontró el comando o el directorio de trabajo",
+      "permission": "Permiso denegado",
+      "protocol": "Falló el inicio de la sesión MCP o la consulta de herramientas",
+      "timeout": "El servidor no respondió a tiempo",
+      "unchecked": "La conexión aún no se ha comprobado",
+      "unreachable": "Servidor inaccesible"
+    },
+    "validation": {
+      "duplicateKey": "Este nombre ya está en uso",
+      "expectedList": "Introduce una lista de cadenas",
+      "expectedMap": "Introduce un objeto con valores de texto",
+      "expectedObject": "Introduce un objeto JSON",
+      "invalidJson": "JSON no válido",
+      "invalidUrl": "Introduce una URL absoluta con http:// o https://",
+      "location": "Línea {line}, columna {column}",
+      "pickTransport": "Indica un comando o una URL, pero no ambos",
+      "required": "Rellena este campo",
+      "wrongTransport": "Este campo pertenece al otro tipo de conexión"
+    }
   }
 }

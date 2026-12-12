@@ -823,13 +823,3 @@ def stop_ollama() -> None:
     finally:
         _ollama_process = None
         _clear_pid()
-
-
-# Explain where managed Ollama output is available without creating log files.
-def run_ollama_console(log: bool = False) -> None:
-    # The log argument is reserved for future verbosity controls.
-    del log
-    _print_status(
-        "Persistent Ollama logs are disabled. Live output is streamed by the "
-        "ASLM process that launches the managed runtime."
-    )

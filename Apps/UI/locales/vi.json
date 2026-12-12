@@ -1,12 +1,14 @@
 {
   "downloadsBridge": {
     "filters": {
+      "downloaded": "Đã tải xuống",
       "mostDownloads": "Nhiều lượt tải nhất",
       "mostLikes": "Nhiều lượt thích nhất",
       "newest": "Mới nhất",
       "popular": "Phổ biến",
       "trending": "Xu hướng"
     },
+    "inventorySynchronized": "Đã đồng bộ danh mục Ollama",
     "downloads": {
       "other": "{count} lượt tải xuống"
     },
@@ -588,6 +590,51 @@
     "cancel": "Hủy",
     "save": "Lưu",
     "noServers": "Không có máy chủ MCP",
-    "reload": "Tải lại máy chủ MCP"
+    "reload": "Tải lại máy chủ MCP",
+    "addRow": "Thêm dòng",
+    "addServer": "Thêm máy chủ",
+    "args": "Đối số",
+    "chooseTransport": "Chọn loại kết nối",
+    "command": "Lệnh",
+    "cwd": "Thư mục làm việc",
+    "discard": "Bỏ thay đổi",
+    "documentation": "Tài liệu về phương thức truyền tải MCP",
+    "env": "Biến môi trường",
+    "headers": "Tiêu đề HTTP",
+    "http": "Streamable HTTP",
+    "name": "Tên",
+    "refreshFailed": "Đã lưu cấu hình nhưng không thể làm mới danh sách công cụ",
+    "refreshing": "Đã lưu cấu hình, đang kiểm tra máy chủ…",
+    "remove": "Xóa",
+    "servers": "Máy chủ",
+    "stdio": "Tiến trình cục bộ (stdio)",
+    "transport": "Loại kết nối",
+    "url": "URL MCP",
+    "value": "Giá trị",
+    "status": {
+      "auth": "Xác thực quyền truy cập thất bại",
+      "empty": "Đã kết nối · Không có công cụ",
+      "endpoint": "Không tìm thấy điểm cuối MCP",
+      "failed": "Không kết nối được với máy chủ",
+      "httpError": "Máy chủ trả về lỗi HTTP",
+      "pathMissing": "Không tìm thấy lệnh hoặc thư mục làm việc",
+      "permission": "Quyền truy cập bị từ chối",
+      "protocol": "Không thể bắt đầu phiên MCP hoặc lấy danh sách công cụ",
+      "timeout": "Máy chủ không phản hồi đúng hạn",
+      "unchecked": "Chưa kiểm tra kết nối",
+      "unreachable": "Không thể truy cập máy chủ"
+    },
+    "validation": {
+      "duplicateKey": "Tên này đã được sử dụng",
+      "expectedList": "Nhập một mảng chuỗi",
+      "expectedMap": "Nhập một đối tượng có các giá trị là chuỗi",
+      "expectedObject": "Nhập một đối tượng JSON",
+      "invalidJson": "JSON không hợp lệ",
+      "invalidUrl": "Nhập URL đầy đủ bắt đầu bằng http:// hoặc https://",
+      "location": "Dòng {line}, cột {column}",
+      "pickTransport": "Chỉ định lệnh hoặc URL, chỉ một trong hai",
+      "required": "Điền vào trường này",
+      "wrongTransport": "Trường này dành cho loại kết nối còn lại"
+    }
   }
 }

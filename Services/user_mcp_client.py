@@ -13,9 +13,11 @@ from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 
+import httpx
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamablehttp_client
+from mcp.shared.exceptions import McpError
 
 from Settings.mcp_json import UserMcpServerEntry, _slugify
 from Settings.proxy_policy import build_proxy_environment_overlay
@@ -71,10 +73,9 @@ def _normalize_parameters_schema(schema: Any) -> dict[str, Any]:
 def _tool_definitions_from_mcp_tools(
     server_id: str,
     mcp_tools: list[Any],
-) -> tuple[list[dict[str, Any]], str | None]:
+) -> list[dict[str, Any]]:
     definitions: list[dict[str, Any]] = []
     seen_slugs: set[str] = set()
-    error: str | None = None
 
     # Build one definition per tool, naming unnamed tools "tool_N".
     for index, tool in enumerate(mcp_tools, start=1):
@@ -105,9 +106,7 @@ def _tool_definitions_from_mcp_tools(
             }
         )
 
-    if not definitions:
-        error = "Server returned no tools"
-    return definitions, error
+    return definitions
 
 
 # Format one MCP call_tool result as plain text for the chat layer.
@@ -439,15 +438,42 @@ def cancel_entry(entry: UserMcpServerEntry) -> None:
 atexit.register(_session_manager.close)
 
 
+# Classify connection failures without exposing a URL, header or command argument in the UI.
+def _tool_discovery_error(exc: Exception) -> str:
+    if isinstance(exc, ExceptionGroup):
+        for error in exc.exceptions:
+            code = _tool_discovery_error(error)
+            if code != "failed":
+                return code
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        return "timeout"
+    if isinstance(exc, FileNotFoundError):
+        return "pathMissing"
+    if isinstance(exc, PermissionError):
+        return "permission"
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        if status in {401, 403}:
+            return "auth"
+        if status in {404, 405}:
+            return "endpoint"
+        return "httpError"
+    if isinstance(exc, httpx.NetworkError):
+        return "unreachable"
+    if isinstance(exc, McpError):
+        return "protocol"
+    return "failed"
+
+
 # List tools from one user MCP server over a persistent connection.
 def fetch_tool_definitions(entry: UserMcpServerEntry) -> tuple[list[dict[str, Any]], str | None]:
     try:
         listed = _session_manager.request(entry, "list_tools", {}, LIST_TOOLS_TIMEOUT)
         tools = list(getattr(listed, "tools", None) or [])
-        return _tool_definitions_from_mcp_tools(entry.server_id, tools)
+        return _tool_definitions_from_mcp_tools(entry.server_id, tools), None
     except Exception as exc:  # pragma: no cover - runtime / network
         logger.warning("User MCP list_tools failed for %s: %s", entry.server_id, exc)
-        return [], f"{type(exc).__name__}: {exc}"
+        return [], _tool_discovery_error(exc)
 
 
 # Invoke one MCP tool through the cached per-server connection.

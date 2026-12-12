@@ -6,14 +6,13 @@ import sys
 from pathlib import Path
 
 
-# Tool directory, repository root and the mcp-sandbox supervisor package that provides sandbox.temporal.
+# Tool directory, repository root and the two roots that make up the sandbox namespace package.
 TOOL_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = TOOL_ROOT.parent.parent
-SANDBOX_SUPERVISOR = REPO_ROOT / "Tools" / "mcp-sandbox" / "supervisor"
+SANDBOX_ROOT = REPO_ROOT / "Tools" / "mcp-sandbox"
 
-# The deep research runner imports sandbox.temporal from the mcp-sandbox
-# supervisor package; provide both roots explicitly.
-for path in (REPO_ROOT, SANDBOX_SUPERVISOR):
+# Let tests import the application and the sandbox temporal runtime directly.
+for path in (REPO_ROOT, SANDBOX_ROOT / "supervisor", SANDBOX_ROOT / "src"):
     entry = str(path)
     if entry not in sys.path:
         sys.path.insert(0, entry)

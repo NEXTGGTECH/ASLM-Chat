@@ -1,11 +1,12 @@
 // Copyright NEXTGGTECH. Elastic License 2.0.
 
 import { postJson } from '../main/api.js';
-import { escHtml, escapeAttributeValue, markdownToPlainText, timeNow } from '../main/utils.js';
+import { escHtml, escapeAttributeValue, formatMessageTimestamp, markdownToPlainText } from '../main/utils.js';
 import {
   addCitationSource,
   addSegmentCitationSources,
   addSegmentsCitationSources,
+  citationSourceForId,
   createCitationRegistry,
   decorateCitationsInHtml as decorateCitationHandlesInHtml,
   normalizeCitationBrackets as normalizeCitationHandleBrackets,
@@ -40,8 +41,6 @@ export function createMessagesUi(context, dependencies) {
   const EDIT_PREVIEW_COLLAPSED_ROWS = 4;
   const EDIT_PREVIEW_EXPANDED_ROWS = 120;
   const SANDBOX_INPUT_PREVIEW_CHARS = 12000;
-  const REASONING_CHUNK_TARGET_CHARS = 132;
-  const REASONING_CHUNK_MAX_CHARS = 168;
   const REASONING_LABEL_CHANGE_DELAY_MS = 1400;
   const REASONING_LABEL_MAX_TYPING_DURATION_MS = 700;
   const REASONING_LABEL_MAX_CHARACTER_DELAY_MS = 26;
@@ -83,6 +82,7 @@ export function createMessagesUi(context, dependencies) {
   const REASONING_PREVIEW_PRIVATE_MARKER_PATTERN = /\uE200[^\uE201]*(?:\uE201|$)/g;
   const REASONING_PREVIEW_INVISIBLE_PATTERN = /[\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
   const DOWNLOAD_FILE_ICON = icons.DOWNLOAD_FILE_ICON || '';
+  const SHARED_FILE_DOWNLOAD_PATH = '/api/shared-file/download/';
   const SHARED_FILE_FOLDER_ICON = icons.SKILLS_FOLDER_ICON || '';
   const OPEN_FILE_LOCATION_LABEL = t('messages.openFileLocation', null, 'Open file location');
   const MEDIA_PLAY_ICON = icons.PLAY_ICON || '&#9658;';
@@ -94,7 +94,6 @@ export function createMessagesUi(context, dependencies) {
   const MEDIA_POPOUT_ICON = icons.POPOUT_ICON || '';
   const MEDIA_DOCK_ICON = icons.DOCK_ICON || '';
   const MEDIA_CLOSE_ICON = icons.CLOSE_ICON || '&times;';
-  const MEDIA_AUDIO_ICON = icons.AUDIO_FILE_ICON || '';
   const MEDIA_VIDEO_ICON = icons.VIDEO_FILE_ICON || '';
   const CODE_SOURCE_ICON = icons.CODE_ICON || '&lt;/&gt;';
   const CODE_PREVIEW_ICON = icons.PLAY_ICON || '&#9658;';
@@ -540,8 +539,8 @@ export function createMessagesUi(context, dependencies) {
     });
   }
 
-  // Wrap fenced code blocks with copy UI and highlighting.
-  function enhanceMarkdownCodeBlocks(html) {
+  // Enhance code blocks and mark shared-file links in rendered messages as downloads.
+  function enhanceMarkdownCodeBlocks(html, withSharedFileDownloads = false) {
     if (typeof document === 'undefined' || !html) {
       return html;
     }
@@ -549,6 +548,14 @@ export function createMessagesUi(context, dependencies) {
     const template = document.createElement('template');
     template.innerHTML = String(html || '');
     linkifyInlineCodeUrls(template);
+    if (withSharedFileDownloads) {
+      template.content.querySelectorAll('a[href]').forEach(function markSharedFileDownload(link) {
+        const url = localSharedFileUrl(link.getAttribute('href'));
+        if (!url) return;
+        link.setAttribute('href', url.href);
+        if (!url.searchParams.has('preview')) link.setAttribute('download', '');
+      });
+    }
     template.content.querySelectorAll('pre > code').forEach(function wrapMarkdownCodeBlock(codeEl) {
       const preEl = codeEl.parentElement;
       if (!preEl || preEl.closest('.md-code-card, .md-mermaid-card')) {
@@ -682,7 +689,7 @@ export function createMessagesUi(context, dependencies) {
       ),
       imageTokens.blocks
     );
-    return enhanceMarkdownCodeBlocks(renderLatexInHtml(html));
+    return enhanceMarkdownCodeBlocks(renderLatexInHtml(html), true);
   }
 
   // Render text cheaply while a message is still streaming.
@@ -2858,49 +2865,35 @@ export function createMessagesUi(context, dependencies) {
       });
   }
 
-  // Resolve the download URL for one shared file card.
-  function sharedFileDownloadUrl(file, options) {
-    if (!file) {
-      return '';
-    }
-    if (file.downloadUrl) {
-      const downloadUrl = String(file.downloadUrl || '').trim();
-      if (!(options && options.preview) || !downloadUrl) {
-        return downloadUrl;
-      }
+  // Resolve this module's file links under its current mount and remember the chat for browser navigation.
+  function localSharedFileUrl(href, { preview = false } = {}) {
+    try {
+      const { origin } = window.location;
+      const base = document.querySelector('base[href]')?.href || `${origin}/`;
+      const endpoint = new URL(SHARED_FILE_DOWNLOAD_PATH.slice(1), base);
+      const url = new URL(href, base);
+      if (url.origin !== origin || endpoint.origin !== origin ||
+          (url.pathname !== SHARED_FILE_DOWNLOAD_PATH && url.pathname !== endpoint.pathname)) return null;
 
-      // The backend intentionally serves the same shared-file endpoint as an
-      // attachment for downloads and inline for previews. Preserve external
-      // or signed URLs, but opt our own endpoint into inline rendering so
-      // large animated GIF/SVG files keep working when no base64 preview fits.
-      try {
-        const baseUrl = typeof window !== 'undefined' && window.location
-          ? window.location.href
-          : 'http://localhost/';
-        const parsedUrl = new URL(downloadUrl, baseUrl);
-        const baseOrigin = new URL(baseUrl).origin;
-        if (parsedUrl.origin === baseOrigin && parsedUrl.pathname === '/api/shared-file/download/') {
-          parsedUrl.searchParams.set('preview', '1');
-          return /^https?:\/\//i.test(downloadUrl)
-            ? parsedUrl.toString()
-            : `${parsedUrl.pathname}${parsedUrl.search}${parsedUrl.hash}`;
-        }
-      } catch (_error) {
-        // Keep malformed or non-standard URLs unchanged.
-      }
-      return downloadUrl;
+      url.pathname = endpoint.pathname;
+      if (preview) url.searchParams.set('preview', '1');
+      if (state.currentChatId) url.searchParams.set('return_chat', state.currentChatId);
+      return url;
+    } catch (_error) {
+      // Non-URL tool payloads are passed through to the existing renderer.
+      return null;
     }
-    if (!file.path) {
-      return '';
+  }
+
+  // Resolve local file URLs for downloads and previews without rewriting external tool URLs.
+  function sharedFileDownloadUrl(file, options) {
+    if (!file) return '';
+    let href = String(file.downloadUrl || '').trim();
+    if (!href && file.path) {
+      const params = new URLSearchParams({ path: file.path, name: file.filename || 'download' });
+      href = `${SHARED_FILE_DOWNLOAD_PATH}?${params.toString()}`;
     }
-    const params = new URLSearchParams({
-      path: file.path,
-      name: file.filename || 'download'
-    });
-    if (options && options.preview) {
-      params.set('preview', '1');
-    }
-    return `/api/shared-file/download/?${params.toString()}`;
+    return href ? localSharedFileUrl(href, options)?.href || href : '';
   }
 
   // Build image preview metadata for one shared file.
@@ -5652,80 +5645,6 @@ export function createMessagesUi(context, dependencies) {
       || trustedSegmentThoughts;
   }
 
-  // Report whether  closed reasoning.
-  function hasClosedReasoning(rawText) {
-    return /<\/(?:think|thinking|reasoning|analysis)>/i.test(String(rawText || ''));
-  }
-
-  // Handle split long reasoning sentence.
-  function splitLongReasoningSentence(sentence, targetLength) {
-    const words = String(sentence || '').trim().split(/\s+/).filter(Boolean);
-    const chunks = [];
-    let current = '';
-
-    words.forEach(function addWord(word) {
-      const next = current ? `${current} ${word}` : word;
-      if (current && next.length > targetLength) {
-        chunks.push(current);
-        current = word;
-        return;
-      }
-      current = next;
-    });
-
-    if (current) {
-      chunks.push(current);
-    }
-    return chunks;
-  }
-
-  // Handle split reasoning text.
-  function splitReasoningText(content) {
-    const normalized = String(content || '').replace(/\s+/g, ' ').trim();
-    if (!normalized) {
-      return [];
-    }
-
-    const sentenceParts = normalized.match(/[^.!?…]+[.!?…]+["')\]]*|[^.!?…]+$/g) || [normalized];
-    const chunks = [];
-    let current = '';
-
-    sentenceParts.forEach(function addSentence(part) {
-      const sentence = String(part || '').trim();
-      if (!sentence) {
-        return;
-      }
-
-      if (sentence.length > REASONING_CHUNK_MAX_CHARS) {
-        if (current) {
-          chunks.push(current);
-          current = '';
-        }
-        splitLongReasoningSentence(sentence, REASONING_CHUNK_TARGET_CHARS).forEach(function pushLongChunk(chunk) {
-          if (chunk) {
-            chunks.push(chunk);
-          }
-        });
-        return;
-      }
-
-      const next = current ? `${current} ${sentence}` : sentence;
-      if (current && next.length > REASONING_CHUNK_MAX_CHARS) {
-        chunks.push(current);
-        current = sentence;
-        return;
-      }
-
-      current = next;
-    });
-
-    if (current) {
-      chunks.push(current);
-    }
-
-    return chunks.length > 0 ? chunks : [normalized];
-  }
-
   // Render reasoning thought text.
   function renderReasoningThoughtText(content) {
     const text = sanitizeReasoningDisplayText(content);
@@ -5886,18 +5805,6 @@ export function createMessagesUi(context, dependencies) {
           ${!presentation.dynamic && summaryParts.length ? `<span class="msg-reasoning-summary">${escHtml(summaryParts.join(' · '))}</span>` : ''}
         </button>
         <div class="msg-thoughts-content msg-reasoning-content" style="display:${isExpanded ? 'block' : 'none'};">${contentHtml}</div>
-      </div>
-    `;
-  }
-
-  // Render thought block.
-  function renderThoughtBlock(content, thoughtIndex, isExpanded) {
-    return `
-      <div class="msg-thoughts-wrapper msg-reasoning-wrapper${isExpanded ? ' expanded' : ''}" data-thought-index="${thoughtIndex}">
-        <button type="button" class="msg-thoughts-toggle msg-reasoning-toggle" aria-expanded="${isExpanded ? 'true' : 'false'}">
-          <span class="msg-reasoning-title">Thought</span>
-        </button>
-        <div class="msg-thoughts-content msg-reasoning-content" style="display:${isExpanded ? 'block' : 'none'};">${renderReasoningThoughtText(content)}</div>
       </div>
     `;
   }
@@ -7627,7 +7534,7 @@ export function createMessagesUi(context, dependencies) {
     const viewOptions = options || {};
     const isUser = role === 'user';
     const label = isUser ? 'You' : 'ASLM';
-    const timeStr = timeNow(timestamp, !isUser);
+    const timeStr = formatMessageTimestamp(timestamp);
     const messageKey = viewOptions.messageKey || '';
     const messageId = viewOptions.messageId || '';
 
@@ -7672,7 +7579,6 @@ export function createMessagesUi(context, dependencies) {
 
     const $row = $(`
       <div class="msg ${role}${viewOptions.queued ? ' is-queued' : ''}" data-message-key="${escapeAttributeValue(messageKey)}"${messageId ? ` data-message-id="${messageId}"` : ''}>
-        <div class="msg-avatar">${isUser ? 'U' : 'A'}</div>
         <div class="msg-body">
           <div class="msg-meta">
             <span class="msg-author">${label}</span>
@@ -7783,7 +7689,7 @@ export function createMessagesUi(context, dependencies) {
     const label = ['ASLM', message.engine_label || message.engine, message.model].filter(Boolean).join(' / ');
     $meta.children('.msg-author').text(label);
     if (message.created_at) {
-      $meta.children('.msg-time').text(timeNow(message.created_at, true));
+      $meta.children('.msg-time').text(formatMessageTimestamp(message.created_at));
     }
   }
 
@@ -8442,13 +8348,20 @@ export function createMessagesUi(context, dependencies) {
       },
       report(report, sources) {
         const citationRegistry = createCitationRegistry();
-        (Array.isArray(sources) ? sources : []).forEach(function registerResearchSource(source, index) {
+        const reportSources = Array.isArray(sources) ? sources : [];
+        reportSources.forEach(function registerResearchSource(source, index) {
           addCitationSource(citationRegistry, source, index + 1);
+        });
+
+        // Preserve durable IDs and keep the first mapping for any reused worker alias.
+        reportSources.forEach(function registerResearchAliases(source, index) {
           const aliases = source && (
             source.citation_aliases || source.citationAliases || source.aliases
           );
           (Array.isArray(aliases) ? aliases : []).forEach(function registerResearchAlias(alias) {
-            addCitationSource(citationRegistry, { ...source, id: alias }, index + 1);
+            if (!citationSourceForId(citationRegistry, alias)) {
+              addCitationSource(citationRegistry, { ...source, id: alias }, index + 1);
+            }
           });
         });
         return renderMarkdownSegment(report, citationRegistry);

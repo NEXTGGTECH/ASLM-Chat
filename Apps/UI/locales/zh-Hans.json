@@ -1,12 +1,14 @@
 {
   "downloadsBridge": {
     "filters": {
+      "downloaded": "已下载",
       "mostDownloads": "最多下载",
       "mostLikes": "最多点赞",
       "newest": "最新",
       "popular": "热门",
       "trending": "趋势"
     },
+    "inventorySynchronized": "Ollama 目录已同步",
     "downloads": {
       "other": "{count} 次下载"
     },
@@ -588,6 +590,51 @@
     "cancel": "取消",
     "save": "保存",
     "noServers": "没有 MCP 服务器",
-    "reload": "重新加载 MCP 服务器"
+    "reload": "重新加载 MCP 服务器",
+    "addRow": "添加一行",
+    "addServer": "添加服务器",
+    "args": "参数",
+    "chooseTransport": "选择连接方式",
+    "command": "命令",
+    "cwd": "工作目录",
+    "discard": "放弃更改",
+    "documentation": "MCP 传输方式文档",
+    "env": "环境变量",
+    "headers": "HTTP 请求头",
+    "http": "Streamable HTTP",
+    "name": "名称",
+    "refreshFailed": "配置已保存，但无法刷新工具列表",
+    "refreshing": "配置已保存，正在检查服务器…",
+    "remove": "移除",
+    "servers": "服务器",
+    "stdio": "本地进程 (stdio)",
+    "transport": "连接方式",
+    "url": "MCP 地址",
+    "value": "值",
+    "status": {
+      "auth": "授权失败",
+      "empty": "已连接 · 无工具",
+      "endpoint": "未找到 MCP 端点",
+      "failed": "无法连接到服务器",
+      "httpError": "服务器返回 HTTP 错误",
+      "pathMissing": "找不到命令或工作目录",
+      "permission": "权限不足",
+      "protocol": "无法建立 MCP 会话或获取工具列表",
+      "timeout": "服务器未在规定时间内响应",
+      "unchecked": "尚未检查连接",
+      "unreachable": "服务器无法访问"
+    },
+    "validation": {
+      "duplicateKey": "此名称已被使用",
+      "expectedList": "请输入字符串数组",
+      "expectedMap": "请输入值均为字符串的对象",
+      "expectedObject": "请输入 JSON 对象",
+      "invalidJson": "JSON 格式无效",
+      "invalidUrl": "请输入以 http:// 或 https:// 开头的完整地址",
+      "location": "第 {line} 行，第 {column} 列",
+      "pickTransport": "请在命令和 URL 中任选一项填写",
+      "required": "请填写此字段",
+      "wrongTransport": "此字段适用于另一种连接方式"
+    }
   }
 }

@@ -9,12 +9,13 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path, PurePosixPath
-from tempfile import NamedTemporaryFile
 from time import monotonic
 from typing import Any
 from urllib.parse import parse_qs, quote, urljoin, urlsplit
 
 import requests
+
+from Services import downloads_cache
 
 # Catalog identity and the cache shared by the read-only bridge subprocesses.
 HUB_URL = "https://huggingface.co"
@@ -41,12 +42,20 @@ SORT_OPTIONS = {
     "mostDownloads": ("Most downloads", "downloads"),
 }
 
-# Ollama accepts up to 80 ASCII characters per namespace, model name and tag. The tag is the GGUF filename.
+# Direct pulls use the GGUF filename as the Ollama tag. Imported weights have a separate, stable tag.
 REPO_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,79}/[A-Za-z0-9_][A-Za-z0-9._-]{0,79}")
 GGUF_FILE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,74}\.gguf", re.IGNORECASE | re.ASCII)
-SIDECAR_OR_SHARD = re.compile(
-    r"(?:^|[._-])(?:mmproj|imatrix)(?:[._-]|$)|^(?:adapter_model|lora_adapter)(?:[._-]|$)|-\d+-of-\d+$"
+GGUF_PATH = re.compile(r"(?:[A-Za-z0-9_][A-Za-z0-9._-]*/)*[A-Za-z0-9_][A-Za-z0-9._-]*\.gguf", re.IGNORECASE)
+SIDECAR = re.compile(
+    r"(?:^|[./_-])(?:mmproj|imatrix|lora|adapter|mtp|draft|dflash\d*)(?:[./_-]|$)|"
+    r"(?:^|/)adapter_model[._-]",
+    re.IGNORECASE | re.ASCII,
 )
+SHARD = re.compile(r"(.+)-(\d{5})-of-(\d{5})\.gguf", re.IGNORECASE | re.ASCII)
+SHARD_SUFFIX = re.compile(r"-\d+-of-\d+\.gguf$", re.IGNORECASE | re.ASCII)
+LEGACY_SIDECAR = re.compile(r"(?:^|[._-])(?:mmproj|imatrix)(?:[._-]|$)|^(?:adapter_model|lora_adapter)(?:[._-]|$)")
+IMPORT_TAG_PREFIX = "aslm-gguf-"
+IMPORT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,31}-[a-f0-9]{24}")
 DEFAULT_QUANTIZATION = re.compile(r"(?:^|[._-])q4_k_m$")
 
 # Mirror the document names and extensions accepted by the ASLM module information page.
@@ -94,21 +103,7 @@ def _request_json(
     return payload, response.links.get("next", {}).get("url", "")
 
 
-# Publish a complete cache file even if two bridge requests refresh the same key concurrently.
-def _write_cache(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = None
-    try:
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False) as stream:
-            temp_path = Path(stream.name)
-            json.dump(payload, stream, ensure_ascii=False)
-        temp_path.replace(path)
-    finally:
-        if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
-
-
-# Serve cached data on request and fall back to it after transient network or service errors.
+# Serve fresh cached data on request and fall back to it after transient network or service errors.
 def _load_cached(
     key: str,
     fetch: Callable[[], dict[str, Any]],
@@ -117,13 +112,7 @@ def _load_cached(
     # Keep search results and model details in distinct files regardless of the query text.
     digest = hashlib.sha256(f"{CACHE_SCHEMA_VERSION}:{key}".encode("utf-8")).hexdigest()
     path = CACHE_DIR / f"{digest}.json"
-    try:
-        cached = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(cached, dict):
-            cached = None
-    except (OSError, ValueError):
-        # A missing or unreadable cache can be replaced by a successful refresh.
-        cached = None
+    cached = downloads_cache.read_json(path)
 
     if prefer_cached and cached is not None:
         return cached, []
@@ -133,12 +122,15 @@ def _load_cached(
         payload = fetch()
     except requests.RequestException as exc:
         status = exc.response.status_code if exc.response is not None else None
-        if cached is None or (status is not None and 400 <= status < 500 and status not in {408, 429}):
+        if status is not None and 400 <= status < 500 and status not in {408, 429}:
+            raise
+        cached = downloads_cache.read_json(path)
+        if cached is None:
             raise
         return cached, [f"Using cached Hugging Face data: {exc}"]
 
     try:
-        _write_cache(path, payload)
+        downloads_cache.write_text(path, json.dumps(payload, ensure_ascii=False))
     except OSError as exc:
         # The live response is usable even if it cannot be saved for another request.
         return payload, [f"Could not cache Hugging Face data: {exc}"]
@@ -245,18 +237,31 @@ def _model_card(repo: str, record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# Return whether a filename can be installed as one complete GGUF model.
-def _is_model_file(filename: str) -> bool:
-    return bool(GGUF_FILE.fullmatch(filename)) and not SIDECAR_OR_SHARD.search(filename[:-5].lower())
+# Recognize the original filename-based keys, including tags recorded by earlier versions.
+def is_model_file(filename: str) -> bool:
+    return bool(GGUF_FILE.fullmatch(filename)) and not (
+        LEGACY_SIDECAR.search(filename[:-5].lower()) or SHARD_SUFFIX.search(filename)
+    )
 
 
 # Resolve the family and optional file from a key produced by the Hugging Face catalog.
 def _parse_resource_key(resource_key: str) -> tuple[str, str]:
     kind, _, suffix = resource_key.partition(":")
     repo, separator, filename = suffix.partition(":")
-    if kind != "hf" or not REPO_ID.fullmatch(repo) or (separator and not _is_model_file(filename)):
+    imported = filename.removeprefix("import:")
+    if kind != "hf" or not REPO_ID.fullmatch(repo) or (
+        separator and not is_model_file(filename) and not (filename != imported and IMPORT_ID.fullmatch(imported))
+    ):
         raise ValueError("Invalid Hugging Face resourceKey")
     return repo, filename
+
+
+# Recover the stable resource key from a model name written to Ollama by an import.
+def imported_resource_key(repo: str, tag: str) -> str:
+    identifier = tag.removeprefix(IMPORT_TAG_PREFIX)
+    if identifier == tag or not IMPORT_ID.fullmatch(identifier):
+        return ""
+    return f"hf:{repo}:import:{identifier}"
 
 
 # Search GGUF repositories and keep the Hub's ranking when matching selected capabilities.
@@ -308,34 +313,151 @@ def _search(query: str, sort_field: str, capabilities: tuple[str, ...]) -> dict[
     return {"items": list(items.values())}
 
 
-# Fetch the repository metadata and present each standalone GGUF as a selectable variant.
+# Read paginated file metadata only when the model record lacks a complete file listing.
+def _repository_files(repo: str, revision: str, siblings: Any) -> list[Any]:
+    if isinstance(siblings, list) and len(siblings) < 1000:
+        weights = [
+            _file_metadata(entry) for entry in siblings
+            if isinstance(entry, dict) and str(entry.get("rfilename", "")).lower().endswith(".gguf")
+        ]
+        if weights and all(file["sha256"] and file["size"] for file in weights):
+            return siblings
+    files = []
+    cursor = ""
+    seen_cursors = set()
+    deadline = monotonic() + 10
+    while True:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise requests.Timeout("Hugging Face repository file listing timed out")
+        params = [("recursive", "true")]
+        if cursor:
+            params.append(("cursor", cursor))
+        page, next_link = _request_json(
+            f"/{repo}/tree/{revision}", params, list, (min(3, remaining), remaining)
+        )
+        files.extend(
+            {**entry, "rfilename": entry.get("path")} for entry in page
+            if isinstance(entry, dict) and entry.get("type") == "file"
+        )
+        if not next_link:
+            return files
+        cursor = parse_qs(urlsplit(next_link).query).get("cursor", [""])[0]
+        if not cursor or cursor in seen_cursors:
+            raise requests.RequestException("Invalid Hugging Face repository continuation")
+        seen_cursors.add(cursor)
+
+
+# Return the metadata needed to download and verify one component during import.
+def _file_metadata(entry: dict[str, Any]) -> dict[str, Any]:
+    lfs = entry.get("lfs")
+    lfs = lfs if isinstance(lfs, dict) else {}
+    size = entry.get("size") or lfs.get("size")
+    digest = lfs.get("sha256") or lfs.get("oid")
+    return {
+        "path": entry["rfilename"],
+        "size": size if type(size) is int and 0 < size <= (1 << 63) - 1 else 0,
+        "sha256": digest.lower() if isinstance(digest, str) and re.fullmatch(r"[a-fA-F0-9]{64}", digest) else "",
+    }
+
+
+# Pick a single conventional vision projector from the nearest directory that supplies one.
+def _projector_for(path: str, projectors: list[dict[str, Any]]) -> dict[str, Any] | None:
+    folder = PurePosixPath(path).parent
+    for location in (folder, *folder.parents):
+        nearby = [file for file in projectors if PurePosixPath(file["path"]).parent == location]
+        if len(nearby) <= 1:
+            if nearby:
+                return nearby[0]
+            continue
+        for precision in ("f16", "bf16", "f32"):
+            matches = [
+                file for file in nearby
+                if re.search(rf"(?:^|[._-]){precision}$", PurePosixPath(file["path"]).stem, re.IGNORECASE)
+            ]
+            if len(matches) == 1:
+                return matches[0]
+        return None
+    return None
+
+
+# Use one variant for each complete GGUF and one for each complete set of GGUF shards.
+def _model_variants(repo: str, revision: str, files: list[Any], vision: bool) -> list[dict[str, Any]]:
+    models: dict[str, list[tuple[int, int, dict[str, Any]]]] = {}
+    projectors = []
+    standalone = []
+    for entry in files:
+        path = entry.get("rfilename") if isinstance(entry, dict) else None
+        if not isinstance(path, str) or not GGUF_PATH.fullmatch(path):
+            continue
+        file = _file_metadata(entry)
+        if SIDECAR.search(path):
+            if vision and file["sha256"] and file["size"] and re.search(
+                r"(?:^|[._-])mmproj(?:[._-]|$)", PurePosixPath(path).name, re.IGNORECASE
+            ):
+                projectors.append(file)
+            continue
+        match = SHARD.fullmatch(path)
+        if match:
+            stem, number, count = match.groups()
+            models.setdefault(stem, []).append((int(number), int(count), file))
+        elif not SHARD_SUFFIX.search(path):
+            standalone.append((path[:-5], [file]))
+
+    # Validate that all shard indexes use one declared count and are present exactly once.
+    complete = standalone
+    for stem, parts in models.items():
+        count = parts[0][1]
+        if len(parts) != count or count < 2:
+            continue
+        parts.sort(key=lambda part: part[0])
+        if all(number == index and declared == count for index, (number, declared, _) in enumerate(parts, 1)):
+            complete.append((stem, [file for _, _, file in parts]))
+
+    # Preserve the existing resource keys for files that can be pulled by their root filename.
+    variants = []
+    for stem, components in sorted(complete, key=lambda variant: variant[0].casefold()):
+        first = components[0]
+        direct_pull = len(components) == 1 and is_model_file(first["path"])
+        identifier = first["path"]
+        import_files = []
+        if not direct_pull:
+            if any(not file["sha256"] or not file["size"] for file in components):
+                continue
+            label = PurePosixPath(stem).name.lower()
+            digest = hashlib.sha256(f"{len(components) > 1}:{stem}".encode("utf-8")).hexdigest()
+            slug = label[-32:].lstrip("._-") or "model"
+            identifier = f"import:{slug}-{digest[:24]}"
+            import_files = [*components]
+            if projector := _projector_for(first["path"], projectors):
+                import_files.append(projector)
+        size = sum(file["size"] for file in (import_files or components))
+        if size > (1 << 63) - 1:
+            continue
+        variants.append({
+            "resourceKey": f"hf:{repo}:{identifier}",
+            "title": PurePosixPath(stem).name,
+            "size": size,
+            "hasSize": size > 0,
+            "homepageUrl": f'{HUB_URL}/{repo}/blob/{revision}/{quote(first["path"])}',
+            "sortOrder": len(variants),
+            "_blobDigest": first["sha256"] if direct_pull else "",
+            "_importFiles": import_files,
+        })
+    return variants
+
+
+# Fetch the model card and group repository files into selectable variants at the same revision.
 def _describe(repo: str) -> dict[str, Any]:
     record, _ = _request_json(f"/{repo}", [("blobs", "true")], dict)
     if _public_repo_id(record).casefold() != repo.casefold():
         raise ValueError("Hugging Face model is unavailable for public download")
-
-    # The file metadata is included with the model record, including the byte count for LFS files.
-    files = record.get("siblings")
-    if not isinstance(files, list):
-        raise requests.RequestException("Missing Hugging Face model files")
     revision = record.get("sha")
     if not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{40}", revision):
         revision = "main"
-    variants = []
-    for entry in files:
-        filename = entry.get("rfilename") if isinstance(entry, dict) else None
-        if not isinstance(filename, str) or not _is_model_file(filename):
-            continue
-        size = entry.get("size")
-        has_size = type(size) is int and 0 <= size <= (1 << 63) - 1
-        variants.append({
-            "resourceKey": f"hf:{repo}:{filename}",
-            "title": filename[:-5],
-            "size": size if has_size else 0,
-            "hasSize": has_size,
-            "homepageUrl": f"{HUB_URL}/{repo}/blob/{revision}/{filename}",
-            "sortOrder": len(variants),
-        })
+    files = _repository_files(repo, revision, record.get("siblings"))
+    card = _model_card(repo, record)
+    variants = _model_variants(repo, revision, files, any(tag["text"] == "vision" for tag in card["tags"]))
 
     # Prefer the same quantization as the Hub's Ollama integration when it is offered.
     default = next(
@@ -343,8 +465,9 @@ def _describe(repo: str) -> dict[str, Any]:
         variants[0] if variants else None,
     )
     return {
-        **_model_card(repo, record),
+        **card,
         "variants": variants,
+        "allowImplicitVariant": False,
         "defaultVariantResourceKey": default["resourceKey"] if default else "",
         "_revision": revision,
         "_documents": _document_names(files),
@@ -440,7 +563,7 @@ def _render_markdown(text: str, root_url: str, asset_url: str) -> str:
     return fragment.decode_contents()
 
 
-# Build a bridge block for a repository document, reusing cached text for immutable revisions.
+# Build a bridge block for a repository document, reusing fresh cached text for immutable revisions.
 def _document_block(repo: str, revision: str, deadline: float, name: str) -> dict[str, Any] | None:
     try:
         payload, _ = _load_cached(
@@ -527,29 +650,53 @@ def list_items(query: str, filter_keys: list[str], prefer_cached: bool) -> dict[
 # Return details for the family even when the selection refers to a particular file.
 def describe_item(resource_key: str, prefer_cached: bool) -> dict[str, Any]:
     repo, _ = _parse_resource_key(resource_key)
-    detail, warnings = _load_cached(f"detail:{repo}", lambda: _describe(repo), prefer_cached)
+    detail, warnings = _load_cached(f"detail:gguf:{repo}", lambda: _describe(repo), prefer_cached)
     names = detail.pop("_documents", [])
     revision = detail.pop("_revision", "main")
     detail["blocks"] = _document_blocks(repo, revision, names)
     return {"item_detail": detail, "warnings": warnings}
 
 
-# Use the exact same Ollama reference for pulling and removing a selected GGUF variant.
-def build_manifest(resource_key: str, *, uninstall: bool) -> dict[str, Any]:
+# Build a pull or import for a real variant and use the exact same Ollama name for removal.
+def build_manifest(resource_key: str, *, uninstall: bool, prefer_cached: bool = True) -> dict[str, Any]:
     repo, filename = _parse_resource_key(resource_key)
     if not filename:
         raise ValueError("Select a Hugging Face GGUF variant")
-    model = f"hf.co/{repo}:{filename}"
+    imported = filename.startswith("import:")
+    if not imported and not uninstall and SIDECAR.search(filename):
+        raise ValueError("The selected GGUF is not a standalone model")
+    tag = IMPORT_TAG_PREFIX + filename.removeprefix("import:") if imported else filename
+    model = f"hf.co/{repo}:{tag}"
+    title = filename[:-5] if not imported else tag
+    action_type = "ollama_remove" if uninstall else "ollama_import" if imported else "ollama_pull"
+    action = {
+        "type": action_type,
+        "title": f"Remove {model}" if uninstall else f"Pull {model} from Hugging Face",
+        "engineId": "ollama-service",
+        "targetRef": CATEGORY["targetRef"],
+        "model": model,
+    }
+    if imported and not uninstall:
+        detail, _ = _load_cached(f"detail:gguf:{repo}", lambda: _describe(repo), prefer_cached)
+        variant = next((entry for entry in detail["variants"] if entry["resourceKey"] == resource_key), None)
+        if variant is None or not variant.get("_importFiles"):
+            raise ValueError("The selected GGUF files are no longer available")
+        title = variant["title"]
+        revision = detail["_revision"]
+        action["title"] = f"Import {title} into Ollama"
+        action["files"] = [
+            {
+                "name": PurePosixPath(file["path"]).name,
+                "url": f'{HUB_URL}/{repo}/resolve/{revision}/{quote(file["path"])}',
+                "sha256": file["sha256"],
+                "size": file["size"],
+            }
+            for file in variant["_importFiles"]
+        ]
     return {
         "resourceKey": resource_key,
         "categoryId": CATEGORY_ID,
-        "title": filename[:-5],
+        "title": title,
         "targetRef": CATEGORY["targetRef"],
-        "actions": [{
-            "type": "ollama_remove" if uninstall else "ollama_pull",
-            "title": f"Remove {model}" if uninstall else f"Pull {model} from Hugging Face",
-            "engineId": "ollama-service",
-            "targetRef": CATEGORY["targetRef"],
-            "model": model,
-        }],
+        "actions": [action],
     }

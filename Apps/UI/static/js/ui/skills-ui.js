@@ -632,31 +632,6 @@ export function createSkillsUi(context) {
     renderOverlay();
   }
 
-  // Create one new file inside a skill folder.
-  async function createFile(folderName) {
-    const filePath = await textDialog({
-      title: t('skills.newSkillFile'),
-      label: t('skills.filePathInSkill'),
-      value: 'SKILL.md',
-      placeholder: t('skills.filePathPlaceholder'),
-      confirmText: t('skills.create')
-    });
-    if (!filePath) {
-      return;
-    }
-    const title = filePath.split('/').pop() || filePath;
-    state.payload = await requestJson('/api/skills/file/', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ folder: folderName, file: filePath, content: `# ${title}\n\n` })
-    });
-    state.selectedFolder = folderName;
-    state.selectedFile = filePath.replace(/\\/g, '/').replace(/^\/+/, '');
-    state.expandedSkills.add(folderName);
-    await loadCurrentFile();
-    renderOverlay();
-  }
-
   // Delete one file from a skill folder.
   async function deleteFile(folderName, filePath, options) {
     if (!filePath) {
@@ -1326,9 +1301,6 @@ export function createSkillsUi(context) {
 
   // Submit one inline file create action.
   async function submitComposerFile(folderName, parentPath, rawName) {
-    const allowedExtensions = Array.isArray(state.payload.allowed_extensions)
-      ? state.payload.allowed_extensions
-      : [];
     let name = rawName;
     const lastDot = name.lastIndexOf('.');
     const hasExt = lastDot > 0 && lastDot < name.length - 1;
