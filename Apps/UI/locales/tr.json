@@ -1,12 +1,14 @@
 {
   "downloadsBridge": {
     "filters": {
+      "downloaded": "İndirilenler",
       "mostDownloads": "En çok indirilenler",
       "mostLikes": "En çok beğenilenler",
       "newest": "En yeni",
       "popular": "Popüler",
       "trending": "Trend olanlar"
     },
+    "inventorySynchronized": "Ollama kataloğu eşitlendi",
     "downloads": {
       "one": "{count} indirme",
       "other": "{count} indirme"

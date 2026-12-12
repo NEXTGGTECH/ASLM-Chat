@@ -6,6 +6,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+from datetime import datetime
 from typing import Any
 
 from Settings.proxy_policy import urlopen_with_loopback_bypass
@@ -50,3 +51,32 @@ def request_start(*, caller_module_id: str, module_ids: list[str]) -> dict[str, 
             return json.loads(payload)
         except json.JSONDecodeError:
             raise RuntimeError(f"HTTP {ex.code}: {payload}") from ex
+
+
+# Return whether this run has a credential for publishing an inventory.
+def can_report_download_inventory() -> bool:
+    return bool(os.environ.get("ASLM_DOWNLOAD_INVENTORY_TOKEN") and os.environ.get("ASLM_MODULE_INTEROP_BASE_URL"))
+
+
+# Report the successful scan to ASLM and let the host compute additions and removals.
+def report_download_inventory(
+    categories: dict[str, list[str]], observed_at: datetime, notification_title: str, *, refresh_catalog: bool,
+) -> None:
+    body = json.dumps({
+        "categories": categories,
+        "observedAtUtc": observed_at.isoformat(),
+        "complete": True,
+        "refreshCatalog": refresh_catalog,
+        "notificationTitle": notification_title,
+    }, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(
+        _base_url() + "v1/downloads/inventory",
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "X-ASLM-Download-Inventory": os.environ["ASLM_DOWNLOAD_INVENTORY_TOKEN"],
+        },
+    )
+    with urlopen_with_loopback_bypass(request, timeout=5) as response:
+        response.read()

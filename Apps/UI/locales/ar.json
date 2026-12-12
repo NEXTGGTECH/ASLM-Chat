@@ -1,12 +1,14 @@
 {
   "downloadsBridge": {
     "filters": {
+      "downloaded": "تم تنزيلها",
       "mostDownloads": "الأكثر تنزيلًا",
       "mostLikes": "الأكثر إعجابًا",
       "newest": "الأحدث",
       "popular": "الأكثر رواجًا",
       "trending": "الرائجة"
     },
+    "inventorySynchronized": "تمت مزامنة كتالوج Ollama",
     "downloads": {
       "zero": "لا تنزيلات",
       "one": "تنزيل واحد",

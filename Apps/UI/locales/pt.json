@@ -1,12 +1,14 @@
 {
   "downloadsBridge": {
     "filters": {
+      "downloaded": "Descarregados",
       "mostDownloads": "Mais descarregados",
       "mostLikes": "Mais gostos",
       "newest": "Mais recentes",
       "popular": "Populares",
       "trending": "Em destaque"
     },
+    "inventorySynchronized": "Catálogo Ollama sincronizado",
     "downloads": {
       "one": "{count} transferência",
       "other": "{count} transferências",

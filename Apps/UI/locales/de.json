@@ -1,12 +1,14 @@
 {
   "downloadsBridge": {
     "filters": {
+      "downloaded": "Heruntergeladen",
       "mostDownloads": "Meiste Downloads",
       "mostLikes": "Meiste Likes",
       "newest": "Neueste",
       "popular": "Beliebt",
       "trending": "Im Trend"
     },
+    "inventorySynchronized": "Ollama-Katalog synchronisiert",
     "downloads": {
       "one": "{count} Download",
       "other": "{count} Downloads"

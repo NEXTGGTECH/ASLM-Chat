@@ -230,7 +230,7 @@ def _model_card(repo: str, record: dict[str, Any]) -> dict[str, Any]:
 
 
 # Return whether a filename can be installed as one complete GGUF model.
-def _is_model_file(filename: str) -> bool:
+def is_model_file(filename: str) -> bool:
     return bool(GGUF_FILE.fullmatch(filename)) and not SIDECAR_OR_SHARD.search(filename[:-5].lower())
 
 
@@ -238,7 +238,7 @@ def _is_model_file(filename: str) -> bool:
 def _parse_resource_key(resource_key: str) -> tuple[str, str]:
     kind, _, suffix = resource_key.partition(":")
     repo, separator, filename = suffix.partition(":")
-    if kind != "hf" or not REPO_ID.fullmatch(repo) or (separator and not _is_model_file(filename)):
+    if kind != "hf" or not REPO_ID.fullmatch(repo) or (separator and not is_model_file(filename)):
         raise ValueError("Invalid Hugging Face resourceKey")
     return repo, filename
 
@@ -308,10 +308,12 @@ def _describe(repo: str) -> dict[str, Any]:
     variants = []
     for entry in files:
         filename = entry.get("rfilename") if isinstance(entry, dict) else None
-        if not isinstance(filename, str) or not _is_model_file(filename):
+        if not isinstance(filename, str) or not is_model_file(filename):
             continue
         size = entry.get("size")
         has_size = type(size) is int and 0 <= size <= (1 << 63) - 1
+        lfs = entry.get("lfs")
+        sha256 = lfs.get("sha256") if isinstance(lfs, dict) else None
         variants.append({
             "resourceKey": f"hf:{repo}:{filename}",
             "title": filename[:-5],
@@ -319,6 +321,7 @@ def _describe(repo: str) -> dict[str, Any]:
             "hasSize": has_size,
             "homepageUrl": f"{HUB_URL}/{repo}/blob/{revision}/{filename}",
             "sortOrder": len(variants),
+            "_blobDigest": sha256.lower() if isinstance(sha256, str) else "",
         })
 
     # Prefer the same quantization as the Hub's Ollama integration when it is offered.
@@ -511,7 +514,7 @@ def list_items(query: str, filter_keys: list[str], prefer_cached: bool) -> dict[
 # Return details for the family even when the selection refers to a particular file.
 def describe_item(resource_key: str, prefer_cached: bool) -> dict[str, Any]:
     repo, _ = _parse_resource_key(resource_key)
-    detail, warnings = _load_cached(f"detail:{repo}", lambda: _describe(repo), prefer_cached)
+    detail, warnings = _load_cached(f"detail:files:{repo}", lambda: _describe(repo), prefer_cached)
     names = detail.pop("_documents", [])
     revision = detail.pop("_revision", "main")
     detail["blocks"] = _document_blocks(repo, revision, names)

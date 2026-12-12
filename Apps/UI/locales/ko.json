@@ -1,12 +1,14 @@
 {
   "downloadsBridge": {
     "filters": {
+      "downloaded": "다운로드됨",
       "mostDownloads": "다운로드 많은 순",
       "mostLikes": "좋아요 많은 순",
       "newest": "최신순",
       "popular": "인기순",
       "trending": "인기 급상승"
     },
+    "inventorySynchronized": "Ollama 카탈로그 동기화 완료",
     "downloads": {
       "other": "{count}회 다운로드"
     },

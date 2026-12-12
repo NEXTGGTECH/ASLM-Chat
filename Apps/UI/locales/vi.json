@@ -1,12 +1,14 @@
 {
   "downloadsBridge": {
     "filters": {
+      "downloaded": "Đã tải xuống",
       "mostDownloads": "Nhiều lượt tải nhất",
       "mostLikes": "Nhiều lượt thích nhất",
       "newest": "Mới nhất",
       "popular": "Phổ biến",
       "trending": "Xu hướng"
     },
+    "inventorySynchronized": "Đã đồng bộ danh mục Ollama",
     "downloads": {
       "other": "{count} lượt tải xuống"
     },

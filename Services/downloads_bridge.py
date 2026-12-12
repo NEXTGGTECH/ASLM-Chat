@@ -17,8 +17,10 @@ from time import monotonic
 from typing import Any
 from urllib.parse import parse_qs, urljoin, urlsplit
 
+import requests
+
 from Apps.UI.locale_catalog import resolve_effective_locale_from_snapshot, translate, translate_plural
-from Services import downloads_cache, huggingface_catalog
+from Services import downloads_cache, huggingface_catalog, ollama_inventory
 from Settings.host_theme import load_host_theme
 
 # Cache locations under Data (search results, parsed model details and rendered detail HTML),
@@ -54,6 +56,10 @@ SEARCH_TIMEOUT_SECONDS = 12
 CAPABILITY_FILTER_PREFIX = "capability:"
 CAPABILITY_FILTER_VALUES = ("tools", "vision", "thinking")
 EXCLUDED_MODEL_CAPABILITIES = {"embedding", "decision"}
+
+DOWNLOADED_FILTER_KEY = "availability:downloaded"
+DOWNLOADED_ITEM_PREFIX = "downloaded:"
+LOCAL_VARIANT_PREFIX = "local:"
 
 # Host theme color key used to tint each capability tag (see _build_resources).
 CAPABILITY_COLORS = {
@@ -608,7 +614,7 @@ def _localize_response(payload: dict[str, Any]) -> dict[str, Any]:
     # Resolve translated sort labels and preserve labels defined by the provider as the fallback.
     for entry in localized.get("filters", []):
         key = entry.get("key", "")
-        if key.startswith("sort:"):
+        if key.startswith("sort:") or key == DOWNLOADED_FILTER_KEY:
             entry["title"] = translate(
                 f"downloadsBridge.filters.{key.split(':', 1)[1]}", locale=locale, fallback=entry["title"],
             )
@@ -642,6 +648,7 @@ def _localize_response(payload: dict[str, Any]) -> dict[str, Any]:
 
         # Variant summaries mention the supported input types ("text", "image").
         for variant in owner.get("variants", []):
+            variant.pop("_blobDigest", None)
             variant["summary"] = re.sub(
                 r"\b(text|image)\b",
                 lambda match: translate(f"downloadsBridge.summary.{match.group().lower()}", locale=locale),
@@ -1814,23 +1821,237 @@ def _build_uninstall_manifest(resource_key: str) -> dict[str, Any]:
 
 # Bridge operation handlers
 
+# Return the state key for the exact tag that a user could remove.
+def _downloaded_variant_key(model: ollama_inventory.LocalModel) -> str:
+    if model.provider == "ollama":
+        return _variant_resource_key(model.family, model.tag)
+    if model.reference.lower().startswith("hf.co/") and huggingface_catalog.is_model_file(model.tag):
+        return f"hf:{model.family}:{model.tag}"
+    return f"{LOCAL_VARIANT_PREFIX}{model.reference}"
+
+
+# Group the observed installation keys by provider category for the ASLM inventory.
+def inventory_resources(models: tuple[ollama_inventory.LocalModel, ...]) -> dict[str, list[str]]:
+    inventory = {OLLAMA_CATEGORY_ID: [], huggingface_catalog.CATEGORY_ID: []}
+    for model in models:
+        category = huggingface_catalog.CATEGORY_ID if model.provider == "hf" else OLLAMA_CATEGORY_ID
+        inventory[category].append(_downloaded_variant_key(model))
+    return inventory
+
+
+# Return the ordinary bridge toggle used by both providers.
+def _downloaded_filter(selected: bool) -> dict[str, Any]:
+    return {
+        "key": DOWNLOADED_FILTER_KEY,
+        "title": "Downloaded",
+        "kind": "availability",
+        "selected": selected,
+        "sortOrder": 90,
+    }
+
+
+# Build a family row with local metadata so listing the inventory needs no upstream requests.
+def _downloaded_family(models: list[ollama_inventory.LocalModel], category_id: str) -> dict[str, Any]:
+    first = models[0]
+    is_hf = first.provider == "hf"
+    namespace, _, name = first.family.rpartition("/")
+    return {
+        "resourceKey": f"{DOWNLOADED_ITEM_PREFIX}{first.provider}:{first.family}",
+        "categoryId": category_id,
+        "groupKey": category_id,
+        "title": name if is_hf else first.family,
+        "provider": namespace if is_hf else "Ollama",
+        "homepageUrl": (
+            f"{huggingface_catalog.HUB_URL}/{first.family}" if is_hf else _resolve_model_page_url(first.family)
+        ),
+        "tags": _build_tags([
+            capability for model in models for capability in model.capabilities
+            if capability.casefold() in CAPABILITY_FILTER_VALUES
+        ]),
+        "variantCount": len(models),
+        "defaultVariantResourceKey": _downloaded_variant_key(first),
+    }
+
+
+# Read the active inventory for the requested catalog before applying any search text.
+def _downloaded_models(category_id: str) -> list[ollama_inventory.LocalModel]:
+    provider = "hf" if category_id == huggingface_catalog.CATEGORY_ID else "ollama"
+    try:
+        return [model for model in ollama_inventory.list_models() if model.provider == provider]
+    except (requests.RequestException, ValueError):
+        # A failed scan cannot confirm that there are local models to show in this catalog.
+        return []
+
+
+# Return downloaded families, preserving all their tags when any tag matches the search.
+def _list_downloaded_items(
+    category_id: str, query_text: str, inventory: list[ollama_inventory.LocalModel],
+) -> dict[str, Any]:
+    families: dict[str, list[ollama_inventory.LocalModel]] = {}
+    for model in inventory:
+        families.setdefault(model.family.casefold(), []).append(model)
+    query = query_text.casefold()
+    items = [
+        _downloaded_family(models, category_id)
+        for models in families.values()
+        if any(query in model.reference.casefold() for model in models)
+    ]
+    return _response(items=items, filters=[_downloaded_filter(True)])
+
+
+# Keep original variant keys and match HF aliases only with evidence from the named file or its weights.
+def _match_downloaded_variant(
+    model: ollama_inventory.LocalModel,
+    variants: list[dict[str, Any]],
+    allow_digest: bool,
+) -> dict[str, Any] | None:
+    if model.provider == "ollama":
+        keys = {_variant_resource_key(model.family, model.tag).casefold()}
+        if model.tag.casefold() == "latest":
+            keys.add(_variant_resource_key(model.family, "").casefold())
+        return next((variant for variant in variants if variant["resourceKey"].casefold() in keys), None)
+
+    key = f"hf:{model.family}:{model.tag}".casefold()
+    exact = [variant for variant in variants if variant["resourceKey"].casefold() == key]
+    if len(exact) == 1:
+        return exact[0]
+    if not allow_digest or not any(variant.get("_blobDigest") for variant in variants):
+        return None
+    try:
+        digest = ollama_inventory.gguf_digest(model)
+    except (requests.RequestException, ValueError):
+        # A local tag remains visible when this version of Ollama cannot resolve its source file.
+        return None
+    matching = [variant for variant in variants if digest and digest == variant.get("_blobDigest")]
+    return matching[0] if len(matching) == 1 else None
+
+
+# Keep original alternatives and use the exact installed key for any separately tagged copy.
+def _merge_downloaded_variants(detail: dict[str, Any], models: list[ollama_inventory.LocalModel]) -> None:
+    originals = detail.get("variants", [])
+    variants = [*originals]
+    known_keys = {variant["resourceKey"].casefold() for variant in variants}
+    digest_deadline = monotonic() + 1.0
+    for model in models:
+        key = _downloaded_variant_key(model)
+        if key.casefold() in known_keys:
+            continue
+        original = _match_downloaded_variant(model, originals, monotonic() < digest_deadline)
+        variants.append({
+            **(original or {}),
+            "resourceKey": key,
+            "title": model.tag,
+            "size": model.size,
+            "hasSize": model.size > 0,
+            "sortOrder": len(variants),
+        })
+        known_keys.add(key.casefold())
+    detail["variants"] = variants
+    if models:
+        detail["defaultVariantResourceKey"] = _downloaded_variant_key(models[0])
+
+
+# Resolve an aliased Hugging Face removal to the same exact tag recorded by the inventory.
+def _resolve_local_uninstall(resource_key: str) -> dict[str, Any]:
+    try:
+        model = next((
+            tag for tag in ollama_inventory.list_models()
+            if tag.provider == "hf" and _downloaded_variant_key(tag).casefold() == resource_key.casefold()
+        ), None)
+    except (requests.RequestException, ValueError):
+        model = None
+    if model is None:
+        return _response(success=False, error="The tag is no longer available in the active Ollama instance.")
+    manifest = {
+        "resourceKey": resource_key,
+        "categoryId": huggingface_catalog.CATEGORY_ID,
+        "title": model.tag,
+        "targetRef": OLLAMA_TARGET_REF,
+        "actions": [{
+            "type": "ollama_remove",
+            "title": f"Remove {model.reference}",
+            "engineId": "ollama-service",
+            "targetRef": OLLAMA_TARGET_REF,
+            "model": model.reference,
+        }],
+    }
+    return _response(uninstall_manifest=manifest)
+
+
+# Load the upstream detail for a selected local family, retaining the local card if the source is gone.
+def _describe_downloaded_item(
+    category_id: str, resource_key: str, prefer_cached: bool, force_refresh: bool,
+) -> dict[str, Any]:
+    original_key = resource_key.removeprefix(DOWNLOADED_ITEM_PREFIX)
+    provider, _, family = original_key.partition(":")
+    expected_provider = "hf" if category_id == huggingface_catalog.CATEGORY_ID else "ollama"
+    if provider != expected_provider or not family:
+        return _response(success=False, error="Invalid downloaded model resourceKey.")
+
+    # Read the current tags again: the family may have changed since the host requested the list.
+    warnings = []
+    try:
+        models = [
+            model for model in ollama_inventory.list_models()
+            if model.provider == provider and model.family.casefold() == family.casefold()
+        ]
+    except (requests.RequestException, ValueError):
+        models = []
+        warnings.append("The active Ollama instance did not return its local models.")
+
+    # Use the same provider detail methods as the online list, including their document loaders.
+    try:
+        if provider == "hf":
+            result = huggingface_catalog.describe_item(original_key, prefer_cached and not force_refresh)
+            detail, upstream_warnings = result["item_detail"], result["warnings"]
+        else:
+            detail, upstream_warnings = _load_item_detail(family, prefer_cached, force_refresh)
+        warnings.extend(upstream_warnings)
+    except (requests.RequestException, ValueError) as exc:
+        if not models:
+            return _response(success=False, error=str(exc))
+        detail = _downloaded_family(models, category_id)
+        warnings.append(f"Could not load catalog data for {family}: {exc}")
+
+    detail["resourceKey"] = resource_key
+    _merge_downloaded_variants(detail, models)
+    return _response(item_detail=detail, warnings=warnings)
+
+
 # Handle the list_categories operation.
 def _handle_list_categories() -> dict[str, Any]:
     return _response(categories=[_build_ollama_category(), huggingface_catalog.CATEGORY])
 
 
-# Handle the list_items operation: return the catalog items and filters of the Ollama category.
+# List the selected catalog and return to its defaults when it has no downloaded models left.
 def _handle_list_items(
     category_id: str,
     query_text: str,
-    filter_keys: list[str] | None,
+    filter_keys: list[str],
     prefer_cached: bool,
     force_refresh: bool,
 ) -> dict[str, Any]:
-    if category_id != OLLAMA_CATEGORY_ID:
+    if category_id not in {OLLAMA_CATEGORY_ID, huggingface_catalog.CATEGORY_ID}:
         return _response(success=False, error=f"Unsupported categoryId: {category_id}")
 
-    items, filters, warnings = _load_search_payload(query_text, filter_keys, prefer_cached, force_refresh)
+    inventory = _downloaded_models(category_id)
+    if DOWNLOADED_FILTER_KEY in filter_keys:
+        if inventory:
+            return _list_downloaded_items(category_id, query_text, inventory)
+        filter_keys = []
+
+    try:
+        if category_id == huggingface_catalog.CATEGORY_ID:
+            result = huggingface_catalog.list_items(query_text, filter_keys, prefer_cached and not force_refresh)
+            items, filters, warnings = result["items"], result["filters"], result["warnings"]
+        else:
+            items, filters, warnings = _load_search_payload(query_text, filter_keys, prefer_cached, force_refresh)
+    except requests.RequestException as exc:
+        # Keep the downloaded option usable during an upstream outage if the runtime reported local models.
+        provider = "Hugging Face" if category_id == huggingface_catalog.CATEGORY_ID else "Ollama"
+        items, filters, warnings = [], [], [f"Could not load the {provider} catalog: {exc}"]
+    if inventory:
+        filters = [*filters, _downloaded_filter(False)]
     return _response(items=items, filters=filters, warnings=warnings)
 
 
@@ -1896,11 +2117,22 @@ def dispatch(request: dict[str, Any]) -> dict[str, Any]:
     prefer_cached = bool(request.get("preferCached"))
     force_refresh = bool(request.get("forceRefresh"))
 
+    # Local discovery uses the same protocol as the online providers.
+    if category_id in {OLLAMA_CATEGORY_ID, huggingface_catalog.CATEGORY_ID}:
+        if operation == "describe_item" and resource_key.startswith(DOWNLOADED_ITEM_PREFIX):
+            return _describe_downloaded_item(category_id, resource_key, prefer_cached, force_refresh)
+        if operation == "resolve_uninstall" and category_id == huggingface_catalog.CATEGORY_ID and resource_key.startswith(
+            LOCAL_VARIANT_PREFIX
+        ):
+            return _resolve_local_uninstall(resource_key)
+        if operation in {"resolve_install", "resolve_uninstall"} and resource_key.startswith(
+            (LOCAL_VARIANT_PREFIX, DOWNLOADED_ITEM_PREFIX)
+        ):
+            return _response(success=False, error="Manage this local tag in the active Ollama instance.")
+
     # Route the Hugging Face category independently of the official library.
     if category_id == huggingface_catalog.CATEGORY_ID:
         use_cache = prefer_cached and not force_refresh
-        if operation == "list_items":
-            return _response(**huggingface_catalog.list_items(query_text, filter_keys, use_cache))
         if operation in {"describe_item", "resolve_install", "resolve_uninstall"}:
             try:
                 if operation == "describe_item":

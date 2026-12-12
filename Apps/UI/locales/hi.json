@@ -1,12 +1,14 @@
 {
   "downloadsBridge": {
     "filters": {
+      "downloaded": "डाउनलोड किए गए",
       "mostDownloads": "सबसे ज़्यादा डाउनलोड किए गए",
       "mostLikes": "सबसे ज़्यादा पसंद किए गए",
       "newest": "सबसे नए",
       "popular": "लोकप्रिय",
       "trending": "रुझान में"
     },
+    "inventorySynchronized": "Ollama कैटलॉग सिंक हो गया",
     "downloads": {
       "one": "{count} डाउनलोड",
       "other": "{count} डाउनलोड"

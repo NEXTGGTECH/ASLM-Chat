@@ -1,12 +1,14 @@
 {
   "downloadsBridge": {
     "filters": {
+      "downloaded": "已下載",
       "mostDownloads": "最多下載",
       "mostLikes": "最多按讚",
       "newest": "最新",
       "popular": "熱門",
       "trending": "趨勢"
     },
+    "inventorySynchronized": "Ollama 目錄已同步",
     "downloads": {
       "other": "{count} 次下載"
     },

@@ -1,12 +1,14 @@
 {
   "downloadsBridge": {
     "filters": {
+      "downloaded": "Завантажені",
       "mostDownloads": "За кількістю завантажень",
       "mostLikes": "За вподобаннями",
       "newest": "Нові",
       "popular": "Популярні",
       "trending": "У тренді"
     },
+    "inventorySynchronized": "Каталог Ollama синхронізовано",
     "downloads": {
       "one": "{count} завантаження",
       "few": "{count} завантаження",

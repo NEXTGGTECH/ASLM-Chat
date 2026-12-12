@@ -7,8 +7,9 @@ import json
 import sys
 
 import pytest
+import requests
 
-from Services import downloads_bridge, huggingface_catalog
+from Services import downloads_bridge, huggingface_catalog, ollama_inventory
 
 
 pytestmark = [pytest.mark.unit]
@@ -419,6 +420,7 @@ def test_dispatch_rejects_unknown_operations_and_categories():
 
 # Verify that the list_items operation delegates to the search loader and returns its items.
 def test_dispatch_list_items_delegates_to_search_loader(monkeypatch):
+    monkeypatch.setattr(ollama_inventory, "list_models", lambda: ())
     monkeypatch.setattr(
         downloads_bridge,
         "_load_search_payload",
@@ -440,6 +442,7 @@ def test_dispatch_list_items_delegates_to_search_loader(monkeypatch):
 
     assert response["success"] is True
     assert response["items"][0]["resourceKey"] == "ollama:llama3.2"
+    assert response["filters"] == []
 
 
 # Verify that the describe_item operation fails without a resource key and otherwise delegates to the
@@ -486,6 +489,157 @@ def test_dispatch_resolve_operations_produce_manifests():
         }
     )
     assert uninstall["uninstallManifest"]["actions"][0]["type"] == "ollama_remove"
+
+
+# Local catalog
+
+# Verify that the downloaded toggle stays available offline only for the catalog with local models.
+@pytest.mark.parametrize(("category_id", "has_models"), [
+    (downloads_bridge.OLLAMA_CATEGORY_ID, False),
+    (huggingface_catalog.CATEGORY_ID, True),
+])
+def test_downloaded_filter_requires_models_in_its_catalog(monkeypatch, category_id, has_models):
+    # Fail both provider requests before a remote result is built.
+    def offline(*args):
+        raise requests.ConnectionError("Offline")
+
+    monkeypatch.setattr(downloads_bridge, "_load_search_payload", offline)
+    monkeypatch.setattr(huggingface_catalog, "list_items", offline)
+    monkeypatch.setattr(ollama_inventory, "list_models", lambda: (
+        ollama_inventory.LocalModel("hf.co/Author/Model:latest", "hf", "Author/Model", "latest", 123, ()),
+    ))
+    monkeypatch.setattr(downloads_bridge, "resolve_effective_locale_from_snapshot", lambda: "en")
+    response = downloads_bridge.dispatch({"operation": "list_items", "categoryId": category_id})
+
+    assert response["success"]
+    assert response["filters"] == ([downloads_bridge._downloaded_filter(False)] if has_models else [])
+    assert response["items"] == []
+
+
+# Verify that the filter sees tags reported by the active runtime after a manual replacement.
+def test_downloaded_filter_reads_the_active_runtime(monkeypatch):
+    models = [
+        {"name": "registry.ollama.ai/library/gemma3:4b", "capabilities": ["completion", "vision"]},
+        {"name": "gemma3:12b"},
+        {"model": "hf.co/Author/Model:Q4_K_M"},
+        {"name": "hf.co/Author/Model:Q6_K"},
+        {"name": "not-local:cloud", "remote_model": "cloud-model"},
+    ]
+    monkeypatch.setattr(ollama_inventory, "_runtime_port", lambda: 20003)
+    monkeypatch.setattr(ollama_inventory, "_request", lambda port, endpoint: {"models": models})
+    monkeypatch.setattr(huggingface_catalog, "_load_cached", lambda *args: (
+        {"items": [{"resourceKey": "hf:Publisher/Online"}]}, [],
+    ))
+    query = {
+        "operation": "list_items",
+        "filters": [downloads_bridge.DOWNLOADED_FILTER_KEY],
+        "preferCached": True,
+    }
+
+    ollama = downloads_bridge.dispatch({**query, "categoryId": downloads_bridge.OLLAMA_CATEGORY_ID})
+    hf = downloads_bridge.dispatch({
+        **query, "categoryId": huggingface_catalog.CATEGORY_ID, "queryText": "author/model:q6_k",
+    })
+    assert [(item["title"], item["variantCount"]) for item in ollama["items"]] == [("gemma3", 2)]
+    assert [tag["text"] for tag in ollama["items"][0]["tags"]] == ["vision"]
+    assert [(item["provider"], item["variantCount"]) for item in hf["items"]] == [("Author", 2)]
+
+    no_match = downloads_bridge.dispatch({
+        **query, "categoryId": huggingface_catalog.CATEGORY_ID, "queryText": "missing",
+    })
+    assert no_match["items"] == []
+    assert [entry["key"] for entry in no_match["filters"]] == [downloads_bridge.DOWNLOADED_FILTER_KEY]
+
+    models[:] = [{"name": "qwen3:4b"}]
+    refreshed = downloads_bridge.dispatch({**query, "categoryId": downloads_bridge.OLLAMA_CATEGORY_ID})
+    assert [item["title"] for item in refreshed["items"]] == ["qwen3"]
+    all_models = downloads_bridge.dispatch({
+        **query, "categoryId": huggingface_catalog.CATEGORY_ID, "filters": [
+            downloads_bridge.DOWNLOADED_FILTER_KEY, "sort:mostLikes", "capability:vision",
+        ],
+    })
+    assert [item["resourceKey"] for item in all_models["items"]] == ["hf:Publisher/Online"]
+    assert {entry["key"] for entry in all_models["filters"] if entry["selected"]} == {"sort:trending"}
+    assert all(entry["key"] != downloads_bridge.DOWNLOADED_FILTER_KEY for entry in all_models["filters"])
+
+
+# Verify that an HF alias maps to the original file and leaves the other variants and documents available.
+def test_downloaded_hf_detail_keeps_original_variants_and_documents(monkeypatch):
+    monkeypatch.setattr(ollama_inventory, "_runtime_port", lambda: 20003)
+    monkeypatch.setattr(downloads_bridge, "resolve_effective_locale_from_snapshot", lambda: "en")
+    reference = "huggingface.co/Author/Model:latest"
+
+    # Return the weight digest stored behind the installed tag.
+    def request(port, endpoint, *, model=None):
+        if endpoint == "tags":
+            return {"models": [{"name": reference}]}
+        assert endpoint == "show" and model == reference
+        return {"modelfile": f'FROM "C:\\Ollama Models\\blobs\\sha256-{"a" * 64}"\n'}
+
+    monkeypatch.setattr(ollama_inventory, "_request", request)
+    resource_key = "downloaded:hf:Author/Model"
+    current_variant = "hf:Author/Model:Model-Q4_K_M.gguf"
+    other_variant = "hf:Author/Model:Model-Q8_0.gguf"
+    monkeypatch.setattr(
+        huggingface_catalog,
+        "_request_json",
+        lambda *args: ({
+            "id": "Author/Model",
+            "siblings": [
+                {"rfilename": "Model-Q4_K_M.gguf", "lfs": {"sha256": "a" * 64}},
+                {"rfilename": "Model-Q8_0.gguf", "lfs": {"sha256": "b" * 64}},
+                {"rfilename": "README.md"},
+            ],
+        }, None),
+    )
+    blocks = [{"id": "readme", "title": "README.md", "format": "markdown", "content": "Model documentation"}]
+    monkeypatch.setattr(huggingface_catalog, "_document_blocks", lambda repo, revision, names: blocks)
+    # Keep the upstream detail cache isolated from the installed module.
+    monkeypatch.setattr(huggingface_catalog.downloads_cache, "read_json", lambda path: None)
+    monkeypatch.setattr(huggingface_catalog.downloads_cache, "write_text", lambda path, value: None)
+    response = downloads_bridge.dispatch({
+        "operation": "describe_item",
+        "categoryId": huggingface_catalog.CATEGORY_ID,
+        "resourceKey": resource_key,
+    })
+
+    assert response["success"]
+    detail = response["itemDetail"]
+    alias = f"local:{reference}"
+    assert detail["defaultVariantResourceKey"] == alias
+    assert detail["blocks"] == blocks
+    assert [variant["resourceKey"] for variant in detail["variants"]] == [current_variant, other_variant, alias]
+    assert all(not variant["summary"] for variant in detail["variants"])
+    assert "_blobDigest" not in detail["variants"][0]
+    inventory = downloads_bridge.inventory_resources(ollama_inventory.list_models())
+    assert inventory == {downloads_bridge.OLLAMA_CATEGORY_ID: [], huggingface_catalog.CATEGORY_ID: [alias]}
+    removal = downloads_bridge.dispatch({
+        "operation": "resolve_uninstall", "categoryId": huggingface_catalog.CATEGORY_ID, "resourceKey": alias,
+    })
+    assert removal["uninstallManifest"]["actions"][0]["model"] == reference
+
+
+# Verify that the exact local variant stays visible and removable during an upstream outage.
+def test_downloaded_detail_falls_back_to_the_actual_local_tag(monkeypatch):
+    # Simulate the missing model page while Ollama still reports the tag.
+    def offline(*args):
+        raise requests.ConnectionError("Offline")
+
+    monkeypatch.setattr(downloads_bridge, "_load_item_detail", offline)
+    monkeypatch.setattr(ollama_inventory, "list_models", lambda: (
+        ollama_inventory.LocalModel("my-model:custom", "ollama", "my-model", "custom", 123, ()),
+    ))
+    category_id = downloads_bridge.OLLAMA_CATEGORY_ID
+    response = downloads_bridge.dispatch({
+        "operation": "describe_item", "categoryId": category_id, "resourceKey": "downloaded:ollama:my-model",
+    })
+    variant = response["itemDetail"]["variants"][0]
+    assert (variant["title"], variant["size"]) == ("custom", 123)
+    assert variant["resourceKey"] == "ollama:my-model:custom"
+    removal = downloads_bridge.dispatch({
+        "operation": "resolve_uninstall", "categoryId": category_id, "resourceKey": variant["resourceKey"],
+    })
+    assert removal["uninstallManifest"]["actions"][0]["model"] == "my-model:custom"
 
 
 # CLI contract

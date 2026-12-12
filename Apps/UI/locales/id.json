@@ -1,12 +1,14 @@
 {
   "downloadsBridge": {
     "filters": {
+      "downloaded": "Sudah diunduh",
       "mostDownloads": "Paling banyak diunduh",
       "mostLikes": "Paling disukai",
       "newest": "Terbaru",
       "popular": "Populer",
       "trending": "Sedang tren"
     },
+    "inventorySynchronized": "Katalog Ollama telah disinkronkan",
     "downloads": {
       "other": "{count} unduhan"
     },
