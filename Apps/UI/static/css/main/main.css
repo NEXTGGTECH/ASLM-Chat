@@ -509,11 +509,22 @@
   outline: none;
 }
 
-.custom-model-select-value {
+.select-label {
+  display: block;
   min-width: 0;
   overflow: hidden;
+}
+
+.select-label-text {
+  display: block;
+  overflow: hidden;
+  text-align: start;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.select-label.is-scrolling .select-label-text {
+  overflow: visible;
 }
 
 .custom-model-select-chevron {
@@ -604,13 +615,6 @@
 .custom-model-option.is-selected {
   color: var(--c-text);
   font-weight: 600;
-}
-
-.custom-model-option-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .custom-model-option-meta {
@@ -721,13 +725,6 @@
   font-size: var(--font-size-caption-2);
 }
 
-.settings-select-value {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .settings-select-chevron {
   width: 14px;
   height: 14px;
@@ -792,13 +789,6 @@
 .settings-select-option.is-selected {
   color: var(--c-text);
   font-weight: 600;
-}
-
-.settings-select-option-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .settings-select-empty {
@@ -2601,6 +2591,7 @@
 
 .think-toggle-btn {
   position: relative;
+  max-width: min(12rem, 45vw);
   align-items: center;
   justify-content: center;
   gap: 6px;
@@ -2665,6 +2656,7 @@
   bottom: calc(100% + 8px);
   z-index: 40;
   min-width: 178px;
+  max-width: min(18rem, 70vw);
   padding: 8px 0;
   border: 1px solid var(--c-border);
   border-radius: 10px;
@@ -2695,6 +2687,7 @@
 }
 
 .think-level-check {
+  flex-shrink: 0;
   visibility: hidden;
   color: var(--c-text-muted);
   font-size: 14px;

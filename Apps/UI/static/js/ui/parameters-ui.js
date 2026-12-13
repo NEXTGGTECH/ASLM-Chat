@@ -1013,7 +1013,10 @@ export function createParametersUi(context, settingsSelectUi) {
           'aria-expanded': 'false'
         })
         .empty()
-        .append($('<span class="think-toggle-label">').text(t('think.instant', null, 'Instant')))
+        .append(
+          $('<span class="think-toggle-label select-label">')
+            .append($('<span class="select-label-text">').text(t('think.instant', null, 'Instant')))
+        )
         .append(
           $('<svg class="think-toggle-chevron" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">')
             .append($('<path d="M6 9l6 6 6-6" stroke-linecap="round" stroke-linejoin="round">'))
@@ -1034,7 +1037,10 @@ export function createParametersUi(context, settingsSelectUi) {
           $('<button type="button" class="think-level-btn">')
             .attr('data-value', normalizedValue)
             .attr('role', 'menuitem')
-            .append($('<span class="think-level-btn-label">').text(labelForThinkOption(normalizedValue)))
+            .append(
+              $('<span class="select-label">')
+                .append($('<span class="select-label-text">').text(labelForThinkOption(normalizedValue)))
+            )
             .append($('<span class="think-level-check" aria-hidden="true">').text('\u2713'))
         );
       });
@@ -1054,7 +1060,7 @@ export function createParametersUi(context, settingsSelectUi) {
       .find(`.think-level-btn[data-value="${normalizedValue}"]`)
       .first();
     if ($matchingButton.length) {
-      return $matchingButton.find('.think-level-btn-label').text() || $matchingButton.text().trim();
+      return $matchingButton.find('.select-label-text').text() || $matchingButton.text().trim();
     }
     return normalizedValue || t('think.instant', null, 'Instant');
   }
@@ -1091,7 +1097,7 @@ export function createParametersUi(context, settingsSelectUi) {
       $toggle.show();
       $toggle
         .toggleClass('active', selectedValue !== 'off')
-        .find('.think-toggle-label')
+        .find('.select-label-text')
         .text(selectedLabel);
       $selector.find('.think-level-btn').each(function toggleButton() {
         $(this).toggleClass('active', $(this).data('value') === selectedValue);

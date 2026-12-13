@@ -84,11 +84,11 @@ export function createSettingsSelectUi(context) {
     const $wrap = $('<div class="settings-select-wrap">');
     const $button = $(`
       <button type="button" class="settings-select-trigger${isCompact ? ' setting-control-compact' : ''}" aria-haspopup="listbox" aria-expanded="false">
-        <span class="settings-select-value"></span>
+        <span class="select-label"><span class="select-label-text"></span></span>
         <span class="settings-select-chevron" aria-hidden="true"></span>
       </button>
     `);
-    const $value = $button.find('.settings-select-value');
+    const $value = $button.find('.select-label-text');
     const $popover = $(`
       <div class="settings-select-popover" style="display:none;" role="presentation">
         <div class="settings-select-list" role="listbox"></div>
@@ -166,7 +166,7 @@ export function createSettingsSelectUi(context) {
             aria-selected="${selected ? 'true' : 'false'}"
             data-option-index="${index}"
             ${option.disabled ? 'disabled' : ''}>
-            <span class="settings-select-option-label">${escHtml(option.label)}</span>
+            <span class="select-label"><span class="select-label-text">${escHtml(option.label)}</span></span>
           </button>
         `;
       }).join(''));
