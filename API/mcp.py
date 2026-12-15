@@ -19,12 +19,14 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from queue import Empty, Queue
 from types import ModuleType
 from typing import Any
 from urllib.parse import urlencode, urlsplit, urlunsplit
+from _thread import LockType
 
 from Services import sandbox_lifecycle, user_mcp_client
 from Settings import mcp_json
@@ -61,12 +63,12 @@ WORKER_RESPONSE_IDLE_TIMEOUT_SECONDS = 20.0
 WORKER_TIMEOUT_BUFFER_SECONDS = 45.0
 WORKER_DEFAULT_TIMEOUT_SECONDS = 180.0
 WORKER_MAX_TIMEOUT_SECONDS = 7200.0
+WORKER_DISCOVERY_TIMEOUT_SECONDS = 15.0
+DISCOVERY_RETRY_SECONDS = 15
 
-# Server registry cache: the file signature it was built from and the registry itself, plus the
-# per-scope registries built from the same sources.
-_SERVER_CACHE_SIGNATURE: tuple[tuple[str, int], ...] | None = None
-_SERVER_CACHE: dict[str, dict[str, Any]] = {}
-_SCOPED_REGISTRY_CACHE: dict[str, tuple[tuple[tuple[str, int], ...], dict[str, dict[str, Any]]]] = {}
+# Scoped discovery caches invalidated with their tool sources.
+_REGISTRY_LOCK = threading.Lock()
+_SCOPED_REGISTRY_CACHE: dict[str, _RegistryDiscovery] = {}
 
 # Persistent worker processes keyed by server, guarded by a lock.
 _WORKER_SESSION_LOCK = threading.Lock()
@@ -724,9 +726,10 @@ def _print_runtime_event(message: str) -> None:
     print(f"[ASLM-Chat] {message}", flush=True)
 
 
-# Return a wall-clock timeout for one worker request: the tool's own timeout_s argument for a call
-# operation (default WORKER_DEFAULT_TIMEOUT_SECONDS) plus a buffer, capped at the maximum.
+# Bound metadata checks independently of execution. Calls use their own timeout plus a buffer, up to the cap.
 def _worker_timeout_seconds(operation: str, payload: dict[str, Any] | None = None) -> float:
+    if operation in ("describe", "supports"):
+        return WORKER_DISCOVERY_TIMEOUT_SECONDS
     timeout_s = WORKER_DEFAULT_TIMEOUT_SECONDS
     payload = payload if isinstance(payload, dict) else {}
     if operation == "call":
@@ -1508,16 +1511,30 @@ def clear_tool_runtime_scope(context: dict[str, Any] | None) -> None:
 
 # Server discovery cache
 
-# Clear the cached registry, the user MCP clients and the persistent workers, so local edits are
-# picked up immediately.
-def reset_cache() -> None:
-    global _SERVER_CACHE_SIGNATURE, _SERVER_CACHE
+# The shared result and retry state for one tools directory and module directory.
+@dataclass
+class _RegistryDiscovery:
+    lock: LockType = field(default_factory=threading.Lock)
+    signature: tuple[tuple[str, int], ...] | None = None
+    servers: dict[str, dict[str, Any]] = field(default_factory=dict)
+    retry_files: tuple[Path, ...] = ()
+    retry_at: float = 0.0
 
-    _SERVER_CACHE_SIGNATURE = None
-    _SERVER_CACHE = {}
-    _SCOPED_REGISTRY_CACHE.clear()
-    user_mcp_client.shutdown_all()
-    close_external_workers()
+
+# Compatibility results for one discovered worker, with a shared cooldown after a worker failure.
+@dataclass
+class _WorkerSupport:
+    lock: LockType = field(default_factory=threading.Lock)
+    results: dict[tuple[str | None, str | None], bool] = field(default_factory=dict)
+    retry_at: float = 0.0
+
+
+# Clear the discovery cache and shut down the sessions behind it so edits are picked up immediately.
+def reset_cache() -> None:
+    with _REGISTRY_LOCK:
+        _SCOPED_REGISTRY_CACHE.clear()
+        user_mcp_client.shutdown_all()
+        close_external_workers()
 
 
 # Normalize one optional module directory path; None means the default module root.
@@ -1801,6 +1818,7 @@ def _load_external_server(server_file: Path) -> dict[str, Any]:
         "tool_handlers": {},
         "server_file": server_file,
         "external": True,
+        "worker_support": _WorkerSupport(),
     }
 
 
@@ -2009,88 +2027,124 @@ def _extract_server_definition(module: ModuleType, folder_name: str, server_file
     }
 
 
-# Discover and cache the valid local MCP-style server modules for one scope (a tools directory and
-# module directory pair), reloading when the source signature changed.
+# Share discovery across requests for one scope and retry failed workers without discarding healthy servers.
 def _ensure_registry_loaded_for(
-    tools_dir: Path | None = None,
-    module_dir: Path | None = None,
-) -> dict[str, dict[str, Any]]:
+    tools_dir: str | Path | None = None,
+    module_dir: str | Path | None = None,
+) -> tuple[dict[str, dict[str, Any]], bool]:
     resolved_tools_dir = _resolve_tools_dir(tools_dir)
     resolved_module_dir = _normalize_module_dir(module_dir)
     scope_key = _registry_scope_key(resolved_tools_dir, resolved_module_dir)
-    signature = _server_signature_for(resolved_tools_dir, resolved_module_dir)
+    with _REGISTRY_LOCK:
+        discovery = _SCOPED_REGISTRY_CACHE.get(scope_key)
+        if discovery is None:
+            discovery = _RegistryDiscovery()
+            _SCOPED_REGISTRY_CACHE[scope_key] = discovery
 
-    # Reuse a cached registry whose sources did not change; a stale one stops its workers first.
-    cached = _SCOPED_REGISTRY_CACHE.get(scope_key)
-    if cached is not None and cached[0] == signature:
-        return cached[1]
-    if cached is not None and cached[0] != signature:
-        close_external_workers()
+    # Keep one discovery pass in flight for this scope, even when several HTTP requests arrive together.
+    with discovery.lock:
+        if resolved_module_dir == MODULE_ROOT and mcp_json.mcp_json_signature_for(resolved_module_dir) is None:
+            try:
+                mcp_json.ensure_default_mcp_json()
+            except OSError as exc:
+                logger.warning("Could not prepare default MCP configuration: %s", exc)
+        signature = _server_signature_for(resolved_tools_dir, resolved_module_dir)
+        reload_sources = signature != discovery.signature
+        if reload_sources or (discovery.retry_files and time.monotonic() >= discovery.retry_at):
+            _discover_registry(discovery, signature, resolved_tools_dir, resolved_module_dir, reload_sources)
+        return discovery.servers, bool(discovery.retry_files)
 
-    # The default scope also has its own global cache, which can satisfy the lookup.
-    if resolved_tools_dir == TOOLS_DIR and resolved_module_dir == MODULE_ROOT:
-        global _SERVER_CACHE_SIGNATURE, _SERVER_CACHE
-        if signature == _SERVER_CACHE_SIGNATURE:
-            _SCOPED_REGISTRY_CACHE[scope_key] = (signature, _SERVER_CACHE)
-            return _SERVER_CACHE
 
-    user_mcp_client.shutdown_all()
+# Publish a new registry after a source change, or replace only the entries whose workers recover.
+def _discover_registry(
+    discovery: _RegistryDiscovery,
+    signature: tuple[tuple[str, int], ...],
+    tools_dir: Path,
+    module_dir: Path,
+    reload_sources: bool,
+) -> None:
+    if reload_sources:
+        if discovery.signature is not None:
+            close_external_workers()
+            user_mcp_client.shutdown_all()
+        server_files = _iter_server_files_for(tools_dir)
+        discovered: dict[str, dict[str, Any]] = {}
+    else:
+        server_files = iter(discovery.retry_files)
+        discovered = dict(discovery.servers)
 
-    # Rediscover: servers with an isolated venv load through their worker, the rest in-process.
-    # An invalid server is skipped with a warning instead of failing the whole registry.
-    discovered: dict[str, dict[str, Any]] = {}
-    for server_file in _iter_server_files_for(resolved_tools_dir):
-        folder_name = server_file.parent.name
-
+    # Isolated workers describe their tools through the subprocess protocol.
+    failed_workers = []
+    for server_file in server_files:
+        external = _get_worker_python(server_file) is not None
         try:
-            if _get_worker_python(server_file) is not None:
+            if external:
                 server_definition = _load_external_server(server_file)
             else:
                 module = _load_module(server_file)
-                server_definition = _extract_server_definition(module, folder_name, server_file)
-            server_definition["source_tools_dir"] = str(resolved_tools_dir)
-            server_definition["source_module_dir"] = str(resolved_module_dir)
+                server_definition = _extract_server_definition(module, server_file.parent.name, server_file)
+            server_definition["source_tools_dir"] = str(tools_dir)
+            server_definition["source_module_dir"] = str(module_dir)
             discovered[server_definition["id"]] = server_definition
         except Exception as exc:
             logger.warning("Skipping invalid MCP server module %s: %s", server_file, exc)
+            if external:
+                failed_workers.append(server_file)
 
-    _merge_user_mcp_servers(discovered, module_dir=resolved_module_dir)
-
-    # Store the registry in the scope cache, and in the global cache for the default scope.
-    _SCOPED_REGISTRY_CACHE[scope_key] = (signature, discovered)
-    if resolved_tools_dir == TOOLS_DIR and resolved_module_dir == MODULE_ROOT:
-        _SERVER_CACHE_SIGNATURE = signature
-        _SERVER_CACHE = discovered
-    return discovered
+    # A worker retry must reuse existing user MCP sessions and the successful local descriptions.
+    if reload_sources:
+        _merge_user_mcp_servers(discovered, module_dir=module_dir)
+    discovery.signature = signature
+    discovery.servers = discovered
+    discovery.retry_files = tuple(failed_workers)
+    discovery.retry_at = time.monotonic() + DISCOVERY_RETRY_SECONDS
 
 
 # Discover and cache the valid local MCP-style server modules of the default scope.
 def _ensure_registry_loaded() -> dict[str, dict[str, Any]]:
-    return _ensure_registry_loaded_for(TOOLS_DIR, MODULE_ROOT)
+    registry, _ = _ensure_registry_loaded_for(TOOLS_DIR, MODULE_ROOT)
+    return registry
 
 
 # Server lookup
 
-# Return whether a server supports the current engine and model. User MCP servers always do; an
-# external server is asked through its worker; an in-process server through its supports function.
-def _server_is_supported(
+# Return the worker's compatibility result, or None while it is unavailable after a failed check.
+def _check_worker_support(
     server_definition: dict[str, Any],
     engine: str | None,
     model_name: str | None,
-) -> bool:
-    if server_definition.get("user_mcp"):
-        return True
-
-    if server_definition.get("external"):
+) -> bool | None:
+    support: _WorkerSupport = server_definition["worker_support"]
+    key = (engine, model_name)
+    with support.lock:
+        if key in support.results:
+            return support.results[key]
+        if time.monotonic() < support.retry_at:
+            return None
         try:
-            return bool(_run_worker(
+            result = bool(_run_worker(
                 Path(server_definition["server_file"]),
                 "supports",
                 {"engine": engine, "model_name": model_name},
             ))
         except Exception as exc:
+            support.retry_at = time.monotonic() + DISCOVERY_RETRY_SECONDS
             logger.warning("Server %s support check failed: %s", server_definition["id"], exc)
-            return False
+            return None
+        support.results[key] = result
+        return result
+
+
+# Return whether a server supports the current engine and model, with None for a failed worker check.
+def _server_is_supported(
+    server_definition: dict[str, Any],
+    engine: str | None,
+    model_name: str | None,
+) -> bool | None:
+    if server_definition.get("user_mcp"):
+        return True
+    if server_definition.get("external"):
+        return _check_worker_support(server_definition, engine, model_name)
 
     supports_fn = server_definition.get("supports")
     if not callable(supports_fn):
@@ -2119,13 +2173,35 @@ def list_servers(
     tools_dir: str | Path | None = None,
     module_dir: str | Path | None = None,
 ) -> list[dict[str, Any]]:
-    registry = _ensure_registry_loaded_for(tools_dir, module_dir)
-    return [
-        _serialize_server(server_definition)
-        for server_definition in registry.values()
-        if server_definition.get("id") not in NON_MODEL_TOOL_SERVER_IDS
-        and _server_is_supported(server_definition, engine, model_name)
-    ]
+    servers, _ = list_server_catalog(engine, model_name, tools_dir=tools_dir, module_dir=module_dir)
+    return servers
+
+
+# Use the original local discovery order and keep user MCP servers in configuration order.
+def _server_catalog_order(server_definition: dict[str, Any]) -> tuple[int, str]:
+    if server_definition.get("user_mcp"):
+        return (1, "")
+    return (0, server_definition["server_file"].parent.name.casefold())
+
+
+# Return the available tools and whether a worker failure left the catalog incomplete.
+def list_server_catalog(
+    engine: str | None = None,
+    model_name: str | None = None,
+    *,
+    tools_dir: str | Path | None = None,
+    module_dir: str | Path | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
+    registry, incomplete = _ensure_registry_loaded_for(tools_dir, module_dir)
+    servers = []
+    for server_definition in sorted(registry.values(), key=_server_catalog_order):
+        if server_definition.get("id") in NON_MODEL_TOOL_SERVER_IDS:
+            continue
+        supported = _server_is_supported(server_definition, engine, model_name)
+        if supported:
+            servers.append(_serialize_server(server_definition))
+        incomplete |= supported is None
+    return servers, incomplete
 
 
 # Return one discovered server when it is available in the current context, else None. The scope
@@ -2149,7 +2225,7 @@ def get_server(
     scoped_tools_dir = source.get("tools_dir") or tools_dir
     scoped_module_dir = source.get("module_dir") or module_dir
 
-    registry = _ensure_registry_loaded_for(scoped_tools_dir, scoped_module_dir)
+    registry, _ = _ensure_registry_loaded_for(scoped_tools_dir, scoped_module_dir)
     server_definition = registry.get(normalized_id)
     if not server_definition:
         if scoped_tools_dir is not None or scoped_module_dir is not None:

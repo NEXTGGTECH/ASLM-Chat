@@ -13,7 +13,6 @@ from core.query.operators import (
     SearchOperatorSpec,
     has_search_operators,
 )
-from core.search.query_dates import resolve_query_dates
 
 
 # Maximum number of queries and maximum words per query, by vertical.
@@ -372,6 +371,9 @@ def _compile_operator(spec: SearchOperatorSpec, value: Any) -> str | list[str]:
 # Compile the query text (with its year hint resolved by the query config) and the operators into
 # the canonical query string; return it with the time limit derived from the text, if any.
 def _compile_query(text: str, operators: dict[str, Any], qcfg: object) -> tuple[str, str | None]:
+    # Keep search package initialization out of schema discovery.
+    from core.search.query_dates import resolve_query_dates
+
     clean_text, timelimit = resolve_query_dates(text, qcfg)
     parts = [clean_text]
     for spec in SEARCH_OPERATOR_SPECS:

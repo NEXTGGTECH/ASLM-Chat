@@ -502,7 +502,7 @@ def test_compact_search_executes_through_the_server_plan_pipeline(monkeypatch):
         captured.append(request)
         return {"sources": [{"url": "https://example.com/paper"}], "model_context": "Evidence"}
 
-    monkeypatch.setattr(server, "run_web_search_plan", fake_plan)
+    monkeypatch.setattr(search_module, "run_web_search_plan", fake_plan)
     monkeypatch.setattr(server, "write_search_io_event", lambda *_: None)
     result = asyncio.run(server._call_web_search({
         "query": ["M2 high speed steel density", "M2 high speed steel thermal conductivity", "M2 high speed steel heat capacity"],

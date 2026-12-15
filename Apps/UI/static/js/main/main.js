@@ -82,7 +82,6 @@ $(function initChatApp() {
   void chatController.restoreOpenChat(context.dom.$body.data('preload-chat'));
 
   // Prime the engine state and load the initial model list.
-  parametersUi.updateAvailableToolServers(context.state.defaultAvailableToolServers);
   parametersUi.applySelectedToolServerIds([]);
   engineManager.updateEngineAddressUi();
   engineManager.resetModelUiState('Loading models...');

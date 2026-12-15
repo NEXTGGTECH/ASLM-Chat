@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import io
+import subprocess
 import sys
 import textwrap
 import pytest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier, Event
 from unittest.mock import patch
 from API import mcp as tool_registry
 from Apps.Tests.support import ToolRegistryTestCase
@@ -211,6 +214,85 @@ class LocalServerRegistryTests(ToolRegistryTestCase):
         )
 
         self.assertIn('"value": "async"', payload)
+
+    # Verify that concurrent requests share discovery and compatibility checks for the same worker.
+    def test_concurrent_catalog_requests_share_worker_checks(self):
+        self.write_server("suite", "")
+        start = Barrier(4, timeout=5)
+        describe_started = Event()
+        release_describe = Event()
+
+        # Keep discovery in flight long enough for the other requests to join it.
+        def run_worker(server_file, operation, payload):
+            if operation == "describe":
+                describe_started.set()
+                if not release_describe.wait(5):
+                    raise AssertionError("Description was not released")
+                return {"id": "suite", "tools": [{"id": "echo", "name": "Echo", "description": ""}]}
+            return True
+
+        # Begin the catalog requests at the same time.
+        def request_catalog():
+            start.wait()
+            return tool_registry.list_server_catalog("ollama-service", "model", module_dir=self.tools_dir)
+
+        with (
+            patch.object(tool_registry, "_get_worker_python", return_value=Path(sys.executable)),
+            patch.object(tool_registry, "_run_worker", side_effect=run_worker) as worker,
+            ThreadPoolExecutor(max_workers=4) as executor,
+        ):
+            requests = [executor.submit(request_catalog) for _ in range(4)]
+            try:
+                self.assertTrue(describe_started.wait(5))
+            finally:
+                release_describe.set()
+            for request in requests:
+                servers, incomplete = request.result(timeout=5)
+                self.assertEqual([server["id"] for server in servers], ["suite"])
+                self.assertFalse(incomplete)
+
+        self.assertEqual([call.args[1] for call in worker.call_args_list], ["describe", "supports"])
+
+    # Verify that a recovered worker returns to its original position without restarting healthy workers.
+    def test_catalog_retries_only_failed_workers(self):
+        self.write_server("healthy", "")
+        self.write_server("first", "")
+        elapsed = 0.0
+
+        # Time out the slow worker during its first description and first compatibility check.
+        def run_worker(server_file, operation, payload):
+            server_id = server_file.parent.name
+            retry = tool_registry.DISCOVERY_RETRY_SECONDS
+            if server_id == "first" and (elapsed == 0 or operation == "supports" and elapsed == retry):
+                raise subprocess.TimeoutExpired(operation, 15)
+            if operation == "describe":
+                return {"id": server_id, "tools": [{"id": "echo", "name": "Echo", "description": ""}]}
+            return True
+
+        # Read the catalog in an isolated module scope.
+        def catalog():
+            servers, incomplete = tool_registry.list_server_catalog(
+                "ollama-service", "model", module_dir=self.tools_dir,
+            )
+            return [server["id"] for server in servers], incomplete
+
+        with (
+            patch.object(tool_registry, "_get_worker_python", return_value=Path(sys.executable)),
+            patch.object(tool_registry, "_run_worker", side_effect=run_worker) as worker,
+            patch.object(tool_registry.time, "monotonic", side_effect=lambda: elapsed),
+        ):
+            self.assertEqual(catalog(), (["healthy"], True))
+            self.assertEqual(catalog(), (["healthy"], True))
+            self.assertEqual(worker.call_count, 3)
+
+            elapsed += tool_registry.DISCOVERY_RETRY_SECONDS
+            self.assertEqual(catalog(), (["healthy"], True))
+            self.assertEqual(catalog(), (["healthy"], True))
+            self.assertEqual(worker.call_count, 5)
+
+            elapsed += tool_registry.DISCOVERY_RETRY_SECONDS
+            self.assertEqual(catalog(), (["first", "healthy"], False))
+            self.assertEqual(worker.call_count, 6)
 
     # Verify that a persistent worker session skips heartbeat lines and returns the first line that
     # carries the final response envelope.

@@ -837,36 +837,9 @@ export function createChatController(context, dependencies) {
     };
   }
 
-  // Read the server list embedded in the page before async model state arrives.
-  function readToolServersFromPage() {
-    try {
-      const raw = document.getElementById('availableToolServersData')?.textContent || '[]';
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch (_error) {
-      return [];
-    }
-  }
-
-  // Return bundled tools and user MCP servers from live state or page fallback.
+  // Return the live tool catalog grouped for the slash menu.
   function getSlashToolSources() {
-    const bundledTools = Array.isArray(state.availableToolServers) && state.availableToolServers.length
-      ? state.availableToolServers
-      : (Array.isArray(state.defaultAvailableToolServers) ? state.defaultAvailableToolServers : []);
-    const userMcpTools = Array.isArray(state.userMcpToolServers) && state.userMcpToolServers.length
-      ? state.userMcpToolServers
-      : (Array.isArray(state.defaultUserMcpToolServers) ? state.defaultUserMcpToolServers : []);
-    const allTools = [...bundledTools, ...userMcpTools];
-    const pageTools = allTools.length ? [] : readToolServersFromPage();
-    const source = allTools.length ? allTools : pageTools;
-    return {
-      tools: source.filter(function filterTool(server) {
-        return server && !server.user_mcp;
-      }),
-      mcp: source.filter(function filterMcp(server) {
-        return server && server.user_mcp;
-      })
-    };
+    return { tools: state.availableToolServers, mcp: state.userMcpToolServers };
   }
 
   // Check whether the selected engine/model can receive tool definitions.

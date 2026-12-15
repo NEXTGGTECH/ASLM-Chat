@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 
+import core.read as read_module
 from core.extract.page_find import find_in_page, parse_query
 from core.extract.stemming import stems
 
@@ -229,7 +230,7 @@ def test_mcp_server_passes_find_through(monkeypatch):
         calls.append((url, find))
         return f"text for {url}"
 
-    monkeypatch.setattr(server, "run_read_page", fake_read)
+    monkeypatch.setattr(read_module, "run_read_page", fake_read)
     monkeypatch.setattr(server, "write_search_io_event", lambda event: None)
     schema = next(tool for tool in server.TOOLS if tool["id"] == "read_page")["parameters"]
     assert "find" in schema["properties"] and schema["required"] == ["url"]

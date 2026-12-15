@@ -486,7 +486,6 @@ def _apply_command_tool_context(
 _metadata_cache_lock = threading.RLock()
 _model_info_cache: dict[tuple[str, str, str, str], tuple[float, dict[str, Any]]] = {}
 _model_list_cache: dict[tuple[str, str, str], tuple[float, list[str]]] = {}
-_tool_server_cache: dict[tuple[str, str, str, str], tuple[float, list[dict[str, Any]]]] = {}
 
 # The model most recently used on each engine, guarded by its own lock.
 _active_model_lock = threading.RLock()
@@ -573,13 +572,6 @@ def _clear_model_metadata_caches() -> None:
     with _metadata_cache_lock:
         _model_info_cache.clear()
         _model_list_cache.clear()
-        _tool_server_cache.clear()
-
-
-# Drop cached tool server lists only (e.g. after ``mcp.json`` changes).
-def _clear_tool_server_cache() -> None:
-    with _metadata_cache_lock:
-        _tool_server_cache.clear()
 
 
 # Drop the cached model list for one engine's current scope (force re-probe).
@@ -709,41 +701,13 @@ def _set_cached_model_list(engine: str, models: list[str]) -> list[str]:
     return list(cached_models)
 
 
-# Return the tool servers available to an engine and model, served from a short-lived cache when
-# fresh and loaded from the tool registry otherwise.
-def _list_tool_servers_cached(engine: str, model_name: str | None = None) -> list[dict[str, Any]]:
-    endpoint, api_key_hash = _engine_metadata_scope(engine)
-    normalized_model = str(model_name or "")
-    cache_key = (engine, normalized_model, endpoint, api_key_hash)
-    now = time.monotonic()
-
-    # Cache hit: return a copy; an expired entry is dropped and reloaded below.
-    with _metadata_cache_lock:
-        cached = _tool_server_cache.get(cache_key)
-        if cached is not None:
-            cached_at, servers = cached
-            if now - cached_at <= MODEL_LIST_CACHE_TTL_SECONDS:
-                return _stamp_docker_availability([
-                    server
-                    for server in _clone_metadata_payload(servers)
-                    if str(server.get("id") or "").strip().lower() != "deep_research"
-                ])
-            _tool_server_cache.pop(cache_key, None)
-
-    # Deep Research has its own chat protocol and must never be offered to the
-    # model (or slash/MCP menus) as a selectable tool server.
-    servers = [
-        server
-        for server in tool_registry.list_servers(engine, model_name)
-        if str(server.get("id") or "").strip().lower() != "deep_research"
-    ]
-    with _metadata_cache_lock:
-        _tool_server_cache[cache_key] = (time.monotonic(), _clone_metadata_payload(servers))
-    return _stamp_docker_availability(_clone_metadata_payload(servers))
+# List tool servers with live Docker availability and report an incomplete worker check.
+def _list_tool_catalog(engine: str, model_name: str | None = None) -> tuple[list[dict[str, Any]], bool]:
+    servers, incomplete = tool_registry.list_server_catalog(engine, model_name)
+    return _stamp_docker_availability(servers), incomplete
 
 
 # Stamp live Docker availability onto servers that require it (e.g. the sandbox).
-# Kept outside the metadata cache so the flag always reflects the latest probe.
 def _stamp_docker_availability(servers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not any(server.get("requires_docker") for server in servers):
         return servers
@@ -2615,7 +2579,6 @@ def _extract_generic_model_info(settings_data: Any) -> dict[str, Any]:
 # model whose metadata could not be loaded.
 def _build_fallback_model_info_payload(engine: str, model_name: str) -> dict[str, Any]:
     payload = _extract_generic_model_info({})
-    payload["available_tool_servers"] = []
     payload["model"] = model_name
     payload["engine"] = engine
     payload["metadata_fallback"] = True
@@ -2662,10 +2625,8 @@ def _with_ollama_placement(
     return {**options, **placement}, {**model_info, "ollama_placement_options": placement}
 
 
-# Build the full model info payload for the frontend: adapter metadata plus the active presets
-# and the available tool servers. The result is cached, mirrored into the runtime metadata file and
-# stored in the capability cache. With allow_fallback, a metadata load failure returns a minimal
-# fallback payload instead of raising.
+# Build and cache adapter metadata and active presets, then mirror model capabilities to disk.
+# With allow_fallback, a metadata load failure returns a minimal payload instead of raising.
 def _build_model_info_payload(
     engine: str,
     model_name: str,
@@ -2728,10 +2689,6 @@ def _build_model_info_payload(
             payload["defaults"] = {**payload.get("defaults", {}), **active_config}
         payload["google_genai_presets"] = preset_payload
 
-    # Tool servers are offered only for tool-capable models; then cache and publish the result.
-    payload["available_tool_servers"] = (
-        _list_tool_servers_cached(engine, model_name) if payload.get("supports_tool_calling") else []
-    )
     payload["model"] = model_name
     payload["engine"] = engine
     if endpoint != model_capabilities.get_endpoint(engine):
@@ -2778,7 +2735,9 @@ def _build_inference_info_payload(
     )
 
     # List fields are replaced by empty lists when the metadata has an unexpected type.
-    available_tool_servers = model_info_payload.get("available_tool_servers", [])
+    available_tool_servers = model_info_payload.get("available_tool_servers")
+    if available_tool_servers is None and model_info_payload.get("supports_tool_calling"):
+        available_tool_servers, _ = _list_tool_catalog(engine, model_name)
     if not isinstance(available_tool_servers, list):
         available_tool_servers = []
 
@@ -5372,6 +5331,10 @@ def get_model_info_api(request):
     # metadata answer 501 and expected connectivity failures are only logged as warnings.
     try:
         payload = _build_model_info_payload(engine, model_name)
+        if request.GET.get("include_tools") != "0":
+            payload["available_tool_servers"] = (
+                _list_tool_catalog(engine, model_name)[0] if payload.get("supports_tool_calling") else []
+            )
         _remember_active_model(engine, model_name)
         _print_runtime_event(
             "Model info loaded: "

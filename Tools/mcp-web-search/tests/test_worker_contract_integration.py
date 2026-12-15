@@ -17,9 +17,10 @@ WORKER_FILE = REPO_ROOT / "Services" / "tool_worker.py"
 
 # Run the tool worker as a subprocess for one operation with the JSON payload on stdin, assert it exits
 # cleanly with an ok envelope, and return the envelope's result.
-def _worker(operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+def _worker(operation: str, payload: dict[str, Any], *, standard_library_only: bool = False) -> Any:
+    python_flags = ["-I", "-S"] if standard_library_only else []
     completed = subprocess.run(
-        [sys.executable, str(WORKER_FILE), operation, str(SERVER_FILE)],
+        [sys.executable, *python_flags, str(WORKER_FILE), operation, str(SERVER_FILE)],
         input=json.dumps(payload),
         text=True,
         capture_output=True,
@@ -33,10 +34,10 @@ def _worker(operation: str, payload: dict[str, Any]) -> dict[str, Any]:
     return envelope["result"]
 
 
-# Verify that the worker describes web_search with a required query that is either a string or an array
-# of at most three queries, and read_page with a url that can also be an array.
+# Verify that the worker describes and checks compatibility for Web Search without loading its runtime dependencies.
 def test_worker_publishes_string_and_three_query_batch_inputs():
-    described = _worker("describe", {})
+    described = _worker("describe", {}, standard_library_only=True)
+    assert _worker("supports", {"engine": "ollama-service"}, standard_library_only=True) is True
 
     web_tool = next(tool for tool in described["tools"] if tool["id"] == "web_search")
     read_tool = next(tool for tool in described["tools"] if tool["id"] == "read_page")
