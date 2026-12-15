@@ -12,8 +12,12 @@ import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from camoucat.pkgman import AvailableVersion, Pkgman, RepoConfig
 
 # Project root and the folder with the bundled tools.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -121,19 +125,134 @@ def _ensure_playwright_browsers(venv_id: str, log: bool) -> None:
     )
 
 
-# Download the Camoufox browser binary when the venv is available.
-def _ensure_camoufox_binary(venv_id: str, log: bool) -> None:
+# Use the browser-agent venv's preserved cache without changing the user's Camoucat installation.
+def _camoucat_package_manager() -> Pkgman:
+    from camoucat.pkgman import PKGMAN
+
+    PKGMAN.install_dir = Path(sys.prefix) / "browsers" / "camoucat"
+    return PKGMAN
+
+
+# Use the SDK's platform detection with x64 emulation where its Windows build has no ARM64 target.
+def _camoucat_release_source(pkgman: Pkgman) -> RepoConfig:
+    from camoucat.pkgman import OS_ARCH_MATRIX
+
+    source = pkgman.RepoConfig.get_default()
+    machine = platform.machine().lower()
+    if pkgman.os_name == "win" and source.get_arch() == "arm64" and "arm64" not in OS_ARCH_MATRIX["win"]:
+        return replace(source, arch_map={**source.arch_map, machine: "x86_64"})
+    return source
+
+
+# Stop at the first compatible release in GitHub's newest-first list so older manifests cannot block setup.
+def _latest_camoucat_release(pkgman: Pkgman, source: RepoConfig) -> AvailableVersion:
+    from camoucat.pkgman import github_api
+
+    pattern = source.build_pattern(spoof_os=pkgman.os_name)
+    for release in github_api(f"repos/{source.repos[0]}/releases"):
+        if release.get("draft"):
+            continue
+        assets = pkgman.release_versions(release, source, pattern, include_prerelease=False)
+        if selected := next((asset for asset in assets if pkgman.is_supported(asset.version)), None):
+            return selected
+    raise RuntimeError(f"No compatible Camoucat release for {pkgman.os_name}/{source.get_arch()}.")
+
+
+# Return the active executable without triggering the SDK's implicit fetch of its paired build.
+def _cached_camoucat_executable(pkgman: Pkgman) -> str | None:
+    from camoucat.exceptions import UnsupportedVersion
+
+    if pkgman.multiversion.compat_flag.exists():
+        try:
+            return pkgman.launch_path(pkgman.browser_path(download_if_missing=False))
+        except (pkgman.not_installed, UnsupportedVersion):
+            # Missing or outdated builds are recovered through the same installer on every platform.
+            pass
+    return None
+
+
+# Install the latest compatible official release through the SDK, keeping the previous build on failure.
+def install_camoucat_browser(refresh: bool = True) -> str:
+    from camoucat.pkgman import CamoucatFetcher
+    from camoucore.fpgen_model import ensure_fpgen_model
+    from camoucore.launcher.multiversion import find_install
+    from filelock import FileLock
+
+    pkgman = _camoucat_package_manager()
+    versions = pkgman.multiversion
+    pkgman.install_dir.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(pkgman.install_dir.with_suffix(".lock"), timeout=180):
+        if not refresh and (executable := _cached_camoucat_executable(pkgman)):
+            return executable
+
+        # Use the SDK's release checks and the digest published with the selected archive.
+        source = _camoucat_release_source(pkgman)
+        release = _latest_camoucat_release(pkgman, source)
+
+        # Prepare the SDK's own fingerprint data before activating a newly installed browser.
+        ensure_fpgen_model()
+        config = versions.load_config()
+        installed = find_install(release.version.full_string, release.sha256, versions.list_installed())
+        try:
+            try:
+                executable = pkgman.launch_path(installed.path) if installed else None
+            except pkgman.not_installed:
+                executable = None
+            if executable is None:
+                CamoucatFetcher(source, release).install(replace=installed is not None)
+                installed = find_install(release.version.full_string, release.sha256, versions.list_installed())
+                if installed is None:
+                    raise RuntimeError(f"Camoucat {release.version.full_string} is missing after installation.")
+                executable = pkgman.launch_path(installed.path)
+        except Exception:
+            # The SDK may set an active path during installation. Restore it if validation failed.
+            if versions.load_config() != config:
+                versions.save_config(config)
+            raise
+
+        config.update(channel=f"{source.name.lower()}/stable", active_version=installed.relative_path)
+        versions.save_config(config)
+        return executable
+
+
+# Run the installer in the Browser Agent venv for both first-run and lazy recovery.
+def _camoucat_install_command(python_path: Path, refresh: bool) -> list[str]:
+    return [
+        str(python_path), "-c",
+        f"from Settings.first_run import install_camoucat_browser; install_camoucat_browser(refresh={refresh})",
+    ]
+
+
+# Reuse the installed browser, recovering a missing cache in a child process with its own stdout.
+def camoucat_executable() -> str:
+    pkgman = _camoucat_package_manager()
+    if executable := _cached_camoucat_executable(pkgman):
+        return executable
+
+    result = subprocess.run(
+        _camoucat_install_command(Path(sys.executable), refresh=False),
+        cwd=BASE_DIR, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+    )
+    if result.returncode:
+        raise RuntimeError(f"Camoucat installation failed: {(result.stderr or result.stdout).strip()}")
+    return pkgman.launch_path(pkgman.browser_path(download_if_missing=False))
+
+
+# Download or update the Camoucat browser binary when the venv is available.
+def _ensure_camoucat_binary(venv_id: str, log: bool) -> None:
     from Services import venv_manager
 
     python_path = venv_manager.get_venv_python(venv_id)
     if not python_path.exists():
-        _print_warning(f"Skipping Camoufox fetch because venv '{venv_id}' is missing.")
+        _print_warning(f"Skipping Camoucat fetch because venv '{venv_id}' is missing.")
         return
 
     _run_optional_command(
-        [str(python_path), "-m", "camoufox", "fetch"],
-        description=f"Fetching Camoufox browser binary for {venv_id}",
+        _camoucat_install_command(python_path, refresh=True),
+        description=f"Fetching Camoucat browser binary for {venv_id}",
         log=log,
+        cwd=BASE_DIR,
         env=venv_manager.get_subprocess_environment(python_path),
     )
 
@@ -261,20 +380,20 @@ def _run_tool_bootstrap(log: bool) -> None:
         if not venv_id:
             continue
         packages = list(cfg.get("packages", [])) + list(cfg.get("packages_no_deps", []))
-        camoufox = _venv_declares(packages, "camoufox")
+        camoucat = _venv_declares(packages, "camoucat")
         cloakbrowser = _venv_declares(packages, "cloakbrowser")
 
         # A venv that declares Playwright supplies the interpreter for the shared native dependencies.
-        # Stock Playwright browsers are downloaded only when no managed browser (Camoufox or
+        # Stock Playwright browsers are downloaded only when no managed browser (Camoucat or
         # CloakBrowser) replaces them in that venv.
         if _venv_declares(packages, "playwright"):
             browser_venv = venv_id
-        if _venv_declares(packages, "playwright") and not (camoufox or cloakbrowser):
+        if _venv_declares(packages, "playwright") and not (camoucat or cloakbrowser):
             browsers.update(["chromium", "firefox"])
             bootstrap_tasks.append((_ensure_playwright_browsers, venv_id))
-        if camoufox:
+        if camoucat:
             browsers.add("firefox")
-            bootstrap_tasks.append((_ensure_camoufox_binary, venv_id))
+            bootstrap_tasks.append((_ensure_camoucat_binary, venv_id))
         if cloakbrowser:
             browsers.add("chromium")
             bootstrap_tasks.append((_ensure_cloakbrowser_binary, venv_id))
