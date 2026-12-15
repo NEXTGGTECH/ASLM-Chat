@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from unittest.mock import patch
 from django.test import TestCase
+from django.urls import reverse
 from Apps.API.views import _build_model_info_payload, _clear_model_metadata_caches
 
 
@@ -40,3 +41,16 @@ class ModelInfoCacheTests(TestCase):
         self.assertEqual(second_payload["defaults"]["temperature"], 0.7)
         self.assertEqual(second_payload["context_length"], 32768)
         mock_get_model_settings.assert_called_once_with("openai", "gpt-test")
+
+    # Verify that the UI can request tool-capable model settings while discovery is unavailable.
+    @patch("Apps.API.views.settings.is_engine_enabled", return_value=True)
+    @patch("API.mcp.list_server_catalog", side_effect=AssertionError("Model settings must not discover tools"))
+    @patch("Apps.API.views.llm_api.get_model_settings", return_value={"capabilities": ["tools"]})
+    def test_ui_can_load_model_info_without_discovering_tools(self, _model_settings, catalog, _engine):
+        response = self.client.get(
+            reverse("model_info_api"),
+            {"engine": "ollama-service", "model": "test-model", "include_tools": "0"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["supports_tool_calling"])
+        catalog.assert_not_called()

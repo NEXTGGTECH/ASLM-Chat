@@ -254,7 +254,7 @@ export function createEngineManager(context, dependencies) {
     state.fileState.supported = false;
     resetThinkState();
     state.toolState.supported = false;
-    parametersUi.updateAvailableToolServers(state.defaultAvailableToolServers);
+    parametersUi.updateAvailableToolServers([], { complete: false });
     attachmentsUi.updateAttachmentControls();
     parametersUi.updateThinkControls();
     parametersUi.renderToolControls();
@@ -675,6 +675,12 @@ export function createEngineManager(context, dependencies) {
     const selectionVersion = state.engineSelectionVersion;
     const requestVersion = ++state.modelInfoRequestVersion;
 
+    if (state.currentModelInfo?.model !== model || state.currentModelInfo?.engine !== requestedEngine
+      || state.currentModelInfoEndpoint !== requestedEndpoint) {
+      state.toolState.supported = false;
+      parametersUi.updateAvailableToolServers([], { complete: false });
+    }
+
     if (!model) {
       state.currentModelInfo = null;
       resetPresetUi();
@@ -684,8 +690,7 @@ export function createEngineManager(context, dependencies) {
       state.fileState.supported = false;
       resetThinkState();
       state.toolState.supported = false;
-      state.selectedToolServerIds = new Set();
-      parametersUi.updateAvailableToolServers(state.defaultAvailableToolServers);
+      parametersUi.updateAvailableToolServers([], { complete: false });
       attachmentsUi.updateAttachmentControls();
       parametersUi.updateThinkControls();
       parametersUi.renderToolControls();
@@ -696,7 +701,7 @@ export function createEngineManager(context, dependencies) {
       if (pendingPresetSync && pendingPresetSync.model === model && pendingPresetSync.engine === requestedEngine) {
         await flushPresetSync();
       }
-      const data = await getJson(`/api/model_info/?engine=${encodeURIComponent(requestedEngine)}&model=${encodeURIComponent(model)}`);
+      const data = await getJson(`/api/model_info/?engine=${encodeURIComponent(requestedEngine)}&model=${encodeURIComponent(model)}&include_tools=0`);
 
       if (requestVersion !== state.modelInfoRequestVersion || selectionVersion !== state.engineSelectionVersion
         || requestedEngine !== getActiveEngine() || model !== getSelectedModelName()) {
@@ -717,10 +722,13 @@ export function createEngineManager(context, dependencies) {
       );
 
       state.toolState.supported = !!data.supports_tool_calling;
-      parametersUi.updateAvailableToolServers(data.available_tool_servers || state.defaultAvailableToolServers);
-      if (!state.toolState.supported) {
-        state.selectedToolServerIds = new Set();
+      if (state.toolState.supported) {
         parametersUi.renderToolControls();
+        parametersUi.reloadAvailableToolServers().catch(function onToolCatalogError(error) {
+          console.error('Failed to load tools', error);
+        });
+      } else {
+        parametersUi.updateAvailableToolServers([]);
       }
 
       state.visionState.supported = !!data.supports_vision;
@@ -788,7 +796,7 @@ export function createEngineManager(context, dependencies) {
       resetPresetUi();
       parametersUi.resetDynamicPanels();
       parametersUi.updateVisibleDividers();
-      parametersUi.updateAvailableToolServers(state.defaultAvailableToolServers);
+      parametersUi.updateAvailableToolServers([], { complete: false });
       state.visionState.supported = false;
       state.fileState.supported = false;
       resetThinkState();

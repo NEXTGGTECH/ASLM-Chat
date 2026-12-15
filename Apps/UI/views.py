@@ -53,14 +53,13 @@ from Apps.API.views import (
     _build_uploaded_file_context_entry,
     _chat_is_first_user_turn,
     _clear_model_metadata_caches,
-    _clear_tool_server_cache,
     _command_directives_for_mode,
     _compose_system_prompt,
     _decode_base64_payload,
     _extract_uploaded_file_ids_from_message,
     _get_active_engine,
     _get_message_attachments,
-    _list_tool_servers_cached,
+    _list_tool_catalog,
     _load_models_for_engine,
     _load_model_upload_manifests,
     _message_has_context_compression_summary,
@@ -628,7 +627,7 @@ FAVICON_ROOT_FALLBACKS = (
 )
 
 
-# Build the template context shared by the chat pages: engine, supported engines, tool servers, chats,
+# Build the template context shared by the chat pages: engine, supported engines, chats,
 # cache version and the host theme and locale values.
 def _build_base_context() -> dict[str, Any]:
     runtime_settings = settings.get_runtime_engine_settings()
@@ -638,7 +637,6 @@ def _build_base_context() -> dict[str, Any]:
         "models": [],
         "engine_options": settings.get_supported_engines(),
         "runtime_settings": runtime_settings,
-        "available_tool_servers": _list_tool_servers_cached(engine=engine),
         "chats": Chat.objects.all(),
         "static_cache_version": STATIC_CACHE_VERSION,
     }
@@ -2610,7 +2608,6 @@ def mcp_config_api(request):
 
     # Force tool servers to be rediscovered from the new configuration.
     tool_registry.reset_cache()
-    _clear_tool_server_cache()
 
     return JsonResponse({"ok": True, **saved})
 
@@ -2631,16 +2628,7 @@ def mcp_reload_api(request):
     model_name = str(payload.get("model") or "").strip() or None
 
     tool_registry.reset_cache()
-    _clear_tool_server_cache()
-    servers = _list_tool_servers_cached(engine, model_name)
-    return JsonResponse(
-        {
-            "ok": True,
-            "tool_servers": servers,
-            "servers": servers,
-            "tools": servers,
-        }
-    )
+    return JsonResponse({"ok": True, **_tool_catalog_payload(engine, model_name)})
 
 
 # Return a normalized JSON error for skills APIs.
@@ -2788,6 +2776,17 @@ def skills_path_api(request):
         return _skills_error_response(exc)
 
 
+# Serialize the tool catalog and let callers retry an incomplete worker check after its cooldown.
+def _tool_catalog_payload(engine: str, model_name: str | None) -> dict[str, Any]:
+    servers, incomplete = _list_tool_catalog(engine, model_name)
+    return {
+        "tool_servers": servers,
+        "servers": servers,
+        "tools": servers,
+        "retry_after": tool_registry.DISCOVERY_RETRY_SECONDS if incomplete else None,
+    }
+
+
 # Return locally discovered MCP-style tool servers for the requested engine/model.
 def get_tools_api(request):
     if request.method != "GET":
@@ -2797,8 +2796,7 @@ def get_tools_api(request):
     if engine_error is not None:
         return engine_error
     model_name = str(request.GET.get("model", "") or "").strip() or None
-    servers = _list_tool_servers_cached(engine, model_name)
-    return JsonResponse({"tool_servers": servers, "servers": servers, "tools": servers})
+    return JsonResponse(_tool_catalog_payload(engine, model_name))
 
 
 # Re-probe Docker availability on demand and return the fresh result.
