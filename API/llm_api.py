@@ -67,9 +67,15 @@ def _get_engine_module(engine: str | None) -> ModuleType:
         raise ImportError(f"Failed to load engine module {module_name}: {exc}") from exc
 
 
-# Prepare the engine runtime and return the list of models exposed by the selected engine.
+# Prepare adapters that need it before reading models. Ollama already has a dedicated supervisor.
+def _prepare_model_read(engine: str | None) -> None:
+    if not settings.is_ollama_engine(engine):
+        prepare_runtime(engine)
+
+
+# Return the list of models exposed by the selected engine.
 def get_models(engine: str | None, **kwargs: Any) -> Any:
-    prepare_runtime(engine)
+    _prepare_model_read(engine)
     module = _get_engine_module(engine)
     if hasattr(module, "get_models"):
         return module.get_models(**kwargs)
@@ -87,8 +93,7 @@ def download_model(engine: str | None, model_name: str, **kwargs: Any) -> Any:
     raise NotImplementedError(f"Engine {engine} does not implement download_model")
 
 
-# Generate a chat response through the selected engine adapter. Unlike get_models, it does not
-# prepare the runtime first.
+# Generate a chat response through the selected engine adapter after the caller prepares the runtime.
 def generate(engine: str | None, model_name: str, messages: list[dict[str, Any]], **kwargs: Any) -> Any:
     module = _get_engine_module(engine)
     if hasattr(module, "generate"):
@@ -288,10 +293,9 @@ def abort_generation(engine: str | None = None, *, generation_id: str | None = N
         abort()
 
 
-# Prepare the engine runtime and return the model metadata (capabilities, defaults, limits) exposed
-# by the selected engine.
+# Return the model metadata (capabilities, defaults, limits) exposed by the selected engine.
 def get_model_settings(engine: str | None, model_name: str) -> Any:
-    prepare_runtime(engine)
+    _prepare_model_read(engine)
     module = _get_engine_module(engine)
     if hasattr(module, "get_model_settings"):
         return module.get_model_settings(model_name)
@@ -372,13 +376,3 @@ def cleanup_disabled_runtimes() -> None:
 def sync_enabled_engine_runtimes() -> None:
     prepare_enabled_runtimes()
     cleanup_disabled_runtimes()
-
-
-# Keep enabled engine runtimes in sync when the selected engine changes. The engines themselves are
-# ignored: the enabled-engine flags in settings decide which runtimes run.
-def handle_engine_transition(previous_engine: str | None, next_engine: str | None) -> None:
-    del previous_engine, next_engine
-    try:
-        sync_enabled_engine_runtimes()
-    except Exception as exc:
-        logger.warning("Failed to sync enabled engine runtimes: %s", exc)

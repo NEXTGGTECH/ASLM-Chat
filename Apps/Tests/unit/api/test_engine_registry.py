@@ -128,7 +128,7 @@ class EngineRegistryTests(SimpleTestCase):
         with self.assertRaises(NotImplementedError):
             llm_api.reload_model("openai", "gpt-oss")
 
-    # Verify that listing models prepares the engine runtime first and returns the engine module's list.
+    # Verify that listing models for other adapters still allows runtime preparation.
     @patch("API.llm_api.prepare_runtime")
     @patch("API.llm_api._get_engine_module")
     def test_get_models_prepares_runtime_before_listing(self, mock_get_engine_module, mock_prepare_runtime):
@@ -136,11 +136,10 @@ class EngineRegistryTests(SimpleTestCase):
         mock_module.get_models.return_value = ["llama3"]
         mock_get_engine_module.return_value = mock_module
 
-        self.assertEqual(llm_api.get_models("ollama-service"), ["llama3"])
-        mock_prepare_runtime.assert_called_once_with("ollama-service")
+        self.assertEqual(llm_api.get_models("lms"), ["llama3"])
+        mock_prepare_runtime.assert_called_once_with("lms")
 
-    # Verify that loading model settings prepares the engine runtime first and returns the engine module's
-    # settings.
+    # Verify that loading model settings for other adapters still allows runtime preparation.
     @patch("API.llm_api.prepare_runtime")
     @patch("API.llm_api._get_engine_module")
     def test_get_model_settings_prepares_runtime_before_loading_metadata(
@@ -152,5 +151,15 @@ class EngineRegistryTests(SimpleTestCase):
         mock_module.get_model_settings.return_value = {"model": "llama3"}
         mock_get_engine_module.return_value = mock_module
 
-        self.assertEqual(llm_api.get_model_settings("ollama-service", "llama3"), {"model": "llama3"})
-        mock_prepare_runtime.assert_called_once_with("ollama-service")
+        self.assertEqual(llm_api.get_model_settings("lms", "llama3"), {"model": "llama3"})
+        mock_prepare_runtime.assert_called_once_with("lms")
+
+    # Verify that Ollama model reads skip readiness waits for both engine IDs.
+    @patch("API.llm_api.prepare_runtime")
+    @patch("API.llm_api._get_engine_module")
+    def test_ollama_model_reads_skip_runtime_wait(self, module, prepare):
+        llm_api.get_models("ollama-service")
+        llm_api.get_model_settings("ollama", "llama3")
+        module.return_value.get_models.assert_called_once_with()
+        module.return_value.get_model_settings.assert_called_once_with("llama3")
+        prepare.assert_not_called()

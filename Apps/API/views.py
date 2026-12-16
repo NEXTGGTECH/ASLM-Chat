@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from django.http import JsonResponse, StreamingHttpResponse
 from django.db.models import Q
 from django.utils import timezone
+from ollama import ResponseError as OllamaResponseError
 
 from API import llm_api, mcp as tool_registry
 from API import ollama as ollama_api
@@ -40,6 +41,7 @@ from Apps.Data.models import (
     MessageAttachmentKind,
     MessageImage,
 )
+from Services import ollama_inventory
 from Services.upload_storage import (
     load_upload_manifest,
     model_upload_payload,
@@ -544,14 +546,16 @@ OUTPUT_TOKEN_KEYS = (
 
 
 # Return a stable runtime scope for model metadata caches.
-# The scope is the engine endpoint plus a short hash of its API key, so cached entries are never
-# shared across different connections and the key itself is never stored.
+# Scope Ollama by its endpoint and models directory, and remote engines by endpoint and API key hash.
 def _engine_metadata_scope(engine: str) -> tuple[str, str]:
     # Unreadable settings fall back to empty values instead of failing the request.
     try:
         endpoint = settings.get_engine_url(engine)
     except Exception:
         endpoint = ""
+
+    if settings.is_ollama_engine(engine):
+        return endpoint, ollama_inventory.model_directory()
 
     try:
         api_key = settings.get_engine_api_key(engine)
@@ -645,8 +649,8 @@ def _resolve_inference_model(engine: str, requested_model: str | None = None) ->
 
 # Return cached model info when it is still fresh.
 def _get_cached_model_info(engine: str, model_name: str) -> dict[str, Any] | None:
-    endpoint, api_key_hash = _engine_metadata_scope(engine)
-    cache_key = (engine, model_name, endpoint, f"{api_key_hash}:{MODEL_INFO_CACHE_SCHEMA_VERSION}")
+    endpoint, connection_scope = _engine_metadata_scope(engine)
+    cache_key = (engine, model_name, endpoint, f"{connection_scope}:{MODEL_INFO_CACHE_SCHEMA_VERSION}")
     now = time.monotonic()
 
     with _metadata_cache_lock:
@@ -664,8 +668,8 @@ def _get_cached_model_info(engine: str, model_name: str) -> dict[str, Any] | Non
 def _set_cached_model_info(
     engine: str, model_name: str, payload: dict[str, Any], scope: tuple[str, str],
 ) -> dict[str, Any]:
-    endpoint, api_key_hash = scope
-    cache_key = (engine, model_name, endpoint, f"{api_key_hash}:{MODEL_INFO_CACHE_SCHEMA_VERSION}")
+    endpoint, connection_scope = scope
+    cache_key = (engine, model_name, endpoint, f"{connection_scope}:{MODEL_INFO_CACHE_SCHEMA_VERSION}")
     cached_payload = _clone_metadata_payload(payload)
 
     with _metadata_cache_lock:
@@ -1675,16 +1679,21 @@ def _extract_model_name(model_entry: Any) -> str:
     return ""
 
 
-# Return sorted, deduplicated model names and optionally surface failures to the selector.
-def _load_models_for_engine(engine: str, *, raise_on_error: bool = False) -> list[str]:
-    cached_models = _get_cached_model_list(engine)
-    if cached_models is not None:
-        return cached_models
+# Return sorted model names, using the shared Ollama catalog or the cache for other engines.
+def _load_models_for_engine(engine: str, *, raise_on_error: bool = False, refresh: bool = False) -> list[str]:
+    is_ollama = settings.is_ollama_engine(engine)
+    if not is_ollama:
+        if refresh:
+            _clear_cached_model_list(engine)
+        cached_models = _get_cached_model_list(engine)
+        if cached_models is not None:
+            return cached_models
 
     scope = _engine_metadata_scope(engine)
     try:
-        # Gemini already propagates model listing failures.
-        if raise_on_error and engine != "google-genai":
+        if is_ollama:
+            raw_models = llm_api.get_models(engine, raise_on_error=raise_on_error, refresh=refresh)
+        elif raise_on_error and engine != "google-genai":
             raw_models = llm_api.get_models(engine, raise_on_error=True)
         else:
             raw_models = llm_api.get_models(engine)
@@ -1697,8 +1706,11 @@ def _load_models_for_engine(engine: str, *, raise_on_error: bool = False) -> lis
             raise
         return []
     except Exception as exc:
-        logger.warning("Failed to load models for engine %s: %s", engine, exc)
-        _print_runtime_event(f"Model list failed: engine={engine}, error={exc}")
+        if is_ollama and _is_expected_runtime_error(exc):
+            logger.debug("Ollama catalog is unavailable: %s", exc)
+        else:
+            logger.warning("Failed to load models for engine %s: %s", engine, exc)
+            _print_runtime_event(f"Model list failed: engine={engine}, error={exc}")
         if raise_on_error:
             raise
         return []
@@ -1709,10 +1721,10 @@ def _load_models_for_engine(engine: str, *, raise_on_error: bool = False) -> lis
         if model_name:
             model_names.append(model_name)
 
-    # Keep empty inventories out of the cache so an engine that is starting can recover promptly.
+    # Ollama owns the cache for successful reads. Keep empty responses uncached for the other engines.
     sorted_model_names = sorted(set(model_names), key=str.casefold)
-    if not sorted_model_names:
-        return []
+    if is_ollama or not sorted_model_names:
+        return sorted_model_names
 
     return _set_cached_model_list(engine, sorted_model_names, scope)
 
@@ -5358,6 +5370,8 @@ def get_model_info_api(request):
         _print_runtime_event(f"Model info not supported: engine={engine}, model={model_name}")
         return JsonResponse({"error": str(exc)}, status=501)
     except Exception as exc:
+        if isinstance(exc, OllamaResponseError) and 400 <= exc.status_code < 500:
+            return JsonResponse({"error": str(exc)}, status=exc.status_code)
         formatted_error = _format_runtime_error(engine, exc)
         if _is_expected_runtime_error(exc):
             logger.warning("Error getting model info for %s on engine %s: %s", model_name, engine, formatted_error)
@@ -5464,14 +5478,10 @@ def get_models_api(request):
     if engine_error is not None:
         return engine_error
 
-    # Polling requests force a fresh probe so newly loaded/downloaded models and
-    # recovered connections surface without waiting for the cache TTL to expire.
-    if str(request.GET.get("refresh", "")).strip().lower() in {"1", "true", "yes", "on"}:
-        _clear_cached_model_list(engine)
-
+    refresh = str(request.GET.get("refresh", "")).strip().lower() in {"1", "true", "yes", "on"}
     started_at = time.perf_counter()
     try:
-        models = _load_models_for_engine(engine, raise_on_error=True)
+        models = _load_models_for_engine(engine, raise_on_error=True, refresh=refresh)
     except Exception:
         # The loader logs the cause. The UI can keep its last good inventory and retry.
         return JsonResponse({"error": f"Could not load {_get_engine_label(engine)} models"}, status=503)
@@ -5496,7 +5506,11 @@ def get_context_usage_api(request):
         chat_id = str(request.GET.get("chat_id") or "").strip()
         draft_text = str(request.GET.get("draft") or "")
 
-        model_info_payload = _build_model_info_payload(engine, model_name, allow_fallback=True)
+        model_info_payload = {}
+        if model_name:
+            model_info_payload = _get_cached_model_info(engine, model_name) or _build_model_info_payload(
+                engine, model_name, allow_fallback=True,
+            )
         chat: Chat | None = None
         if chat_id:
             try:

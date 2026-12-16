@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib
 import os
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from django.test import SimpleTestCase
@@ -116,6 +116,25 @@ def test_service_environment_drops_models_setting_when_unconfigured(isolated_set
     env, _port = module._build_service_environment()
 
     assert "OLLAMA_MODELS" not in env
+
+
+# Verify that the runtime command restarts a failed child with or without host-provided identity.
+@pytest.mark.parametrize("module_id", [None, "aslm-chat"])
+def test_dedicated_runtime_restarts_failed_child(isolated_settings, monkeypatch, module_id):
+    module = _ollama_service()
+    project_settings.save_settings({
+        "ollama-service": True, "ollama-service_path": __file__,
+    }, sync_tool_configs=False)
+    if module_id is not None:
+        monkeypatch.setenv("ASLM_MODULE_ID", module_id)
+    monkeypatch.setattr(module, "_probe_runtime", lambda *_args, **_kwargs: False)
+    child = Mock(side_effect=[1, KeyboardInterrupt])
+    monkeypatch.setattr(module, "_run_dedicated_process", child)
+    with patch.object(module.time, "sleep") as sleep:
+        assert module.run_ollama_runtime() == 130
+
+    assert child.call_count == 2
+    sleep.assert_called_once_with(0.25)
 
 
 # Console log formatting

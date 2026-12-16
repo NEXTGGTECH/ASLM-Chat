@@ -72,7 +72,7 @@ class OllamaOptionMappingTests(SimpleTestCase):
         self.assertEqual(payload["think"], True)
         self.assertEqual(payload["options"]["temperature"], 0.7)
 
-    # Verify that preparing the runtime starts the managed Ollama service for the requested engine.
+    # Verify that preparing the runtime waits for the dedicated service for the requested engine.
     @patch("API.ollama._get_ollama_service_module")
     def test_prepare_runtime_passes_requested_engine_to_managed_service(self, mock_get_service):
         mock_service = Mock()
@@ -80,7 +80,7 @@ class OllamaOptionMappingTests(SimpleTestCase):
 
         prepare_ollama_runtime("ollama-service")
 
-        mock_service.start_ollama.assert_called_once_with(engine="ollama-service")
+        mock_service.wait_for_ollama.assert_called_once_with(engine="ollama-service")
 
     # Verify that the local Ollama client connects to the configured loopback port and ignores proxy settings from
     # the environment.

@@ -309,6 +309,15 @@ export function createChatController(context, dependencies) {
   // Fetch fresh context usage metrics from the backend.
   async function refreshContextUsageNow(options) {
     const refreshOptions = options || {};
+    const engine = engineManager.getActiveEngine();
+    const model = engineManager.getSelectedModelName();
+    const chatId = state.currentChatId;
+    if (!model || (engine === 'ollama-service' && state.currentModelInfo?.model !== model)) {
+      if (state.contextUsage?.model) {
+        setContextUsageUi({});
+      }
+      return state.contextUsage || {};
+    }
     if (contextUsageRefreshPromise && !refreshOptions.force) {
       return contextUsageRefreshPromise;
     }
@@ -317,8 +326,11 @@ export function createChatController(context, dependencies) {
       const draftText = getContextUsageDraftText(refreshOptions.draftText);
       const systemPrompt = String(dom.$systemPrompt && dom.$systemPrompt.length ? dom.$systemPrompt.val() : '');
       const instantMode = !requestWantsReasoning(parametersUi.collectOptionsPayload());
-      const payload = await getJson(`/api/context_usage/?engine=${encodeURIComponent(engineManager.getActiveEngine())}&model=${encodeURIComponent(engineManager.getSelectedModelName() || '')}&chat_id=${encodeURIComponent(state.currentChatId || '')}&draft=${encodeURIComponent(draftText)}&system_prompt=${encodeURIComponent(systemPrompt)}&instant_mode=${instantMode ? '1' : '0'}`);
-      setContextUsageUi(payload || {});
+      const payload = await getJson(`/api/context_usage/?engine=${encodeURIComponent(engine)}&model=${encodeURIComponent(model)}&chat_id=${encodeURIComponent(chatId || '')}&draft=${encodeURIComponent(draftText)}&system_prompt=${encodeURIComponent(systemPrompt)}&instant_mode=${instantMode ? '1' : '0'}`);
+      if (engine === engineManager.getActiveEngine() && model === engineManager.getSelectedModelName()
+          && chatId === state.currentChatId) {
+        setContextUsageUi(payload || {});
+      }
       return payload || {};
     })();
     contextUsageRefreshPromise = requestPromise;

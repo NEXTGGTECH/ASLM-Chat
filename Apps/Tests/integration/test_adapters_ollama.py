@@ -10,6 +10,8 @@ import pytest
 
 from API import ollama as ollama_api
 from Apps.Tests.fakes.ollama_server import ollama_server  # noqa: F401 - registers the fixture
+from Services import ollama_inventory
+from Settings import settings as project_settings
 from Tools.generative_ui import SERVER_ID as WIDGET_SERVER_ID, TOOL_NAME as WIDGET_TOOL_NAME, WIDGET_REJECTED
 
 
@@ -75,6 +77,23 @@ def test_get_models_survives_server_outage(ollama_server, isolated_settings):
     ollama_server.stop()
 
     assert ollama_api.get_models() == []
+
+
+# Verify that chat reuses a warmed catalog and requests fresh data on a directory change or forced refresh.
+def test_get_models_shares_inventory_scoped_to_models_directory(ollama_endpoint):
+    ollama_endpoint.tags_payload = {"models": [{"model": "first"}]}
+    assert ollama_inventory.read_model_entries(refresh=True) == [{"model": "first"}]
+
+    ollama_endpoint.tags_payload = {"models": []}
+    assert [entry.model for entry in ollama_api.get_models()] == ["first"]
+    assert ollama_api.get_models(raise_on_error=True, refresh=True) == []
+
+    ollama_endpoint.tags_payload = {"models": [{"model": "second"}]}
+    assert ollama_api.get_models() == []
+    project_settings.save_settings({
+        "ollama-service": True, "ollama-service_port": ollama_endpoint.port, "ollama-service_models": "other-models",
+    }, sync_tool_configs=False)
+    assert [entry.model for entry in ollama_api.get_models(raise_on_error=True)] == ["second"]
 
 
 # Streaming generation

@@ -3428,8 +3428,7 @@ def delete_google_genai_preset_api(request):
 
 # Runtime settings API
 
-# Read or update runtime settings. A GET returns the runtime settings payload; a POST saves the allowed
-# keys, applies the engine transition and returns the refreshed payload.
+# Read or update the allowed runtime settings and return the resulting payload.
 def runtime_settings_api(request):
     if request.method == "GET":
         return JsonResponse(_build_runtime_settings_payload())
@@ -3451,10 +3450,6 @@ def runtime_settings_api(request):
         "google_genai_url",
         "google_genai_api_key",
     }
-
-    # The engine change (if any) is applied after saving, so remember the engine before the update.
-    previous_engine = settings.get_llm_engine()
-    next_engine = previous_engine
 
     # Return whether the payload looks like a masked placeholder, not a real key.
     def _is_masked_api_key(value: str) -> bool:
@@ -3485,7 +3480,6 @@ def runtime_settings_api(request):
 
         if raw_key == "llm-engine":
             value = settings.resolve_enabled_engine(raw_value)
-            next_engine = value
         else:
             value = str(raw_value or "").strip()
             if raw_key in {"openai_api_key", "google_genai_api_key"} and _is_masked_api_key(value):
@@ -3494,9 +3488,9 @@ def runtime_settings_api(request):
 
         settings.set(raw_key, value)
 
-    # Apply runtime transitions after the new settings are saved.
-    llm_api.handle_engine_transition(previous_engine, next_engine)
-    _clear_model_metadata_caches()
+    # Keep model metadata warm when only the active engine changes.
+    if (allowed_keys - {"llm-engine"}).intersection(data):
+        _clear_model_metadata_caches()
 
     return JsonResponse(_build_runtime_settings_payload())
 
