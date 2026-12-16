@@ -2166,6 +2166,7 @@ def _run_tool_loop(
         return
 
     # Track quotas, duplicate signatures, and repeated guardrail results.
+    tool_context = tool_registry.with_widget_turn(tool_context, tool_lookup)
     tool_quota_counters: dict[str, int] = {}
     seen_tool_signatures: set[str] = set()
     consecutive_blocked_tool_results = 0
@@ -2304,7 +2305,6 @@ def _run_tool_loop(
                             tool_event,
                             tool_quota_counters,
                             arguments=tool_call.get("arguments") or {},
-                            context=tool_context,
                         )
                         if quota_error is not None:
                             tool_result = quota_error

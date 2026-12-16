@@ -33,12 +33,10 @@ from Settings import mcp_json
 from Settings import skills as skills_config
 from Settings import settings as runtime_settings
 from Settings.proxy_policy import apply_loopback_proxy_bypass
-from Tools.generative_ui import (
+from Tools.generative_ui.server import (
     SERVER_ID as WIDGET_SERVER_ID,
-    TOOL_NAME as WIDGET_TOOL_ID,
-    WIDGET_CALL_QUOTA,
-    WIDGET_REJECTED,
     WIDGET_SERVER,
+    WidgetTurn,
 )
 
 logger = logging.getLogger(__name__)
@@ -811,8 +809,6 @@ def _summarize_tool_context(context: dict[str, Any]) -> str:
 def _quota_tool_id(tool_event: dict[str, Any] | None) -> str:
     if not isinstance(tool_event, dict):
         return ""
-    if tool_event.get("server_id") == WIDGET_SERVER_ID and tool_event.get("tool_id") == WIDGET_TOOL_ID:
-        return WIDGET_TOOL_ID
     tool_id = _slugify(str(tool_event.get("tool_id") or ""))
     alias = _slugify(str(tool_event.get("alias") or ""))
     for quota_tool_id in TOOL_CALL_QUOTAS:
@@ -840,8 +836,6 @@ def _tool_quota_limit(
     arguments: dict[str, Any] | None = None,
     tool_event: dict[str, Any] | None = None,
 ) -> int:
-    if quota_tool_id == WIDGET_TOOL_ID:
-        return WIDGET_CALL_QUOTA
     if bool((tool_event or {}).get("instant_mode")):
         return INSTANT_TOOL_CALL_QUOTAS.get(quota_tool_id, TOOL_CALL_QUOTAS[quota_tool_id])
     if quota_tool_id == "web_search" and _search_effort(arguments) == "high":
@@ -934,26 +928,14 @@ def consume_tool_quota(
     tool_event: dict[str, Any] | None,
     counters: dict[str, int],
     arguments: dict[str, Any] | None = None,
-    *,
-    context: dict[str, Any] | None = None,
 ) -> str | None:
     quota_tool_id = _quota_tool_id(tool_event)
     if not quota_tool_id:
         return None
 
-    if quota_tool_id == WIDGET_TOOL_ID:
-        widget_counters = (context or {}).get("widget_quota_counters")
-        if isinstance(widget_counters, dict):
-            counters = widget_counters
-
     limit = _tool_quota_limit(quota_tool_id, arguments, tool_event)
     current = int(counters.get(quota_tool_id, 0) or 0)
     if current >= limit:
-        if quota_tool_id == WIDGET_TOOL_ID:
-            return (
-                f"Tool quota exceeded: The limit of {limit} widget calls applies until the next user message. "
-                "Continue this answer in text and refer to any widgets already displayed."
-            )
         display_name = str((tool_event or {}).get("tool_name") or quota_tool_id).strip() or quota_tool_id
         if quota_tool_id == "web_search" and _search_effort(arguments) == "high":
             return (
@@ -985,7 +967,6 @@ def is_blocking_tool_result(result: Any) -> bool:
         text = str(result or "").strip()
     return text.startswith(
         (
-            WIDGET_REJECTED,
             "INVALID_SEARCH_PLAN:",
             "PARALLEL_SEARCH_BATCH_REJECTED:",
             "Duplicate tool call blocked:",
@@ -1328,8 +1309,6 @@ def consume_duplicate_tool_call(
     signature = f"{quota_tool_id}:{args_key}"
 
     if signature in seen_signatures:
-        if quota_tool_id == WIDGET_TOOL_ID:
-            return f"{WIDGET_REJECTED} These arguments were already submitted. Finish the answer in text."
         display_name = str((tool_event or {}).get("tool_name") or quota_tool_id).strip() or quota_tool_id
         return (
             f"Duplicate tool call blocked: {display_name} was already called with the same arguments "
@@ -3235,6 +3214,15 @@ def canonicalize_transcript_tool_calls(
 
 # Tool execution
 
+# Initialize widget ownership for direct adapter calls while preserving a resumed turn's state.
+def with_widget_turn(context: dict[str, Any], tool_lookup: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    if isinstance(context.get("widget_turn"), WidgetTurn):
+        return context
+    if any(tool_server_id_for_alias(tool_lookup, alias) == WIDGET_SERVER_ID for alias in tool_lookup):
+        return {**context, "widget_turn": WidgetTurn()}
+    return context
+
+
 # Execute a local tool and serialize its result for Ollama. Return a str for normal results, or a
 # dict with _image_b64 and _mime_type keys when the tool returns an image payload (or a dict with
 # _tool_result_content for structured results). Errors never raise; they come back as text.
@@ -3256,6 +3244,8 @@ def call_ollama_tool(
     tool_definition = lookup_entry["tool"]
     call_arguments = arguments if isinstance(arguments, dict) else {}
     call_context = dict(context or {})
+    if server_definition["id"] != WIDGET_SERVER_ID:
+        call_context.pop("widget_turn", None)
 
     # Fill the standard context expected by local tool handlers.
     call_context.setdefault("server_id", server_definition["id"])
@@ -3403,6 +3393,14 @@ def call_ollama_tool(
             result_ui = result.get("ui") if isinstance(result.get("ui"), dict) else {}
             result_ui["instant_mode"] = True
             result["ui"] = result_ui
+
+        # Register successful image search references for widgets in this reply.
+        widget_turn = (context or {}).get("widget_turn")
+        if (isinstance(widget_turn, WidgetTurn) and server_definition["id"] == "web_search"
+                and tool_definition["id"] == "image_search" and isinstance(result, dict)):
+            image_ui = result.get("ui")
+            if isinstance(image_ui, dict) and image_ui.get("kind") == "image_search":
+                widget_turn.remember_images(image_ui)
 
         # Image payloads stay structured so multimodal adapters can feed them
         # back to the model without flattening them into plain text.

@@ -50,7 +50,7 @@ from Services.upload_storage import (
 )
 from Settings import settings
 from Settings import skills as skills_config
-from Tools.generative_ui import SNAPSHOT_PREFIX, widget_text
+from Tools.generative_ui.server import SNAPSHOT_PREFIX, widget_text
 from Tools.system_prompts import get_system_prompt, is_instant_generation
 
 logger = logging.getLogger(__name__)

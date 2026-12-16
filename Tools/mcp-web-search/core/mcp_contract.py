@@ -52,21 +52,21 @@ Example: {"query":"M2 high speed steel thermal conductivity","vertical":"academi
 WEB_SEARCH_TOOL_DESCRIPTION = ADVANCED_WEB_SEARCH_TOOL_DESCRIPTION
 
 
-# Model-facing description of the image search tool, including the display token the model must put
-# in its answer so the chat UI renders an image gallery.
+# Model-facing description of image references and the plain-text gallery token.
 IMAGE_SEARCH_TOOL_DESCRIPTION = (
     "Search the web for images matching a query. Returns normalized image results: "
     "full image URL, thumbnail, source page, dimensions. The query's own language "
     "and region are auto-detected, so write it in the user's language. Offered only "
     "to multimodal (vision-capable) models: you can pass any returned image_url to "
     "your image input to actually look at it.\n\n"
-    "When this tool returns images, you MUST include the display token "
+    "To show a standalone gallery, include the display token "
     "[[images: search terms]] in your final answer, replacing search terms with "
     "the search query (2-140 characters). Put the token on its own line in plain "
     "text, outside code blocks, inline code, quotes, links, and lists. The chat UI "
     "replaces this service token with a native image gallery, just as citation "
     "handles render search citations. URLs or img IDs alone do not display the "
-    "gallery. Do not emit an image token when no images were found.\n\n"
+    "gallery. A widget can embed a result with its search_query and result_id, or its image_url. "
+    "Omit the gallery token for images already displayed in a widget.\n\n"
     "Example after searching for red pandas:\n[[images: red pandas]]\n\n"
     "You can also use this token without calling the tool: the chat UI runs the "
     "image search automatically."

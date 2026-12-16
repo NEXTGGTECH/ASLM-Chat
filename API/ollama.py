@@ -18,7 +18,7 @@ from API.generation_cancellation import CancellationSignal
 from API.generation_metrics import GenerationMetrics, InferenceRound
 from Services import ollama_inventory
 from Settings import settings
-from Tools.generative_ui import SERVER_ID as WIDGET_SERVER_ID
+from Tools.generative_ui.server import SERVER_ID as WIDGET_SERVER_ID
 
 logger = logging.getLogger(__name__)
 
@@ -649,6 +649,7 @@ def _run_tool_loop(
     # servers whose tools the request requires, with the number of reminders still allowed.
     conversation = [dict(message) for message in messages]
     conversation = tool_registry.with_available_tools_prompt(conversation, tool_lookup)
+    tool_context = tool_registry.with_widget_turn(tool_context, tool_lookup)
     tool_quota_counters: dict[str, int] = {}
     seen_tool_signatures: set[str] = set()
     consecutive_blocked_tool_results = 0
@@ -822,7 +823,6 @@ def _run_tool_loop(
                             tool_event,
                             tool_quota_counters,
                             arguments=tool_call.get("arguments") or {},
-                            context=tool_context,
                         )
                         if quota_error is not None:
                             tool_result = quota_error

@@ -1572,6 +1572,7 @@ def _run_tool_loop(
     # result streak and the required-tool supervisor state.
     conversation = conversation if conversation is not None else _build_openai_messages(messages)
     conversation = tool_registry.with_available_tools_prompt(conversation, tool_lookup)
+    tool_context = tool_registry.with_widget_turn(tool_context, tool_lookup)
     tool_quota_counters: dict[str, int] = {}
     seen_tool_signatures: set[str] = set()
     consecutive_blocked_tool_results = 0
@@ -1727,7 +1728,6 @@ def _run_tool_loop(
                             tool_event,
                             tool_quota_counters,
                             arguments=tool_call.get("arguments") or {},
-                            context=tool_context,
                         )
                         if quota_error is not None:
                             tool_result = quota_error

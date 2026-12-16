@@ -744,8 +744,8 @@ async def _call_image_search(args: dict[str, Any]) -> dict[str, Any]:
     )
     if images:
         model_context += (
-            "\n\nTo display these images, include the following service token in your final "
-            "answer on its own line, outside code blocks, inline code, quotes, links, and lists:\n"
+            "\n\nUse the query above and an image ID in a widget image's search_query and result_id fields. "
+            "For a separate gallery, put this token on its own line in the answer:\n"
             f"[[images: {query[:140]}]]"
         )
 

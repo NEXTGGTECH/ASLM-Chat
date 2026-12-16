@@ -15,7 +15,8 @@ import {
 } from './citations-ui.js';
 import { bindCitationPreviewCards } from './citation-preview-ui.js';
 import { messageDialog } from './dialogs.js';
-import { isWidgetTool, mountWidget, widgetFromSegment, widgetSummary } from './generative-ui.js';
+import { collectWidgets, mountWidget, widgetFromSegment, widgetImageQueries } from '../generative_ui/generative-ui.js';
+import { WIDGET_PREVIEW_COLORS } from '../generative_ui/widget-preview-theme.js';
 import { intlLocaleTag, t } from '../main/i18n.js';
 
 // marked's default GFM `del` allows single-tilde pairs (~x~), which breaks ~ for "approximately".
@@ -260,30 +261,23 @@ export function createMessagesUi(context, dependencies) {
 
   // Find the earliest LaTeX delimiter starting at one cursor position.
   function nextLatexDelimiter(text, fromIndex) {
-    const candidates = [
-      { open: '$$', close: '$$', displayMode: true },
-      { open: '\\[', close: '\\]', displayMode: true },
-      { open: '\\(', close: '\\)', displayMode: false },
-      { open: '$', close: '$', displayMode: false }
-    ];
-    let best = null;
-    candidates.forEach(function findDelimiter(delimiter) {
-      const index = findUnescaped(text, delimiter.open, fromIndex);
-      if (index === -1) {
-        return;
-      }
-      if (delimiter.open === '$') {
-        const before = index > 0 ? text[index - 1] : '';
-        const after = index + 1 < text.length ? text[index + 1] : '';
-        if (/\d/.test(before) || /\s/.test(after || '')) {
-          return;
-        }
-      }
-      if (!best || index < best.index || (index === best.index && delimiter.open.length > best.open.length)) {
-        best = { ...delimiter, index };
-      }
-    });
-    return best;
+    const delimiters = /\$\$|\\\[|\\\(|\$/g;
+    delimiters.lastIndex = fromIndex;
+    let match;
+    while ((match = delimiters.exec(text))) {
+      if (isEscapedAt(text, match.index)) continue;
+      const [open] = match;
+      const close = open === '\\[' ? '\\]' : open === '\\(' ? '\\)' : open;
+      return { open, close, index: match.index, displayMode: open === '$$' || open === '\\[' };
+    }
+    return null;
+  }
+
+  // Keep the dollar sign of a following price or parenthesized formula out of an inline math pair.
+  function isInlineDollarMath(text, open, close, source) {
+    if (/^\s|\s$|[\r\n]/.test(source) || /\d/.test(text[open - 1] || '')
+        || /[\d$]/.test(text[close + 1] || '')) return false;
+    return !(/^\d/.test(source) && /[(\[{]$/.test(source));
   }
 
   // Render one LaTeX fragment with KaTeX when available.
@@ -316,7 +310,7 @@ export function createMessagesUi(context, dependencies) {
     const source = textNode.nodeValue || '';
     const fragment = document.createDocumentFragment();
     let cursor = 0;
-    let replaced = false;
+    let written = 0;
 
     while (cursor < source.length) {
       const delimiter = nextLatexDelimiter(source, cursor);
@@ -325,28 +319,19 @@ export function createMessagesUi(context, dependencies) {
       }
       const contentStart = delimiter.index + delimiter.open.length;
       const closeIndex = findUnescaped(source, delimiter.close, contentStart);
-      if (closeIndex === -1) {
-        break;
-      }
-      const latexSource = source.slice(contentStart, closeIndex).trim();
-      if (!latexSource) {
-        cursor = closeIndex + delimiter.close.length;
+      cursor = contentStart;
+      if (closeIndex === -1) continue;
+      const body = source.slice(contentStart, closeIndex);
+      if (!body.trim() || delimiter.open === '$' && !isInlineDollarMath(source, delimiter.index, closeIndex, body)) {
         continue;
       }
-      if (delimiter.index > cursor) {
-        fragment.appendChild(document.createTextNode(source.slice(cursor, delimiter.index)));
-      }
-      appendLatexHtml(fragment, latexSource, delimiter.displayMode);
-      replaced = true;
-      cursor = closeIndex + delimiter.close.length;
+      fragment.appendChild(document.createTextNode(source.slice(written, delimiter.index)));
+      appendLatexHtml(fragment, body.trim(), delimiter.displayMode);
+      written = cursor = closeIndex + delimiter.close.length;
     }
 
-    if (!replaced) {
-      return;
-    }
-    if (cursor < source.length) {
-      fragment.appendChild(document.createTextNode(source.slice(cursor)));
-    }
+    if (!written) return;
+    fragment.appendChild(document.createTextNode(source.slice(written)));
     textNode.parentNode.replaceChild(fragment, textNode);
   }
 
@@ -1323,8 +1308,12 @@ export function createMessagesUi(context, dependencies) {
 
   // Keep widgets readable in a plain-text copy of either a live or restored answer.
   function copyableTimelineText(segments) {
-    return segments.map(segment => segment?.type === 'text' ? segment.content : widgetSummary(segment))
-      .filter(Boolean).join('\n\n').trim();
+    const { widgets, timeline } = collectWidgets(segments);
+    return withoutWidgetImageGalleries(timeline, widgets).map(segment => {
+      if (segment?.type === 'text') return segment.content;
+      const widget = segment?.type === 'widget' ? widgets.get(segment.id) : null;
+      return widget ? [widget.title, widget.summary].filter(Boolean).join('\n\n') : '';
+    }).filter(Boolean).join('\n\n').trim();
   }
 
   // Thought state helpers.
@@ -1634,6 +1623,22 @@ export function createMessagesUi(context, dependencies) {
         && segment.type === 'tool'
         && isImageSearchToolSegment(segment)
         && isInstantSearchFlowSegment(segment));
+    });
+  }
+
+  // Keep the images already placed in a widget from opening a second copy of the same search gallery.
+  function withoutWidgetImageGalleries(segments, widgets) {
+    const queries = widgetImageQueries(widgets);
+    if (!queries.size) return segments;
+    const sharesQuery = value => queries.has(String(value || '').trim().replace(/\s+/gu, ' ').toLowerCase());
+    return segments.flatMap(segment => {
+      if (segment?.type === 'text') {
+        const content = String(segment.content || '').replace(IMAGE_TOKEN_RE, (match, query) => sharesQuery(query) ? '' : match);
+        return content.trim() ? [{ ...segment, content }] : [];
+      }
+      if (segment?.type === 'tool' && isImageSearchToolSegment(segment)
+          && sharesQuery(segment.toolUi?.query || segment.structuredContent?.ui?.query)) return [];
+      return [segment];
     });
   }
 
@@ -6116,12 +6121,30 @@ export function createMessagesUi(context, dependencies) {
     hydrateSharedImageCards($stream);
     if (widgets.size) {
       const messageKey = $stream.closest('.msg').attr('data-message-id');
-      const resetLabel = t('messages.widgetReset', {}, 'Reset parameters');
+      const options = {
+        resetLabel: t('messages.widgetReset', {}, 'Reset parameters'),
+        expandLabel: t('messages.more', {}, 'More'),
+        collapseLabel: t('messages.hide', {}, 'Hide'),
+        previewHead: codePreviewDocumentHead,
+        previewTheme: () => codePreviewTheme(true),
+        translate: (key, fallback) => t(`messages.widget.${key}`, {}, fallback),
+        highlight: highlightCode,
+        copy: copyText,
+        onDraft(prompt) {
+          const input = dom.$chatInput;
+          const element = input[0];
+          if (!element || element.disabled || element.readOnly) return false;
+          const current = String(input.val() || '');
+          input.val(current.trim() ? `${current}\n\n${prompt}` : prompt).trigger('input').trigger('focus');
+          element.setSelectionRange(element.value.length, element.value.length);
+          return true;
+        }
+      };
       streamEl.querySelectorAll('.msg-widget[data-widget-id]').forEach(host => {
         const widget = widgets.get(host.dataset.widgetId);
-        if (widget && !host.firstChild) {
+        if (widget) {
           try {
-            mountWidget(host, widget, messageKey, resetLabel);
+            mountWidget(host, widget, messageKey, options);
           } catch (_error) {
             // An unreadable widget falls back to its text without interrupting the rest of the answer.
             host.textContent = `${widget.title}\n${widget.summary}`;
@@ -6369,15 +6392,8 @@ export function createMessagesUi(context, dependencies) {
     }
 
     // Keep visual results in the visible timeline instead of grouping them into the reasoning drawer.
-    const widgets = new Map();
-    let renderSegments = (Array.isArray(segments) ? segments : []).flatMap(segment => {
-      const widget = widgetFromSegment(segment);
-      if (widget && !widgets.has(widget.id)) {
-        widgets.set(widget.id, widget);
-        return [{ type: 'widget', id: widget.id }];
-      }
-      return widget || isWidgetTool(segment) ? [] : [segment];
-    });
+    const { widgets, timeline } = collectWidgets(Array.isArray(segments) ? segments : []);
+    let renderSegments = withoutWidgetImageGalleries(timeline, widgets);
     const sharedFiles = collectSharedFiles(renderSegments);
     if (renderOptions.trustThoughtSegments === false) {
       renderSegments = renderSegments.filter(function removeUntrustedThought(segment) {
@@ -7821,8 +7837,9 @@ export function createMessagesUi(context, dependencies) {
 
 
   // Clipboard helpers.
-  // Copy text using the legacy textarea fallback.
-  function fallbackCopy(text, onSuccess) {
+  // Copy using a temporary selection and return focus to the control that requested it.
+  function fallbackCopy(text) {
+    const active = document.activeElement;
     const textarea = document.createElement('textarea');
     textarea.value = text;
     textarea.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0';
@@ -7831,14 +7848,26 @@ export function createMessagesUi(context, dependencies) {
     textarea.select();
 
     try {
-      if (document.execCommand('copy')) {
-        onSuccess && onSuccess();
+      return document.execCommand('copy');
+    } catch (_error) {
+      return false;
+    } finally {
+      textarea.remove();
+      active?.focus?.({ preventScroll: true });
+    }
+  }
+
+  // Use one clipboard implementation for the conversation and isolated widget actions.
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
       }
     } catch (_error) {
-      // Ignore legacy clipboard errors.
+      // Embedded browsers can deny the Clipboard API while permitting a user-initiated selection copy.
     }
-
-    document.body.removeChild(textarea);
+    return fallbackCopy(text);
   }
 
   // Copy the visible message content to the clipboard.
@@ -7868,14 +7897,9 @@ export function createMessagesUi(context, dependencies) {
       }, 1200);
     }
 
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(onCopied).catch(function fallback() {
-        fallbackCopy(text, onCopied);
-      });
-      return;
-    }
-
-    fallbackCopy(text, onCopied);
+    void copyText(text).then(copied => {
+      if (copied) onCopied();
+    });
   }
 
   // Clipboard and reasoning drawer.
@@ -7896,17 +7920,12 @@ export function createMessagesUi(context, dependencies) {
       }, 1200);
     }
 
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(onCopied).catch(function fallback() {
-        fallbackCopy(text, onCopied);
-      });
-      return;
-    }
-
-    fallbackCopy(text, onCopied);
+    void copyText(text).then(copied => {
+      if (copied) onCopied();
+    });
   }
   // Keep host theme colors in an otherwise origin-isolated preview document.
-  function codePreviewTheme() {
+  function codePreviewTheme(widget = false) {
     const styles = window.getComputedStyle(document.documentElement);
     const colorScheme = String(styles.colorScheme || '').includes('light') ? 'light' : 'dark';
     const probe = document.createElement('span');
@@ -7922,18 +7941,22 @@ export function createMessagesUi(context, dependencies) {
       return value && (!window.CSS || !CSS.supports || CSS.supports('color', value)) ? value : fallback;
     }
 
-    const theme = {
-      scheme: colorScheme,
-      background: color('--surface-primary', colorScheme === 'light' ? '#ffffff' : '#161616'),
-      surface: color('--surface-secondary', colorScheme === 'light' ? '#f5f5f5' : '#222222'),
-      text: color('--c-text', colorScheme === 'light' ? '#171717' : '#f1f1f1'),
-      muted: color('--c-text-muted', colorScheme === 'light' ? '#666666' : '#a7a7a7'),
-      border: color('--c-border', colorScheme === 'light' ? '#dddddd' : '#3a3a3a'),
-      accent: color('--c-primary', '#6f7cff')
+    const palette = {
+      '--preview-bg': color('--surface-primary', colorScheme === 'light' ? '#ffffff' : '#161616'),
+      '--preview-surface': color('--surface-secondary', colorScheme === 'light' ? '#f5f5f5' : '#222222'),
+      '--preview-text': color('--c-text', colorScheme === 'light' ? '#171717' : '#f1f1f1'),
+      '--preview-muted': color('--c-text-muted', colorScheme === 'light' ? '#666666' : '#a7a7a7'),
+      '--preview-border': color('--c-border', colorScheme === 'light' ? '#dddddd' : '#3a3a3a'),
+      '--preview-accent': color('--c-primary', '#6f7cff'),
     };
+    if (widget) {
+      for (const [name, variable] of Object.entries(WIDGET_PREVIEW_COLORS)) {
+        palette[`--preview-${name}`] = color(variable, palette['--preview-accent']);
+      }
+    }
 
     probe.remove();
-    return theme;
+    return { scheme: colorScheme, colors: palette };
   }
 
   // Escape source that is embedded inside one generated script element.
@@ -7947,13 +7970,16 @@ export function createMessagesUi(context, dependencies) {
   }
 
   // Build a strict CSP and adaptive base style for an isolated web preview.
-  function codePreviewDocumentHead() {
-    const theme = codePreviewTheme();
+  function codePreviewDocumentHead(embedPreview = false, widget = false, previewImages = []) {
+    const theme = codePreviewTheme(widget);
+    const frameSource = embedPreview ? 'about:' : "'none'";
+    const imageSources = ['data:', 'blob:', ...previewImages].join(' ');
+    const palette = Object.entries(theme.colors).map(([name, value]) => `${name}: ${value};`).join(' ');
     return `
-      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'; navigate-to 'none'">
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src ${imageSources}; media-src data: blob:; font-src data:; connect-src 'none'; object-src 'none'; frame-src ${frameSource}; worker-src 'none'; base-uri 'none'; form-action 'none'">
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <style>
-        :root { color-scheme: ${theme.scheme}; --preview-bg: ${theme.background}; --preview-surface: ${theme.surface}; --preview-text: ${theme.text}; --preview-muted: ${theme.muted}; --preview-border: ${theme.border}; --preview-accent: ${theme.accent}; }
+        :root { color-scheme: ${theme.scheme}; ${palette} }
         html { min-height: 100%; background: var(--preview-bg); color: var(--preview-text); font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
         body { min-height: 100%; margin: 0; padding: 24px; box-sizing: border-box; }
         *, *::before, *::after { box-sizing: border-box; }

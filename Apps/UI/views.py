@@ -147,7 +147,13 @@ from Settings import skills as skills_config
 from Tools.deep_research import control as deep_research_control
 from Tools.deep_research import export as research_export
 from Tools.deep_research import service as deep_research_service
-from Tools.generative_ui import SERVER_ID as WIDGET_SERVER_ID, WIDGET_INSTRUCTIONS, widget_text
+from Tools.generative_ui.server import (
+    SERVER_ID as WIDGET_SERVER_ID,
+    WIDGET_INSTRUCTIONS,
+    WidgetTurn,
+    latest_widget_entries,
+    widget_payload,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1130,9 +1136,14 @@ def _stream_accepted_response(job: chat_generation.ChatJob, generate_kwargs, str
     if stream_args["system_prompt"]:
         messages.append({"role": "system", "content": stream_args["system_prompt"]})
     messages.append({"role": "system", "content": job.compression["content"]})
-    messages.append(generate_kwargs["messages"][-1])
     stream_args["compression_event"] = job.compression
-    stream_args["preserved_widgets"] = [entry for entry in (job.result[1] if job.result else []) if widget_text(entry)]
+    widgets = latest_widget_entries(job.result[1] if job.result else [])
+    stream_args["preserved_widgets"] = widgets
+    if widgets:
+        available = [widget_payload(entry) for entry in widgets]
+        labels = [f"{widget['title']} (ID {widget['id']})" for widget in available]
+        messages.append({"role": "system", "content": "Widgets already created in this reply: " + ", ".join(labels)})
+    messages.append(generate_kwargs["messages"][-1])
     generate_kwargs["messages"] = messages
     job.replace_draft()
     yield from _stream_chat_response(job.engine, generate_kwargs, generation_id, **stream_args, job=job)
@@ -1511,8 +1522,8 @@ def _prepare_chat_response(
     generation_tools = selected_tool_servers
     if model_info_payload.get("supports_tool_calling") and not external_tool_context.get("allowed_tool_aliases"):
         generation_tools = [{"id": WIDGET_SERVER_ID}, *selected_tool_servers]
-        # Keep the widget quota for this turn if context compression restarts the adapter loop.
-        external_tool_context["widget_quota_counters"] = {}
+        # Keep widget revisions and quotas if context compression restarts the adapter loop.
+        external_tool_context["widget_turn"] = WidgetTurn()
         system_prompt = f"{system_prompt}\n\n{WIDGET_INSTRUCTIONS}".strip()
 
     # Rebuild the message history expected by the selected backend.
