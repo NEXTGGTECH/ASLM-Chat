@@ -2013,6 +2013,7 @@ def _extract_server_definition(module: ModuleType, folder_name: str, server_file
         "name": server_name,
         "description": description,
         "requires_docker": bool(raw_server.get("requires_docker")),
+        "fresh_process_per_call": bool(raw_server.get("fresh_process_per_call")),
         "has_model_context": callable(getattr(module, "get_model_context", None)),
         "tools": tools,
         "module": module,

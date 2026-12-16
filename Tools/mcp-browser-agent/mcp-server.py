@@ -10,23 +10,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from mcp.types import CallToolResult, TextContent, Tool
-
-# This server's folder and the project root; the folder is put on sys.path so the sibling modules below
-# can be imported even though this file is loaded under a different module name.
+# Make sibling modules importable when this file is loaded under a different module name.
 SERVER_ROOT = Path(__file__).resolve().parent
 PROJECT_ROOT = SERVER_ROOT.parent.parent
 if str(SERVER_ROOT) not in sys.path:
     sys.path.insert(0, str(SERVER_ROOT))
-
-from browser_portal import (
-    apply_browser_portal_events,
-    publish_browser_portal_frame,
-    reset_browser_portal_state,
-    with_browser_portal_ui,
-)
-from browser_screenshot import capture_browser_screenshot
-from browser_text import handle_browser_text
 
 log = logging.getLogger("browser-agent")
 
@@ -311,7 +299,7 @@ async def _execute_browser_tool_local(
     arguments: dict[str, Any] | None,
     context: dict[str, Any] | None = None,
 ) -> Any:
-    # Imported lazily so that loading this server does not start importing Camoufox and Playwright.
+    # Keep browser dependencies and local runtime state out of tool discovery.
     from browser import (
         _click_by_role_and_name,
         run_in_browser_loop,
@@ -324,6 +312,14 @@ async def _execute_browser_tool_local(
         state,
     )
     import browser as browser_module
+    from browser_portal import (
+        apply_browser_portal_events,
+        publish_browser_portal_frame,
+        reset_browser_portal_state,
+        with_browser_portal_ui,
+    )
+    from browser_screenshot import capture_browser_screenshot
+    from browser_text import handle_browser_text
 
     # Normalize the call: the context always names the project folders, and the MCP session (if any) is
     # used for keepalive messages while the action runs.
@@ -647,6 +643,9 @@ async def call_tool(tool_id: str, arguments: dict[str, Any] | None, context: dic
 
 # Attach Browser Agent tools to the provided MCP server instance.
 def register_tools(server) -> None:
+    # Import the SDK only when registering with an MCP server.
+    from mcp.types import CallToolResult, TextContent, Tool
+
     # Describe the Browser Agent tool surface for MCP list_tools.
     @server.list_tools()
     async def list_tools() -> list[Tool]:
