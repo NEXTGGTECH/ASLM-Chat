@@ -128,6 +128,52 @@ def test_chat_api_rejects_missing_model(chat_backend):
     assert Chat.objects.count() == 0
 
 
+# Verify that the draft defaults follow accepted submissions across clients and ignore checkbox edits and replays.
+def test_new_chat_uses_last_accepted_tool_selection(db, isolated_settings):
+    from django.test import Client
+
+    from Settings import settings
+
+    settings.save_settings({"ollama-service": True}, sync_tool_configs=False)
+    chat_api = reverse("chat_api")
+    client = Client()
+    assert client.get(chat_api).json() == {"last_used_tool_server_ids": []}
+
+    turn = {
+        "request_id": str(uuid4()), "message": "First", "engine": "ollama-service", "model": "probe",
+        "active_tool_server_ids": ["web_search", "user_mcp", "web_search"],
+    }
+    accepted = _post_chat(turn)
+    assert accepted.status_code == 202
+    chat_id = accepted.json()["chat_id"]
+    chat_url = reverse("load_chat_api", args=[chat_id])
+    expected = {"last_used_tool_server_ids": ["web_search", "user_mcp"]}
+    assert client.get(reverse("main")).context["chat_composer_preferences"] == expected
+
+    other_chat = Chat.objects.create(title="Another chat")
+    other_url = reverse("load_chat_api", args=[other_chat.pk])
+    updated = client.patch(other_url, {"active_tool_server_ids": ["sandbox"]}, content_type="application/json")
+    assert updated.status_code == 200
+    assert client.get(other_url).json()["active_tool_server_ids"] == ["sandbox"]
+    assert client.get(chat_api).json() == expected
+
+    rejected = client.post(
+        reverse("regenerate_chat_api", args=[chat_id]),
+        {**turn, "request_id": str(uuid4()), "active_tool_server_ids": ["sandbox"]},
+        content_type="application/json",
+    )
+    assert rejected.status_code == 409
+    assert client.get(chat_api).json() == expected
+
+    second = _post_chat({
+        **turn, "request_id": str(uuid4()), "chat_id": str(other_chat.pk), "active_tool_server_ids": [],
+    })
+    assert second.status_code == 202
+    assert _post_chat(turn).json()["chat_id"] == chat_id
+    assert Client().get(chat_api).json() == {"last_used_tool_server_ids": []}
+    assert client.get(chat_url).json()["active_tool_server_ids"] == ["web_search", "user_mcp"]
+
+
 # Failure handling
 
 # Verify that an unreachable engine surfaces as an error inside the 200 stream instead of a crashed
@@ -172,12 +218,16 @@ def test_accepted_turn_persists_partial_output_and_error_after_disconnect(isolat
     ):
         payload = {
             "request_id": str(uuid4()), "message": "Test message", "engine": "ollama-service", "model": "probe",
+            "active_tool_server_ids": ["web_search"],
         }
         accepted = _post_chat(payload)
         assert accepted.status_code == 202
         ack = accepted.json()
         assert _post_chat(payload).json()["chat_id"] == ack["chat_id"]
         assert Chat.objects.count() == 1
+        chat_url = reverse("load_chat_api", args=[ack["chat_id"]])
+        client = Client()
+        assert client.get(chat_url).json()["active_tool_server_ids"] == ["web_search"]
         event_url = reverse("chat_generation_events_api", args=[ack["generation"]["id"]])
         subscription = Client().get(event_url)
 
@@ -188,6 +238,10 @@ def test_accepted_turn_persists_partial_output_and_error_after_disconnect(isolat
                     break
             else:
                 pytest.fail("The first subscriber did not see the partial answer")
+            response = client.patch(
+                chat_url, {"active_tool_server_ids": ["sandbox", "sandbox"]}, content_type="application/json",
+            )
+            assert response.status_code == 200
         finally:
             subscription.close()
             release_engine.set()
@@ -197,6 +251,7 @@ def test_accepted_turn_persists_partial_output_and_error_after_disconnect(isolat
             end = [json.loads(raw) for raw in resumed.streaming_content][-1]
         finally:
             resumed.close()
+        assert client.get(chat_url).json()["active_tool_server_ids"] == ["sandbox"]
 
     assert end["status"] == "failed"
     assert end["message"]["content"] == "Earlier round. Partial answer"

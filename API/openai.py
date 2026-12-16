@@ -2130,13 +2130,15 @@ def _conversation_uses_tools(messages: list[dict[str, Any]]) -> bool:
 
 # Return the models exposed by the configured OpenAI-compatible endpoint as plain dicts. An error
 # is logged and gives an empty list.
-def get_models() -> list[Any]:
+def get_models(*, raise_on_error: bool = False) -> list[Any]:
     client = _get_client()
     try:
         response = client.models.list()
         return [_to_plain_data(item) for item in list(getattr(response, "data", []) or [])]
     except Exception as exc:
         logger.error("[OpenAI API] Error listing models: %s", exc)
+        if raise_on_error:
+            raise
         return []
     finally:
         _close_client(client)

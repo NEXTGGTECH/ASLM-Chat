@@ -661,8 +661,10 @@ def _get_cached_model_info(engine: str, model_name: str) -> dict[str, Any] | Non
 
 
 # Store model info in the runtime cache.
-def _set_cached_model_info(engine: str, model_name: str, payload: dict[str, Any]) -> dict[str, Any]:
-    endpoint, api_key_hash = _engine_metadata_scope(engine)
+def _set_cached_model_info(
+    engine: str, model_name: str, payload: dict[str, Any], scope: tuple[str, str],
+) -> dict[str, Any]:
+    endpoint, api_key_hash = scope
     cache_key = (engine, model_name, endpoint, f"{api_key_hash}:{MODEL_INFO_CACHE_SCHEMA_VERSION}")
     cached_payload = _clone_metadata_payload(payload)
 
@@ -690,8 +692,8 @@ def _get_cached_model_list(engine: str) -> list[str] | None:
 
 
 # Store model names in the runtime cache.
-def _set_cached_model_list(engine: str, models: list[str]) -> list[str]:
-    endpoint, api_key_hash = _engine_metadata_scope(engine)
+def _set_cached_model_list(engine: str, models: list[str], scope: tuple[str, str]) -> list[str]:
+    endpoint, api_key_hash = scope
     cache_key = (engine, endpoint, api_key_hash)
     cached_models = list(models)
 
@@ -1673,28 +1675,31 @@ def _extract_model_name(model_entry: Any) -> str:
     return ""
 
 
-# Return sorted, deduplicated model names. Propagate Ollama listing failures when the selector needs
-# to distinguish an unavailable runtime from an empty inventory.
-def _load_models_for_engine(engine: str, *, raise_ollama_errors: bool = False) -> list[str]:
+# Return sorted, deduplicated model names and optionally surface failures to the selector.
+def _load_models_for_engine(engine: str, *, raise_on_error: bool = False) -> list[str]:
     cached_models = _get_cached_model_list(engine)
     if cached_models is not None:
         return cached_models
 
+    scope = _engine_metadata_scope(engine)
     try:
-        if raise_ollama_errors:
+        # Gemini already propagates model listing failures.
+        if raise_on_error and engine != "google-genai":
             raw_models = llm_api.get_models(engine, raise_on_error=True)
         else:
             raw_models = llm_api.get_models(engine)
+        if scope != _engine_metadata_scope(engine):
+            raise RuntimeError("Engine connection changed while loading models")
     except NotImplementedError:
         logger.info("Model listing is not implemented for engine %s", engine)
         _print_runtime_event(f"Models not supported for engine={engine}.")
-        if raise_ollama_errors:
+        if raise_on_error:
             raise
         return []
     except Exception as exc:
         logger.warning("Failed to load models for engine %s: %s", engine, exc)
         _print_runtime_event(f"Model list failed: engine={engine}, error={exc}")
-        if raise_ollama_errors:
+        if raise_on_error:
             raise
         return []
 
@@ -1704,12 +1709,12 @@ def _load_models_for_engine(engine: str, *, raise_ollama_errors: bool = False) -
         if model_name:
             model_names.append(model_name)
 
-    # An empty Ollama list is not cached, so a freshly started server is probed again next time.
+    # Keep empty inventories out of the cache so an engine that is starting can recover promptly.
     sorted_model_names = sorted(set(model_names), key=str.casefold)
-    if not sorted_model_names and settings.is_ollama_engine(engine):
+    if not sorted_model_names:
         return []
 
-    return _set_cached_model_list(engine, sorted_model_names)
+    return _set_cached_model_list(engine, sorted_model_names, scope)
 
 
 # Transcripts and history
@@ -2645,7 +2650,8 @@ def _build_model_info_payload(
         )
         return cached_payload
 
-    # Load the adapter metadata; the endpoint is remembered so a mid-flight engine switch is detected.
+    # Bind the adapter response to the address and credentials used to read it.
+    scope = _engine_metadata_scope(engine)
     endpoint = model_capabilities.get_endpoint(engine)
     try:
         settings_data = llm_api.get_model_settings(engine, model_name)
@@ -2656,8 +2662,8 @@ def _build_model_info_payload(
     payload = _extract_model_info(engine, model_name, settings_data)
 
     # Keep only capability facts on disk, not presets, API keys or runtime settings.
-    if endpoint != model_capabilities.get_endpoint(engine):
-        raise RuntimeError("Engine endpoint changed while loading model metadata")
+    if scope != _engine_metadata_scope(engine):
+        raise RuntimeError("Engine connection changed while loading model metadata")
     model_capabilities.store(engine, model_name, endpoint, payload)
 
     # Overlay the active preset of the engine on the model defaults and attach the preset list.
@@ -2691,9 +2697,11 @@ def _build_model_info_payload(
 
     payload["model"] = model_name
     payload["engine"] = engine
-    if endpoint != model_capabilities.get_endpoint(engine):
-        raise RuntimeError("Engine endpoint changed while loading model metadata")
-    cached_payload = _set_cached_model_info(engine, model_name, payload)
+    if scope != _engine_metadata_scope(engine):
+        raise RuntimeError("Engine connection changed while loading model metadata")
+    if payload.get("metadata_fallback"):
+        return payload
+    cached_payload = _set_cached_model_info(engine, model_name, payload, scope)
     _sync_runtime_model_metadata(
         engine,
         model_name,
@@ -5462,14 +5470,11 @@ def get_models_api(request):
         _clear_cached_model_list(engine)
 
     started_at = time.perf_counter()
-    if settings.is_ollama_engine(engine):
-        try:
-            models = _load_models_for_engine(engine, raise_ollama_errors=True)
-        except Exception:
-            # The loader already logs the failure. Keep the error distinct from a successful empty list.
-            return JsonResponse({"error": "Could not load Ollama models"}, status=503)
-    else:
-        models = _load_models_for_engine(engine)
+    try:
+        models = _load_models_for_engine(engine, raise_on_error=True)
+    except Exception:
+        # The loader logs the cause. The UI can keep its last good inventory and retry.
+        return JsonResponse({"error": f"Could not load {_get_engine_label(engine)} models"}, status=503)
 
     _print_runtime_event(
         f"Models loaded: engine={engine}, count={len(models)}, took={(time.perf_counter() - started_at):.2f}s"

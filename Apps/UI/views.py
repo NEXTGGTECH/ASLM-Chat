@@ -120,6 +120,7 @@ from Apps.Data.google_genai_presets import (
 from Apps.Data.models import (
     Chat,
     ChatBranch,
+    ChatComposerPreferences,
     ChatGeneration,
     GoogleGenAiPreset,
     LmsPreset,
@@ -630,13 +631,13 @@ FAVICON_ROOT_FALLBACKS = (
 # Build the template context shared by the chat pages: engine, supported engines, chats,
 # cache version and the host theme and locale values.
 def _build_base_context() -> dict[str, Any]:
-    runtime_settings = settings.get_runtime_engine_settings()
-    engine = _get_active_engine(runtime_settings.get("llm-engine"))
+    runtime_settings = _build_runtime_settings_payload()
     base = {
-        "llm_engine": engine,
+        "llm_engine": runtime_settings["llm-engine"],
         "models": [],
-        "engine_options": settings.get_supported_engines(),
+        "engine_options": runtime_settings["engine_options"],
         "runtime_settings": runtime_settings,
+        "chat_composer_preferences": _chat_composer_preferences_payload(),
         "chats": Chat.objects.all(),
         "static_cache_version": STATIC_CACHE_VERSION,
     }
@@ -936,8 +937,10 @@ def _stream_deep_research_response(
     yield f"\n{ready_text}"
 
 
-# Accept a UI submission or serve the original plain-text chat stream.
+# Read saved composer defaults, accept a UI submission, or serve the original plain-text stream.
 def chat_api(request):
+    if request.method == "GET":
+        return JsonResponse(_chat_composer_preferences_payload())
     if request.method != "POST":
         return JsonResponse({"error": "Invalid request method"}, status=405)
 
@@ -1029,6 +1032,14 @@ def _submit_chat_generation(data: dict[str, Any], engine: str, *, regenerate_cha
         record = ChatGeneration.objects.create(
             id=generation_id, user_message=user_message, assistant_message=assistant,
         )
+
+        # Record the submitted selection with the accepted turn, including an explicit empty selection.
+        if "active_tool_server_ids" in data:
+            selection = _normalize_tool_selection(data["active_tool_server_ids"])
+            ChatComposerPreferences.objects.update_or_create(pk=1, defaults={"last_used_tool_server_ids": selection})
+            if not chat_id:
+                chat.active_tool_slug = json.dumps(selection, ensure_ascii=False)
+                chat.save(update_fields=["active_tool_slug"])
         Chat.objects.filter(pk=chat.pk).update(updated_at=timezone.now())
 
         # Full inline attachment payloads already live on the message rows.
@@ -1261,12 +1272,12 @@ def _prepare_chat_response(
         _command_directives_for_mode(command_plan, instant_mode=instant_mode),
     )
 
-    # Remember the selected tool servers on the chat so the UI restores them when it is reopened.
-    import json as _json
-    active_slug = _json.dumps([s["id"] for s in selected_tool_servers], ensure_ascii=False)
-    if chat.active_tool_slug != active_slug:
-        chat.active_tool_slug = active_slug
-        chat.save(update_fields=["active_tool_slug", "updated_at"])
+    # Older callers restore the last used tools. The composer saves its own choices independently.
+    if "active_tool_server_ids" not in data:
+        active_slug = json.dumps([s["id"] for s in selected_tool_servers], ensure_ascii=False)
+        if chat.active_tool_slug != active_slug:
+            chat.active_tool_slug = active_slug
+            chat.save(update_fields=["active_tool_slug", "updated_at"])
 
     # Use the rows committed by the submission, or create them for the plain-text endpoint.
     user_message_record = record.user_message if record is not None else Message.objects.create(
@@ -2361,12 +2372,12 @@ def regenerate_chat_api(request, chat_id):
         )
         sandbox_enabled = _selected_tools_include_sandbox(selected_tool_servers)
 
-        # Remember the selected tool servers on the chat so the UI restores them when it is reopened.
-        import json as _json
-        active_slug = _json.dumps([s["id"] for s in selected_tool_servers], ensure_ascii=False)
-        if chat.active_tool_slug != active_slug:
-            chat.active_tool_slug = active_slug
-            chat.save(update_fields=["active_tool_slug", "updated_at"])
+        # Keep the older endpoint's behavior for clients that do not manage composer preferences.
+        if "active_tool_server_ids" not in data:
+            active_slug = json.dumps([s["id"] for s in selected_tool_servers], ensure_ascii=False)
+            if chat.active_tool_slug != active_slug:
+                chat.active_tool_slug = active_slug
+                chat.save(update_fields=["active_tool_slug", "updated_at"])
 
         # Prepare the generation options, the system prompt (no skills baseline on a regeneration) and
         # the rebuilt message history.
@@ -2514,8 +2525,38 @@ def export_chat_api(request, chat_id):
         return JsonResponse({"error": str(exc)}, status=500)
 
 
-# Load persisted messages for a chat thread.
+# Read the last submitted selection to initialize new chat drafts.
+def _chat_composer_preferences_payload() -> dict[str, list[str]]:
+    selection = ChatComposerPreferences.objects.filter(pk=1).values_list("last_used_tool_server_ids", flat=True).first()
+    return {"last_used_tool_server_ids": selection or []}
+
+
+# Normalize composer preferences independently of the current model or running MCP servers.
+def _normalize_tool_selection(ids: Any) -> list[str]:
+    if not isinstance(ids, list) or any(not isinstance(tool_id, str) for tool_id in ids):
+        raise ValueError("active_tool_server_ids must be an array of strings")
+    normalized = (tool_id.strip() for tool_id in ids)
+    return list(dict.fromkeys(
+        tool_id for tool_id in normalized if tool_id and tool_id.casefold() != "deep_research"
+    ))
+
+
+# Save the chat's composer preferences without modifying its messages or history order.
+def _update_chat_tool_selection(request, chat_id):
+    try:
+        data = _read_json_request_body(request)
+        selection = _normalize_tool_selection(data.get("active_tool_server_ids"))
+    except ValueError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+    if not Chat.objects.filter(pk=chat_id).update(active_tool_slug=json.dumps(selection, ensure_ascii=False)):
+        return JsonResponse({"error": "Chat not found"}, status=404)
+    return JsonResponse({"active_tool_server_ids": selection})
+
+
+# Load persisted messages for a chat thread or update its composer preferences.
 def load_chat_api(request, chat_id):
+    if request.method == "PATCH":
+        return _update_chat_tool_selection(request, chat_id)
     if request.method != "GET":
         return JsonResponse({"error": "Invalid request method"}, status=405)
 

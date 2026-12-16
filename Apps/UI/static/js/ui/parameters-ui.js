@@ -13,19 +13,18 @@ import {
   isThinkingParameterKey,
   setNestedValue
 } from '../main/utils.js';
-import { getJson, postJson } from '../main/api.js';
+import { getJson, isTransientRequestError, postJson } from '../main/api.js';
 import { t } from '../main/i18n.js';
 import { messageDialog } from './dialogs.js';
 import { mcpConnectionStatus, openMcpEditor } from './mcp-editor.js';
-
-// Allow discovery and compatibility to recover on separate requests after a cold start.
-const TOOL_CATALOG_RETRIES = 2;
 
 // Parameters UI.
 // Create helpers for model controls, tool selection, and option payloads.
 export function createParametersUi(context, settingsSelectUi) {
   const { dom, state, icons } = context;
-  let toolCatalogRequestVersion = 0;
+  let toolCatalogRequest = null;
+  let toolCatalogRetryTimer = null;
+  let onToolSelectionChanged = null;
 
   // Tool selection helpers.
   // Normalize one tool server id for Set usage.
@@ -33,40 +32,40 @@ export function createParametersUi(context, settingsSelectUi) {
     return String(serverId || '').trim();
   }
 
-  // Keep saved selections until a complete catalog can confirm which tools are still available.
-  function updateAvailableToolServers(tools, { complete = true } = {}) {
-    const all = (Array.isArray(tools) ? tools.slice() : []).filter(function hideResearchTool(server) {
-      return normalizeToolServerId(server && server.id).toLowerCase() !== 'deep_research';
+  // Update the available tools without modifying the user's selection.
+  function updateAvailableToolServers(tools) {
+    const all = tools.filter(function hideResearchTool(server) {
+      const id = normalizeToolServerId(server?.id);
+      return id && id.toLowerCase() !== 'deep_research';
     });
     state.availableToolServers = all.filter(function filterBundled(server) {
-      return !server || !server.user_mcp;
+      return !server.user_mcp;
     });
     state.userMcpToolServers = all.filter(function filterUserMcp(server) {
-      return server && server.user_mcp;
-    });
-
-    const validIds = new Set();
-    state.availableToolServers.forEach(function collectId(server) {
-      validIds.add(normalizeToolServerId(server.id));
-    });
-    state.userMcpToolServers.forEach(function collectUserMcpId(server) {
-      validIds.add(normalizeToolServerId(server.id));
-    });
-
-    Array.from(state.selectedToolServerIds).forEach(function pruneSelected(id) {
-      if (complete && !validIds.has(id)) {
-        state.selectedToolServerIds.delete(id);
-      }
-    });
-
-    // Drop any selected tool whose Docker requirement is currently unmet.
-    state.availableToolServers.forEach(function pruneUnavailable(server) {
-      if (server && server.requires_docker && server.docker_available === false) {
-        state.selectedToolServerIds.delete(normalizeToolServerId(server.id));
-      }
+      return server.user_mcp;
     });
 
     renderToolControls();
+  }
+
+  // Store a deliberate change and mirror it to both composer menus without rebuilding them.
+  function toggleToolServer(serverId, checked) {
+    if (checked) {
+      state.selectedToolServerIds.add(serverId);
+    } else {
+      state.selectedToolServerIds.delete(serverId);
+    }
+    dom.$composerToolMenus.find('.tool-server-checkbox').each(function updateCheckbox() {
+      if (this.value === serverId && !this.disabled) {
+        this.checked = checked;
+      }
+    });
+    onToolSelectionChanged?.(Array.from(state.selectedToolServerIds));
+  }
+
+  // Notify the chat controller only for user changes.
+  function setToolSelectionChangedHandler(handler) {
+    onToolSelectionChanged = handler;
   }
 
   // Apply selected tool ids, even if the live server list is not loaded yet.
@@ -186,12 +185,7 @@ export function createParametersUi(context, settingsSelectUi) {
 
       $checkbox.prop('disabled', unavailable);
       $checkbox.on('change', function onChange() {
-        if (this.checked) {
-          state.selectedToolServerIds.add(serverId);
-        } else {
-          state.selectedToolServerIds.delete(serverId);
-        }
-        renderToolControls();
+        toggleToolServer(serverId, this.checked);
       });
 
       const $lead = $('<span class="composer-tool-label">').append($name);
@@ -297,11 +291,7 @@ export function createParametersUi(context, settingsSelectUi) {
             ev.stopPropagation();
           });
           $checkbox.on('change', function onChange() {
-            if (this.checked) {
-              state.selectedToolServerIds.add(serverId);
-            } else {
-              state.selectedToolServerIds.delete(serverId);
-            }
+            toggleToolServer(serverId, this.checked);
           });
 
           $row.attr('title', mcpConnectionStatus(server));
@@ -344,50 +334,81 @@ export function createParametersUi(context, settingsSelectUi) {
     });
   }
 
-  // Capture the active model and invalidate any older request, including an explicit MCP reload.
+  // Cancel discovery when the model changes or a newer request replaces it.
+  function cancelToolCatalogRequest() {
+    window.clearTimeout(toolCatalogRetryTimer);
+    toolCatalogRequest?.controller.abort();
+    toolCatalogRequest = null;
+  }
+
+  // Clear available tools while keeping the selection for the next catalog.
+  function clearToolCatalog() {
+    cancelToolCatalogRequest();
+    updateAvailableToolServers([]);
+  }
+
+  // Capture the model and connection that own this catalog.
   function beginToolCatalogRequest() {
+    cancelToolCatalogRequest();
     const engine = normalizeEngineValue(state.activeEngine || 'ollama-service');
     const model = String(dom.$modelSelector.val() || '').trim();
     const selectionVersion = state.engineSelectionVersion;
-    const modelVersion = state.modelInfoRequestVersion;
-    const version = ++toolCatalogRequestVersion;
-    return { engine, model, selectionVersion, modelVersion, version };
+    toolCatalogRequest = { engine, model, selectionVersion, controller: new AbortController() };
+    return toolCatalogRequest;
   }
 
   // Ignore responses for a previous selection or an earlier catalog request.
   function isCurrentToolCatalogRequest(request) {
-    return request.version === toolCatalogRequestVersion
+    return request === toolCatalogRequest
       && request.selectionVersion === state.engineSelectionVersion
-      && request.modelVersion === state.modelInfoRequestVersion
       && request.model === String(dom.$modelSelector.val() || '').trim();
   }
 
-  // Apply the partial list immediately and retry unavailable workers while the selection is current.
-  function applyToolCatalog(data, request, retriesRemaining) {
+  // Apply the partial list immediately and schedule a fresh read while discovery is incomplete.
+  function applyToolCatalog(data, request) {
     if (!isCurrentToolCatalogRequest(request)) {
       return;
     }
+    const servers = data?.tool_servers || data?.tools || data?.servers;
+    if (!Array.isArray(servers)) {
+      throw new Error('Invalid tool catalog');
+    }
+    updateAvailableToolServers(servers);
     const retryAfter = Number(data.retry_after);
-    updateAvailableToolServers(data.tool_servers || data.tools || data.servers || [], {
-      complete: !(retryAfter > 0)
-    });
-    if (retriesRemaining > 0 && retryAfter > 0) {
-      window.setTimeout(function retryToolCatalog() {
-        if (isCurrentToolCatalogRequest(request)) {
-          reloadAvailableToolServers(retriesRemaining - 1).catch(function onToolCatalogError(error) {
-            console.error('Failed to refresh tools', error);
-          });
-        }
-      }, retryAfter * 1000);
+    if (retryAfter > 0) {
+      scheduleToolCatalogRetry(request, retryAfter * 1000);
     }
   }
 
-  // Re-fetch the live tool catalog independently of the model settings and chat page.
-  async function reloadAvailableToolServers(retriesRemaining = TOOL_CATALOG_RETRIES) {
-    const request = beginToolCatalogRequest();
+  // Keep at most one retry for the active selection.
+  function scheduleToolCatalogRetry(request, delay) {
+    toolCatalogRetryTimer = window.setTimeout(function retryToolCatalog() {
+      if (isCurrentToolCatalogRequest(request)) {
+        void loadToolCatalog(request, Math.min(delay * 2, 15000));
+      }
+    }, delay);
+  }
+
+  // Recover from temporary network failures even before the server can report partial discovery.
+  async function loadToolCatalog(request, retryDelay = 1000) {
     const query = new URLSearchParams({ engine: request.engine, model: request.model });
-    const data = await getJson('/api/tools/?' + query);
-    applyToolCatalog(data, request, retriesRemaining);
+    try {
+      const data = await getJson('/api/tools/?' + query, { cache: 'no-store', signal: request.controller.signal });
+      applyToolCatalog(data, request);
+    } catch (error) {
+      if (isCurrentToolCatalogRequest(request)) {
+        if (isTransientRequestError(error)) {
+          scheduleToolCatalogRetry(request, retryDelay);
+        } else {
+          console.error('Failed to load tools', error);
+        }
+      }
+    }
+  }
+
+  // Re-fetch the live tool catalog independently of model settings and chat history.
+  function reloadAvailableToolServers() {
+    return loadToolCatalog(beginToolCatalogRequest());
   }
 
   // Restart persistent user MCP sessions and apply the fresh server inventory.
@@ -403,12 +424,17 @@ export function createParametersUi(context, settingsSelectUi) {
 
     try {
       const data = await postJson('/api/mcp_reload/', { engine: request.engine, model: request.model });
-      applyToolCatalog(data, request, TOOL_CATALOG_RETRIES);
+      applyToolCatalog(data, request);
     } catch (err) {
-      await messageDialog(
-        t('errors.generic', null, 'Something went wrong'),
-        err && err.message ? err.message : String(err)
-      );
+      if (isCurrentToolCatalogRequest(request)) {
+        if (isTransientRequestError(err)) {
+          scheduleToolCatalogRetry(request, 1000);
+        }
+        await messageDialog(
+          t('errors.generic', null, 'Something went wrong'),
+          err && err.message ? err.message : String(err)
+        );
+      }
     } finally {
       if ($button) {
         $button.prop('disabled', false).removeAttr('aria-busy');
@@ -1466,23 +1492,17 @@ export function createParametersUi(context, settingsSelectUi) {
     }
   }
 
-  // Return only selected tool ids that still exist in the live server list.
+  // Return the chosen tools that can be used in the active model's next request.
   function getSelectedToolServerIds() {
-    const validIds = new Set();
-    state.availableToolServers.forEach(function mapId(server) {
-      validIds.add(normalizeToolServerId(server.id));
-    });
-    (state.userMcpToolServers || []).forEach(function mapUserMcpId(server) {
-      validIds.add(normalizeToolServerId(server.id));
-    });
-
-    return Array.from(state.selectedToolServerIds).filter(function filterValid(id) {
-      return validIds.has(id);
-    });
+    const availableIds = new Set([...state.availableToolServers, ...state.userMcpToolServers]
+      .filter(server => !(server.requires_docker && server.docker_available === false) && !server.connection_error)
+      .map(server => normalizeToolServerId(server.id)));
+    return Array.from(state.selectedToolServerIds).filter(id => availableIds.has(id));
   }
 
   return {
     applySelectedToolServerIds,
+    clearToolCatalog,
     collectOptionsPayload,
     getSelectedToolServerIds,
     getSupportedParameterDefinitions,
@@ -1495,8 +1515,8 @@ export function createParametersUi(context, settingsSelectUi) {
     renderToolControls,
     resetDynamicPanels,
     showModelPlaceholder,
+    setToolSelectionChangedHandler,
     toggleOptionalParameter,
-    updateAvailableToolServers,
     updateOllamaGpuControls,
     updateThinkControls,
     updateVisibleDividers

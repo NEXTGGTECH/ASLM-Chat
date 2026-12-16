@@ -42,6 +42,19 @@ class ModelInfoCacheTests(TestCase):
         self.assertEqual(second_payload["context_length"], 32768)
         mock_get_model_settings.assert_called_once_with("openai", "gpt-test")
 
+    # Verify that a provisional capability response cannot delay discovery after the engine recovers.
+    @patch("Apps.API.views.llm_api.get_model_settings", side_effect=[
+        {"metadata_fallback": True},
+        {"supports_tool_calling": True},
+    ])
+    def test_model_info_rechecks_provisional_capabilities(self, mock_get_model_settings):
+        initial = _build_model_info_payload("lms", "test-model")
+        self.assertTrue(initial["metadata_fallback"])
+        self.assertFalse(initial["supports_tool_calling"])
+        self.assertTrue(_build_model_info_payload("lms", "test-model")["supports_tool_calling"])
+        self.assertTrue(_build_model_info_payload("lms", "test-model")["supports_tool_calling"])
+        self.assertEqual(mock_get_model_settings.call_count, 2)
+
     # Verify that the UI can request tool-capable model settings while discovery is unavailable.
     @patch("Apps.API.views.settings.is_engine_enabled", return_value=True)
     @patch("API.mcp.list_server_catalog", side_effect=AssertionError("Model settings must not discover tools"))

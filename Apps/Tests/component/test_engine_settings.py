@@ -330,7 +330,17 @@ class RuntimeSettingsApiTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"engine": "lms", "models": ["llama3"]})
-        mock_models.assert_called_once_with("lms")
+        mock_models.assert_called_once_with("lms", raise_on_error=True)
+
+    # Verify that a failed model listing is distinguishable from a successful empty inventory.
+    @patch("Apps.API.views._load_models_for_engine", side_effect=[ConnectionError("Starting"), []])
+    def test_models_api_can_recover_after_a_listing_error(self, _mock_models):
+        url = reverse("models_api")
+        query = {"engine": "lms"}
+        self.assertEqual(self.client.get(url, query).status_code, 503)
+        recovered = self.client.get(url, query)
+        self.assertEqual(recovered.status_code, 200)
+        self.assertEqual(recovered.json()["models"], [])
 
     # Verify that the model info endpoint returns a 400 error when the model parameter is missing.
     def test_model_info_api_requires_model_parameter(self):

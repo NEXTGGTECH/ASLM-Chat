@@ -1825,19 +1825,23 @@ def _conversation_uses_tools(messages: list[dict[str, Any]]) -> bool:
 # downloaded LLM is listed rather than only the currently loaded ones (a running server with no model loaded
 # would otherwise report an empty list). The loaded list is the fallback when the downloaded query is
 # unavailable.
-def get_models() -> list[Any]:
+def get_models(*, raise_on_error: bool = False) -> list[Any]:
     try:
         _lms, client = _get_client()
     except Exception as exc:
         logger.error("[LM Studio API] Error connecting to LM Studio: %s", exc)
+        if raise_on_error:
+            raise
         return []
 
+    downloaded_error = None
     try:
         downloaded_models: list[Any] = []
         try:
             downloaded_models = list(client.llm.list_downloaded())
         except Exception as exc:
             logger.warning("[LM Studio API] Error listing downloaded models: %s", exc)
+            downloaded_error = exc
 
         loaded_models: list[Any] = []
         try:
@@ -1849,6 +1853,8 @@ def get_models() -> list[Any]:
 
     # Prefer the downloaded list (canonical model keys); only fall back to the
     # loaded list when the downloaded query yielded nothing.
+    if raise_on_error and downloaded_error is not None and not loaded_models:
+        raise downloaded_error
     return _collect_unique_model_names(downloaded_models or loaded_models)
 
 

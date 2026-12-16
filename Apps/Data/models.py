@@ -32,6 +32,11 @@ class Chat(models.Model):
         return self.title
 
 
+# Store the composer defaults shared by sessions of one module installation.
+class ChatComposerPreferences(models.Model):
+    last_used_tool_server_ids = models.JSONField(default=list, blank=True)
+
+
 # Store persisted chat messages.
 class Message(models.Model):
     chat = models.ForeignKey(Chat, on_delete=models.CASCADE, related_name="messages")
