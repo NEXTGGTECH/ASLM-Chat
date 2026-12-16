@@ -54,7 +54,7 @@ def _normalize_config_value(value: Any) -> Any:
 
 
 # Return a compact preset config ready for storage: empty values are dropped and only supported keys remain
-# (thinking controls, top-level chat keys and valid runtime options). A non-dict config yields an empty dict.
+# (ASLM Chat controls, top-level chat keys and valid runtime options). A non-dict config yields an empty dict.
 def normalize_ollama_preset_config(config: dict[str, Any] | None) -> dict[str, Any]:
     if not isinstance(config, dict):
         return {}
@@ -68,6 +68,11 @@ def normalize_ollama_preset_config(config: dict[str, Any] | None) -> dict[str, A
     for key, value in normalized.items():
         normalized_key = str(key or "").strip()
         if not normalized_key:
+            continue
+
+        if normalized_key == ollama_api.CPU_ONLY_OPTION:
+            if value is True:
+                clean_config[normalized_key] = True
             continue
 
         if normalized_key in OLLAMA_PRESET_CONTROL_KEYS:

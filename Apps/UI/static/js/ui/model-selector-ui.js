@@ -28,7 +28,7 @@ export function createModelSelectorUi(context) {
   const $wrap = dom.$modelSelector.closest('.model-selector-wrap');
   const $button = $(`
     <button type="button" class="custom-model-select" id="customModelSelect" aria-haspopup="listbox" aria-expanded="false">
-      <span class="custom-model-select-value"></span>
+      <span class="select-label"><span class="select-label-text"></span></span>
       <span class="custom-model-option-meta"></span>
       <span class="custom-model-select-chevron" aria-hidden="true"></span>
     </button>
@@ -41,7 +41,7 @@ export function createModelSelectorUi(context) {
       <div class="custom-model-list" id="customModelList" role="listbox"></div>
     </div>
   `);
-  const $value = $button.find('.custom-model-select-value');
+  const $value = $button.find('.select-label-text');
   const $search = $popover.find('.custom-model-search');
   const $list = $popover.find('.custom-model-list');
 
@@ -308,7 +308,7 @@ export function createModelSelectorUi(context) {
 
     return `
       <button type="button" class="${classes}" role="option" aria-selected="${selected ? 'true' : 'false'}" data-model-index="${index}" style="top:${index * rowHeight}px">
-        <span class="custom-model-option-name">${escHtml(model.label)}</span>
+        <span class="select-label"><span class="select-label-text">${escHtml(model.label)}</span></span>
         <span class="custom-model-option-meta">
           ${capabilityHtml(model.value)}
         </span>

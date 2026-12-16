@@ -31,19 +31,16 @@ pytestmark = [pytest.mark.component]
 
 # Cover the MCP reload endpoint.
 class McpReloadApiTests(SimpleTestCase):
-    # Verify that a POST resets the tool registry cache and the server list cache, then returns the
-    # freshly listed servers for the active engine and the requested model.
-    @patch("Apps.UI.views._list_tool_servers_cached")
-    @patch("Apps.UI.views._clear_tool_server_cache")
+    # Verify that a POST resets the registry and returns the fresh catalog for the requested model.
+    @patch("Apps.UI.views._list_tool_catalog")
     @patch.object(tool_registry, "reset_cache")
     def test_reload_restarts_sessions_and_returns_fresh_servers(
         self,
         reset_cache_mock,
-        clear_cache_mock,
         list_servers_mock,
     ):
         servers = [{"id": "custom", "name": "Custom", "user_mcp": True, "tools": []}]
-        list_servers_mock.return_value = servers
+        list_servers_mock.return_value = servers, True
 
         response = self.client.post(
             reverse("mcp_reload_api"),
@@ -54,7 +51,7 @@ class McpReloadApiTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["tool_servers"], servers)
         reset_cache_mock.assert_called_once_with()
-        clear_cache_mock.assert_called_once_with()
+        self.assertEqual(response.json()["retry_after"], tool_registry.DISCOVERY_RETRY_SECONDS)
         list_servers_mock.assert_called_once_with(project_settings.get_llm_engine(), "test-model")
 
     # Verify that the reload endpoint answers a GET request with 405 Method Not Allowed.
@@ -310,7 +307,7 @@ class ToolCancellationTests(SimpleTestCase):
         ]
 
         # Record the tools and the last prompt of each provider round and replay the prepared round results.
-        def fake_stream_round(_client, _model, conversation, _kwargs, *, tools=None):
+        def fake_stream_round(_client, _model, conversation, _kwargs, *, tools=None, widget_aliases=None):
             round_tools.append(tools)
             round_prompts.append(str(conversation[-1].get("content") or ""))
             result = round_results[len(round_tools) - 1]
@@ -380,7 +377,7 @@ class ToolCancellationTests(SimpleTestCase):
         round_count = 0
 
         # Count provider rounds, fail on a second one and stream a single tool-call response.
-        def fake_stream_round(_client, _model, _conversation, _kwargs, *, tools=None):
+        def fake_stream_round(_client, _model, _conversation, _kwargs, *, tools=None, widget_aliases=None):
             nonlocal round_count
             round_count += 1
             if round_count > 1:
@@ -835,7 +832,7 @@ class InstantToolSchemaTests(SimpleTestCase):
         ]
 
         # Replay the prepared provider rounds one by one.
-        def fake_stream_round(_client, _model, _conversation, _kwargs, *, tools=None):
+        def fake_stream_round(_client, _model, _conversation, _kwargs, *, tools=None, widget_aliases=None):
             result = round_results.pop(0)
 
             # Yield nothing and return the next prepared round result as the stream value.

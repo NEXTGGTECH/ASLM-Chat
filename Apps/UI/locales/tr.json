@@ -176,6 +176,10 @@
     "apiKeyHint": "Yalnızca güvenli uç noktalar için gereklidir",
     "model": "Model",
     "modelsLoadOnDemand": "Modeller isteğe bağlı yüklenir",
+    "ollamaModelsDownloadHint": "Model indirmek için ASLM'de \"İndirmeler\" bölümünü açıp \"ASLM Chat - Ollama\" veya \"ASLM Chat - Ollama (HF)\" seçeneğini seçin",
+    "ollamaModelsPathHint": "Ollama modellerini ASLM dışında indirdiyseniz \"Ayarlar -> ASLM Chat -> Motorlar\" bölümünü açıp \"Özel Ollama model yolu kullan\" alanında klasörü belirtin",
+    "ollamaNoModels": "Ollama modeli bulunamadı",
+    "ollamaUnavailable": "Ollama model listesi yüklenemedi",
     "visionModel": "Görü modeli",
     "preset": "Ön ayar",
     "default": "Varsayılan",
@@ -229,6 +233,7 @@
     "extraHigh": "Çok Yüksek"
   },
   "messages": {
+    "widgetReset": "Parametreleri sıfırla",
     "branch": "Buradan dallandır",
     "editMessage": "Mesajı düzenle",
     "editTitle": "Mesajı düzenle",
@@ -408,6 +413,9 @@
     "numa": {
       "label": "NUMA",
       "note": "NUMA uyumlu bellek yerleşimi"
+    },
+    "load_only_on_cpu": {
+      "label": "Yalnızca CPU'ya yükle"
     },
     "num_batch": {
       "label": "Toplu İş Boyutu",

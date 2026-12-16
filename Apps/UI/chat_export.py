@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 from Apps.Data.models import Chat, ChatBranch, MessageAttachment, MessageImage
 from Services.upload_storage import load_upload_manifest, resolve_uploaded_file_host_path
 from Tools.deep_research.export import safe_filename
+from Tools.generative_ui import widget_text
 
 
 # Opaque citation handle formats: S1, source-3, source-abc-3 and c<id>-<n>.
@@ -231,6 +232,10 @@ def build_chat_archive(chat: Chat) -> bytes:
         role_label = "User" if message.role == "user" else ("Assistant" if message.role == "assistant" else "System")
         timestamp = message.created_at.isoformat()
         markdown_parts.extend([f"## {role_label} — {timestamp}", "", link_citations(message.content, registry), ""])
+        for entry in message.llm_transcript or []:
+            summary = widget_text(entry)
+            if summary:
+                markdown_parts.extend([link_citations(summary, registry), ""])
         attachment_payloads: list[dict[str, Any]] = []
 
         # Stored attachments and legacy images: decode each payload into an archive file.

@@ -7,6 +7,7 @@ import { createDeepResearchUi } from '../ui/deep-research-ui.js';
 import { createMessagesUi } from '../ui/messages-ui.js';
 import { createModelSelectorUi } from '../ui/model-selector-ui.js';
 import { createParametersUi } from '../ui/parameters-ui.js';
+import { initSelectLabelUi } from '../ui/select-label-ui.js';
 import { createSettingsSelectUi } from '../ui/settings-select-ui.js';
 import { createSkillsUi } from '../ui/skills-ui.js';
 import { createToolInspector } from '../ui/tool-inspector.js';
@@ -19,6 +20,7 @@ import { bindEventHandlers } from './event-bindings.js';
 // Initialize the chat page after the DOM is ready.
 $(function initChatApp() {
   const context = createAppContext();
+  initSelectLabelUi();
 
   const toolInspector = createToolInspector(context);
   const deepResearchUi = createDeepResearchUi(context, { toolInspector });
@@ -80,7 +82,6 @@ $(function initChatApp() {
   void chatController.restoreOpenChat(context.dom.$body.data('preload-chat'));
 
   // Prime the engine state and load the initial model list.
-  parametersUi.updateAvailableToolServers(context.state.defaultAvailableToolServers);
   parametersUi.applySelectedToolServerIds([]);
   engineManager.updateEngineAddressUi();
   engineManager.resetModelUiState('Loading models...');

@@ -6,14 +6,18 @@ import importlib
 import logging
 import threading
 import time
+from contextlib import contextmanager
 from typing import Any
 
+import httpx
 import ollama
+from pydantic import ValidationError
 
 from API import mcp as tool_registry
 from API.generation_cancellation import CancellationSignal
 from API.generation_metrics import GenerationMetrics, InferenceRound
 from Settings import settings
+from Tools.generative_ui import SERVER_ID as WIDGET_SERVER_ID
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +34,9 @@ def abort_generation() -> None:
 # Option keys that the Ollama chat API expects at the top level of the request instead of inside
 # the nested options dict.
 OLLAMA_TOP_LEVEL_CHAT_KEYS = {"format", "keep_alive", "logprobs", "top_logprobs"}
+
+# ASLM Chat preset option translated into native Ollama options at dispatch.
+CPU_ONLY_OPTION = "load_only_on_cpu"
 
 # ASLM-Chat request keys that only drive the adapter and must never be forwarded to client.chat.
 OLLAMA_INTERNAL_CHAT_KEYS = {
@@ -76,6 +83,11 @@ RUNTIME_RETRY_DELAY_SECONDS = 0.5
 # guards the registry across request threads.
 _unsupported_options_lock = threading.Lock()
 _reported_unsupported_option_sets: set[tuple[str, ...]] = set()
+
+# Track the placement of models pinned by ASLM Chat.
+_cpu_placement_lock = threading.Lock()
+_cpu_placement_locks: dict[tuple[str, str], threading.Lock] = {}
+_cpu_pinned_models: set[tuple[str, str]] = set()
 
 
 # Runtime lifecycle
@@ -141,11 +153,10 @@ def _preview_jsonish(value: Any, limit: int = 240) -> str:
     return f"{rendered[:max(0, limit - 3)].rstrip()}..."
 
 
-# Return whether an option name can be forwarded to the current Ollama chat API, which is true for
-# any non-empty name that is not listed in OLLAMA_UNSUPPORTED_OPTION_KEYS.
+# Return whether an option name can be sent to Ollama without ASLM Chat translating it first.
 def is_supported_runtime_option_key(option_name: Any) -> bool:
     normalized = str(option_name or "").strip()
-    return bool(normalized) and normalized not in OLLAMA_UNSUPPORTED_OPTION_KEYS
+    return bool(normalized) and normalized != CPU_ONLY_OPTION and normalized not in OLLAMA_UNSUPPORTED_OPTION_KEYS
 
 
 # Return a readable comma-separated list of the tool aliases requested by the model, or "none".
@@ -157,14 +168,15 @@ def _summarize_tool_names(tool_calls: list[dict[str, Any]]) -> str:
 
 # Client and models
 
-# Create an Ollama client for the managed local service on the configured port.
-def get_client() -> ollama.Client:
+# Resolve the loopback address of the managed Ollama service.
+def _runtime_address() -> str:
     port = settings.get("ollama-service_port", 30002)
-    host = f"http://127.0.0.1:{port}"
+    return f"http://127.0.0.1:{port}"
 
-    # This client only ever talks to the managed loopback service. Do not let
-    # HTTPX reinterpret a Windows system proxy as a route to local Ollama.
-    return ollama.Client(host=host, trust_env=False)
+
+# Connect to the managed Ollama service without routing loopback traffic through the system proxy.
+def get_client() -> ollama.Client:
+    return ollama.Client(host=_runtime_address(), trust_env=False)
 
 
 # Run one Ollama SDK call and retry it a few times with a growing delay, giving the managed runtime
@@ -193,20 +205,21 @@ def _call_with_runtime_retry(operation: Any, description: str) -> Any:
     raise RuntimeError(f"Ollama operation failed: {description}")
 
 
-# Return the locally available Ollama models, or an empty list when listing fails. The SDK answer may
-# be a dict or an object with a models attribute.
-def get_models() -> list[dict[str, Any]]:
+# Return local models, optionally propagating listing failures to callers that display the inventory.
+def get_models(*, raise_on_error: bool = False) -> list[dict[str, Any]]:
     client = get_client()
     try:
         response = _call_with_runtime_retry(client.list, "list models")
     except Exception as exc:
+        if raise_on_error:
+            raise
         logger.error("[Ollama API] Error listing models: %s", exc)
         return []
 
-    if isinstance(response, dict):
-        return response.get("models", [])
-
-    return getattr(response, "models", []) or []
+    models = response.get("models") if isinstance(response, dict) else getattr(response, "models", None)
+    if raise_on_error and not isinstance(models, list):
+        raise ValueError("Ollama did not return a model list")
+    return models or []
 
 
 # Pull a model from Ollama and return the SDK result; with stream=True in kwargs it is a progress
@@ -222,11 +235,21 @@ def download_model(model_name: str, **kwargs: Any) -> Any:
         raise
 
 
-# Return the metadata and Modelfile-style settings of an Ollama model. Failures are logged and re-raised.
-def get_model_settings(model_name: str) -> Any:
-    client = get_client()
+# Return model metadata, including cloud and runner fields omitted by the SDK's response type.
+def get_model_settings(model_name: str) -> dict[str, Any]:
+    # Read the full show response and preserve Ollama's error message and status.
+    def show_model() -> dict[str, Any]:
+        response = client.post("/api/show", json={"model": model_name})
+        if response.is_error:
+            raise ollama.ResponseError(response.text, response.status_code)
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise ValueError("Ollama did not return model metadata")
+        return payload
+
     try:
-        return _call_with_runtime_retry(lambda: client.show(model_name), f"show model {model_name}")
+        with httpx.Client(base_url=_runtime_address(), trust_env=False, timeout=30) as client:
+            return _call_with_runtime_retry(show_model, f"show model {model_name}")
     except Exception as exc:
         logger.error("[Ollama API] Error fetching settings for %s: %s", model_name, exc)
         raise
@@ -360,6 +383,11 @@ def _prepare_chat_kwargs_with_metadata(kwargs: dict[str, Any]) -> tuple[dict[str
     dropped_options: list[str] = []
 
     if isinstance(options, dict):
+        options = dict(options)
+        if options.pop(CPU_ONLY_OPTION, None) is True:
+            options["num_gpu"] = 0
+            options.pop("main_gpu", None)
+
         # Older runtimes reject some bundled option keys, so sanitize first and
         # then hoist the subset that belongs at the top request level.
         options, dropped_options = _sanitize_request_options(options)
@@ -392,6 +420,66 @@ def _prepare_chat_kwargs_with_metadata(kwargs: dict[str, Any]) -> tuple[dict[str
 def _prepare_chat_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
     call_kwargs, _ = _prepare_chat_kwargs_with_metadata(kwargs)
     return call_kwargs
+
+
+# Model placement
+
+# Match the explicit tag used in the running model list even when the request omitted it.
+def _placement_model_name(model_name: str) -> str:
+    name = model_name.casefold()
+    return name if ":" in name.rsplit("/", 1)[-1] else f"{name}:latest"
+
+
+# Release the selected CPU runner and wait for Ollama to stop reporting it as loaded.
+def _unload_cpu_runner(client: ollama.Client, model_name: str, placement_name: str) -> None:
+    # Find this model by name without changing the state of any other loaded model.
+    def find_runner():
+        return next((
+            model for model in _get_field(client.ps(), "models", default=[]) or []
+            if _placement_model_name(str(_get_field(model, "model", "name", default="") or "")) == placement_name
+        ), None)
+
+    runner = find_runner()
+    if runner is None or _get_field(runner, "size_vram") != 0:
+        return
+
+    client.generate(model=model_name, prompt="", keep_alive=0)
+    deadline = time.monotonic() + 10
+    while find_runner() is not None:
+        if _abort_event.is_set():
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Ollama did not unload '{model_name}' before restoring automatic placement")
+        time.sleep(0.1)
+
+
+# Finish CPU-only requests before restoring automatic placement for the same model.
+@contextmanager
+def _model_placement(client: ollama.Client, model_name: str, options: Any, cpu_only: bool):
+    key = (_runtime_address(), _placement_model_name(model_name))
+    with _cpu_placement_lock:
+        lock = _cpu_placement_locks.get(key)
+        if lock is None and cpu_only:
+            lock = _cpu_placement_locks[key] = threading.Lock()
+
+    if lock is None:
+        yield
+        return
+
+    with lock:
+        if cpu_only:
+            _cpu_pinned_models.add(key)
+            yield
+            return
+
+        if key in _cpu_pinned_models:
+            gpu_layers = options.get("num_gpu") if isinstance(options, dict) else None
+            if gpu_layers is None or gpu_layers == -1:
+                # Automatic placement can reuse the CPU runner until it is explicitly unloaded.
+                _unload_cpu_runner(client, model_name, key[1])
+                if not _abort_event.is_set():
+                    _cpu_pinned_models.discard(key)
+    yield
 
 
 # Tool-aware streaming
@@ -450,6 +538,18 @@ def _build_tool_event(tool_lookup: dict[str, dict[str, Any]], tool_call: dict[st
     return tool_registry.build_tool_event(tool_lookup, tool_call)
 
 
+# Recover only from tool decoding errors. Engine, network and model-loading errors still propagate.
+def _is_tool_parse_error(error: Exception) -> bool:
+    if isinstance(error, ValidationError):
+        issues = error.errors(include_url=False, include_context=False, include_input=False)
+        return bool(issues) and all("tool_calls" in issue["loc"] for issue in issues)
+    message = str(error.error).casefold()
+    return any(fragment in message for fragment in (
+        "error parsing tool call", "failed to parse tool call", "failed to decode tool call",
+        "invalid tool call", "tool call arguments must be",
+    ))
+
+
 # Stream one Ollama round as a generator: yield {"message": ...} chunks for the UI while the model
 # answers and return the assembled assistant message (content, thinking and tool calls) as the
 # generator result. When no chunk had visible text, the final message is yielded once at the end.
@@ -461,11 +561,13 @@ def _stream_round(
     tools: list[dict[str, Any]] | None = None,
     *,
     metrics: GenerationMetrics | None = None,
+    widget_aliases: set[str] | None = None,
 ):
     assistant_message: dict[str, Any] = {"role": "assistant", "content": ""}
     thinking_buffer = ""
     tool_calls: list[dict[str, Any]] = []
-    yielded_visible_chunk = False
+    done_reason = None
+    tool_parse_failed = False
 
     stream_kwargs = dict(base_kwargs)
     if tools:
@@ -474,32 +576,43 @@ def _stream_round(
     # Keep a full assistant message in parallel with streamed chunks so the
     # caller receives both incremental UI updates and one final transcript.
     round_metrics = InferenceRound(metrics)
-    response = client.chat(model=model_name, messages=conversation, stream=True, **stream_kwargs)
-    for raw_chunk in _iter_with_abort(response, round_metrics):
-        normalized_chunk = _normalize_message(_get_field(raw_chunk, "message", default=raw_chunk))
-        thinking_part = normalized_chunk.get("thinking", "") or ""
-        content_part = normalized_chunk.get("content", "") or ""
-        incoming_tool_calls = [
-            _normalize_tool_call(raw_call)
-            for raw_call in normalized_chunk.get("tool_calls", [])
-        ]
-        incoming_tool_calls = [tool_call for tool_call in incoming_tool_calls if tool_call]
+    response = None
+    try:
+        response = client.chat(model=model_name, messages=conversation, stream=True, **stream_kwargs)
+        for raw_chunk in _iter_with_abort(response, round_metrics):
+            normalized_chunk = _normalize_message(_get_field(raw_chunk, "message", default=raw_chunk))
+            thinking_part = normalized_chunk.get("thinking", "") or ""
+            content_part = normalized_chunk.get("content", "") or ""
+            incoming_tool_calls = [
+                _normalize_tool_call(raw_call)
+                for raw_call in normalized_chunk.get("tool_calls", [])
+            ]
+            incoming_tool_calls = [tool_call for tool_call in incoming_tool_calls if tool_call]
 
-        # Accumulate the chunk into the final message and merge any tool calls it carries.
-        if thinking_part:
-            thinking_buffer += thinking_part
-        if content_part:
-            assistant_message["content"] += content_part
-        if incoming_tool_calls:
-            tool_calls = _merge_tool_calls(tool_calls, incoming_tool_calls)
-
-        # Forward only chunks that carry visible text or thinking to the UI.
-        if thinking_part or content_part:
-            yielded_visible_chunk = True
-            chunk_payload = {"role": "assistant", "content": content_part}
+            # Accumulate the result while forwarding visible text or thinking to the UI.
             if thinking_part:
-                chunk_payload["thinking"] = thinking_part
-            yield {"message": chunk_payload}
+                thinking_buffer += thinking_part
+            if content_part:
+                assistant_message["content"] += content_part
+            if incoming_tool_calls:
+                tool_calls = _merge_tool_calls(tool_calls, incoming_tool_calls)
+            if _get_field(raw_chunk, "done") is True:
+                done_reason = _get_field(raw_chunk, "done_reason")
+            if thinking_part or content_part:
+                chunk_payload = {"role": "assistant", "content": content_part}
+                if thinking_part:
+                    chunk_payload["thinking"] = thinking_part
+                yield {"message": chunk_payload}
+    except (ollama.ResponseError, ValidationError) as error:
+        # A bad function payload can prevent the SDK from ever delivering a tool call.
+        if not widget_aliases or not _is_tool_parse_error(error):
+            raise
+        tool_parse_failed = True
+        tool_calls = [call for call in tool_calls if call["name"] not in widget_aliases]
+    finally:
+        close = getattr(response, "close", None)
+        if close is not None:
+            close()
 
     # Finish the assembled assistant message with the collected thinking and tool calls.
     if thinking_buffer:
@@ -510,8 +623,10 @@ def _stream_round(
             for call in tool_calls
         ]
 
-    if not yielded_visible_chunk and (assistant_message.get("thinking") or assistant_message.get("content")):
-        yield {"message": assistant_message}
+    # A truncated call can leave a length stop with neither a parsed call nor any answer text.
+    if widget_aliases and (tool_parse_failed or (done_reason == "length" and not tool_calls
+                                                and not assistant_message["content"].strip())):
+        assistant_message["_widget_interrupted"] = True
 
     return assistant_message
 
@@ -582,14 +697,41 @@ def _run_tool_loop(
     required_tool_server_ids = tool_registry.required_tool_server_ids_from_context(tool_context, tool_lookup)
     satisfied_tool_server_ids: set[str] = set()
     required_nudges_left = tool_registry.MAX_REQUIRED_TOOL_NUDGES if required_tool_server_ids else 0
+    widget_aliases = {
+        alias for alias in tool_lookup
+        if tool_registry.tool_server_id_for_alias(tool_lookup, alias) == WIDGET_SERVER_ID
+    }
 
     # Run model rounds until the model stops calling tools or the round limit is reached.
     max_tool_rounds = tool_registry.tool_round_limit_from_context(tool_context, MAX_TOOL_ROUNDS)
     for round_index in range(max_tool_rounds):
         round_started_at = time.perf_counter()
         assistant_message = yield from _yield_stream_round(
-            _stream_round(client, model_name, conversation, base_kwargs, tools=tools, **round_kwargs)
+            _stream_round(client, model_name, conversation, base_kwargs, tools=tools,
+                          widget_aliases=widget_aliases, **round_kwargs)
         )
+        if _abort_event.is_set():
+            return
+
+        # Retry an interrupted widget round once without the optional function. Keep any partial
+        # answer and execute other successfully decoded calls before resuming the conversation.
+        if assistant_message.pop("_widget_interrupted", False):
+            tools = [tool for tool in tools if tool["function"]["name"] not in widget_aliases]
+            widget_aliases.clear()
+            logger.info("Continuing the Ollama response after an incomplete widget tool round")
+            if not assistant_message.get("tool_calls"):
+                if assistant_message.get("content") or assistant_message.get("thinking"):
+                    conversation.append(assistant_message)
+                    yield {"transcript_message": assistant_message}
+                conversation.append({"role": "user", "content": (
+                    "Continue the original answer in text without a widget. "
+                    "If you already gave part of the answer, continue from there."
+                )})
+                assistant_message = yield from _yield_stream_round(
+                    _stream_round(client, model_name, conversation, base_kwargs, tools=tools, **round_kwargs)
+                )
+                if _abort_event.is_set():
+                    return
         conversation.append(assistant_message)
 
         # Tool calls may arrive in parts, so normalize the final payload again.
@@ -722,6 +864,7 @@ def _run_tool_loop(
                             tool_event,
                             tool_quota_counters,
                             arguments=tool_call.get("arguments") or {},
+                            context=tool_context,
                         )
                         if quota_error is not None:
                             tool_result = quota_error
@@ -857,16 +1000,32 @@ def generate(model_name: str, messages: list[dict[str, Any]], **kwargs: Any) -> 
         _abort_event.clear()
         call_kwargs, dropped_options = _prepare_chat_kwargs_with_metadata(kwargs)
         _report_dropped_options(dropped_options)
+        options = kwargs.get("options")
+        cpu_only = isinstance(options, dict) and options.get(CPU_ONLY_OPTION) is True
 
-        # Tool-enabled flows stay inside the local tool loop; plain chats can
-        # stream directly from the Ollama client iterator.
-        if tool_server_ids:
-            return _run_tool_loop(
-                client, model_name, messages, call_kwargs, tool_server_ids, tool_context, metrics=metrics,
-            )
+        with _model_placement(client, model_name, call_kwargs.get("options"), cpu_only):
+            if _abort_event.is_set():
+                return
 
-        round_metrics = InferenceRound(metrics, stream=bool(call_kwargs.get("stream")))
-        return _iter_with_abort(client.chat(model=model_name, messages=messages, **call_kwargs), round_metrics)
+            # Keep the placement until the current generation, including tool rounds, ends.
+            if tool_server_ids:
+                yield from _run_tool_loop(
+                    client, model_name, messages, call_kwargs, tool_server_ids, tool_context, metrics=metrics,
+                )
+                return
+
+            stream = bool(call_kwargs.get("stream"))
+            round_metrics = InferenceRound(metrics, stream=stream)
+            response = client.chat(model=model_name, messages=messages, **call_kwargs)
+            if stream:
+                try:
+                    yield from _iter_with_abort(response, round_metrics)
+                finally:
+                    close = getattr(response, "close", None)
+                    if close is not None:
+                        close()
+            else:
+                yield from _iter_with_abort((response,), round_metrics)
     except Exception as exc:
         logger.error("[Ollama API] Error generating response from %s: %s", model_name, exc)
         raise

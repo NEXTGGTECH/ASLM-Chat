@@ -6,7 +6,7 @@ import pytest
 
 from browser import (
     _build_parsed_state,
-    _camoufox_launch_options,
+    _camoucat_launch_options,
     _filter_snapshot_controls,
     _format_control_line,
     _format_parsed_controls,
@@ -15,13 +15,14 @@ from browser import (
 )
 
 
-# Verify that the Camoufox launch options exclude the optional UBO default addon.
+# Verify that the Camoucat launch options exclude the optional addon and telemetry.
 @pytest.mark.unit
-def test_camoufox_launch_excludes_optional_default_addon() -> None:
-    options = _camoufox_launch_options()
+def test_camoucat_launch_excludes_optional_features() -> None:
+    options = _camoucat_launch_options()
 
     assert options["exclude_addons"]
     assert options["exclude_addons"][0].name == "UBO"
+    assert options["telemetry"] is False
 
 
 # Verify that an unnamed link in the footer landmark counts as noise while a named button in main does not.

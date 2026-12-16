@@ -8,6 +8,7 @@ import json
 import httpx
 import pytest
 
+import core.search.web_search as search_module
 from core.config.settings import load_search_config
 from core.query import rewriter
 
@@ -181,7 +182,7 @@ def test_rewritten_queries_reach_executed_plan(
         return {"sources": [], "model_context": "Test evidence"}
 
     monkeypatch.setattr(rewriter, "_call_model", call_model)
-    monkeypatch.setattr(search_server, "run_web_search_plan", run_plan)
+    monkeypatch.setattr(search_module, "run_web_search_plan", run_plan)
     asyncio.run(search_server._call_web_search({"query": "find information about this topic", "effort": effort}))
     assert len(calls) == 1
     assert len(plans) == 1
@@ -213,6 +214,6 @@ def test_invalid_rewrite_preserves_valid_original_plan(monkeypatch, search_serve
     async def expand(query):
         return [""]
 
-    monkeypatch.setattr(search_server, "expanded_queries", expand)
+    monkeypatch.setattr(rewriter, "expanded_queries", expand)
     args = {"query": "valid query"}
     assert asyncio.run(search_server._rewrite_search_args(args)) == args

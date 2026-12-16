@@ -48,6 +48,7 @@ from Services.upload_storage import (
 )
 from Settings import settings
 from Settings import skills as skills_config
+from Tools.generative_ui import SNAPSHOT_PREFIX, widget_text
 from Tools.system_prompts import get_system_prompt, is_instant_generation
 
 logger = logging.getLogger(__name__)
@@ -485,7 +486,6 @@ def _apply_command_tool_context(
 _metadata_cache_lock = threading.RLock()
 _model_info_cache: dict[tuple[str, str, str, str], tuple[float, dict[str, Any]]] = {}
 _model_list_cache: dict[tuple[str, str, str], tuple[float, list[str]]] = {}
-_tool_server_cache: dict[tuple[str, str, str, str], tuple[float, list[dict[str, Any]]]] = {}
 
 # The model most recently used on each engine, guarded by its own lock.
 _active_model_lock = threading.RLock()
@@ -572,13 +572,6 @@ def _clear_model_metadata_caches() -> None:
     with _metadata_cache_lock:
         _model_info_cache.clear()
         _model_list_cache.clear()
-        _tool_server_cache.clear()
-
-
-# Drop cached tool server lists only (e.g. after ``mcp.json`` changes).
-def _clear_tool_server_cache() -> None:
-    with _metadata_cache_lock:
-        _tool_server_cache.clear()
 
 
 # Drop the cached model list for one engine's current scope (force re-probe).
@@ -708,41 +701,13 @@ def _set_cached_model_list(engine: str, models: list[str]) -> list[str]:
     return list(cached_models)
 
 
-# Return the tool servers available to an engine and model, served from a short-lived cache when
-# fresh and loaded from the tool registry otherwise.
-def _list_tool_servers_cached(engine: str, model_name: str | None = None) -> list[dict[str, Any]]:
-    endpoint, api_key_hash = _engine_metadata_scope(engine)
-    normalized_model = str(model_name or "")
-    cache_key = (engine, normalized_model, endpoint, api_key_hash)
-    now = time.monotonic()
-
-    # Cache hit: return a copy; an expired entry is dropped and reloaded below.
-    with _metadata_cache_lock:
-        cached = _tool_server_cache.get(cache_key)
-        if cached is not None:
-            cached_at, servers = cached
-            if now - cached_at <= MODEL_LIST_CACHE_TTL_SECONDS:
-                return _stamp_docker_availability([
-                    server
-                    for server in _clone_metadata_payload(servers)
-                    if str(server.get("id") or "").strip().lower() != "deep_research"
-                ])
-            _tool_server_cache.pop(cache_key, None)
-
-    # Deep Research has its own chat protocol and must never be offered to the
-    # model (or slash/MCP menus) as a selectable tool server.
-    servers = [
-        server
-        for server in tool_registry.list_servers(engine, model_name)
-        if str(server.get("id") or "").strip().lower() != "deep_research"
-    ]
-    with _metadata_cache_lock:
-        _tool_server_cache[cache_key] = (time.monotonic(), _clone_metadata_payload(servers))
-    return _stamp_docker_availability(_clone_metadata_payload(servers))
+# List tool servers with live Docker availability and report an incomplete worker check.
+def _list_tool_catalog(engine: str, model_name: str | None = None) -> tuple[list[dict[str, Any]], bool]:
+    servers, incomplete = tool_registry.list_server_catalog(engine, model_name)
+    return _stamp_docker_availability(servers), incomplete
 
 
 # Stamp live Docker availability onto servers that require it (e.g. the sandbox).
-# Kept outside the metadata cache so the flag always reflects the latest probe.
 def _stamp_docker_availability(servers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not any(server.get("requires_docker") for server in servers):
         return servers
@@ -1708,23 +1673,29 @@ def _extract_model_name(model_entry: Any) -> str:
     return ""
 
 
-# Return the sorted, deduplicated model names of an engine, using the model list cache. A failed
-# or unsupported listing returns an empty list and is not cached.
-def _load_models_for_engine(engine: str) -> list[str]:
+# Return sorted, deduplicated model names. Propagate Ollama listing failures when the selector needs
+# to distinguish an unavailable runtime from an empty inventory.
+def _load_models_for_engine(engine: str, *, raise_ollama_errors: bool = False) -> list[str]:
     cached_models = _get_cached_model_list(engine)
     if cached_models is not None:
         return cached_models
 
-    # Ask the engine; listing errors degrade to an empty list so the UI keeps working.
     try:
-        raw_models = llm_api.get_models(engine)
+        if raise_ollama_errors:
+            raw_models = llm_api.get_models(engine, raise_on_error=True)
+        else:
+            raw_models = llm_api.get_models(engine)
     except NotImplementedError:
         logger.info("Model listing is not implemented for engine %s", engine)
         _print_runtime_event(f"Models not supported for engine={engine}.")
+        if raise_ollama_errors:
+            raise
         return []
     except Exception as exc:
         logger.warning("Failed to load models for engine %s: %s", engine, exc)
         _print_runtime_event(f"Model list failed: engine={engine}, error={exc}")
+        if raise_ollama_errors:
+            raise
         return []
 
     model_names = []
@@ -1838,6 +1809,11 @@ def _llm_entries_from_assistant_transcript(
                 if summary_content:
                     llm_entries.append({"role": "system", "content": summary_content})
                 continue
+            if entry["role"] == "tool" and str(entry.get("alias") or "").startswith(SNAPSHOT_PREFIX):
+                summary = widget_text(entry)
+                if summary:
+                    llm_entries.append({"role": "assistant", "content": summary})
+                    continue
             payload = {
                 "role": entry["role"],
                 "content": entry.get("content", ""),
@@ -2278,7 +2254,8 @@ def _serialize_tool_call_marker(tool_event: dict[str, Any]) -> str:
     }
     if isinstance(tool_event.get("tool_ui"), dict):
         payload["tool_ui"] = tool_event["tool_ui"]
-    return f'<tool_call>{json.dumps(payload, ensure_ascii=False)}</tool_call>'
+    encoded = json.dumps(payload, ensure_ascii=False).replace("<", "\\u003c")
+    return f"<tool_call>{encoded}</tool_call>"
 
 
 # Serialize a tool result into the <tool_result> marker that is streamed to the frontend.
@@ -2294,7 +2271,8 @@ def _serialize_tool_result_marker(
         payload["tool_ui"] = tool_ui
     if isinstance(structured_content, dict):
         payload["structured_content"] = structured_content
-    return f'<tool_result>{json.dumps(payload, ensure_ascii=False)}</tool_result>'
+    encoded = json.dumps(payload, ensure_ascii=False).replace("<", "\\u003c")
+    return f"<tool_result>{encoded}</tool_result>"
 
 
 # Encode one realtime tool activity event for the frontend event timeline.
@@ -2601,7 +2579,6 @@ def _extract_generic_model_info(settings_data: Any) -> dict[str, Any]:
 # model whose metadata could not be loaded.
 def _build_fallback_model_info_payload(engine: str, model_name: str) -> dict[str, Any]:
     payload = _extract_generic_model_info({})
-    payload["available_tool_servers"] = []
     payload["model"] = model_name
     payload["engine"] = engine
     payload["metadata_fallback"] = True
@@ -2613,14 +2590,43 @@ def _extract_model_info(engine: str, model_name: str, settings_data: Any) -> dic
     if settings.is_ollama_engine(engine):
         payload = _extract_ollama_model_info(settings_data)
         payload["is_cloud"] = _ollama_model_is_cloud(model_name, settings_data)
+        details = ollama_api._get_field(settings_data, "details")
+        model_format = ollama_api._get_field(details, "format")
+        payload["supports_cpu_only"] = (
+            not payload["is_cloud"]
+            and str(model_format or "").lower() == "gguf"
+            and ollama_api._get_field(details, "runner") != "mlx"
+        )
         return payload
     return _extract_generic_model_info(settings_data)
 
 
-# Build the full model info payload for the frontend: adapter metadata plus the active presets
-# and the available tool servers. The result is cached, mirrored into the runtime metadata file and
-# stored in the capability cache. With allow_fallback, a metadata load failure returns a minimal
-# fallback payload instead of raising.
+# Snapshot Ollama placement for the main request and any auxiliary calls using the same model.
+def _with_ollama_placement(
+    engine: str, options: dict[str, Any], model_info: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    if not settings.is_ollama_engine(engine):
+        return options, model_info
+
+    cpu_key = ollama_api.CPU_ONLY_OPTION
+    if model_info.get("supports_cpu_only") is not True:
+        if options.get(cpu_key) is True:
+            raise ValueError("CPU-only loading is available for local Ollama GGUF models")
+        return options, model_info
+
+    defaults = model_info.get("defaults", {}) or {}
+    placement_source = options if cpu_key in options else defaults
+    cpu_only = placement_source.get(cpu_key) is True
+    if cpu_key not in options and not cpu_only:
+        return options, model_info
+
+    placement = {key: placement_source[key] for key in ("num_gpu", "main_gpu") if key in placement_source}
+    placement[cpu_key] = cpu_only
+    return {**options, **placement}, {**model_info, "ollama_placement_options": placement}
+
+
+# Build and cache adapter metadata and active presets, then mirror model capabilities to disk.
+# With allow_fallback, a metadata load failure returns a minimal payload instead of raising.
 def _build_model_info_payload(
     engine: str,
     model_name: str,
@@ -2683,10 +2689,6 @@ def _build_model_info_payload(
             payload["defaults"] = {**payload.get("defaults", {}), **active_config}
         payload["google_genai_presets"] = preset_payload
 
-    # Tool servers are offered only for tool-capable models; then cache and publish the result.
-    payload["available_tool_servers"] = (
-        _list_tool_servers_cached(engine, model_name) if payload.get("supports_tool_calling") else []
-    )
     payload["model"] = model_name
     payload["engine"] = engine
     if endpoint != model_capabilities.get_endpoint(engine):
@@ -2733,7 +2735,9 @@ def _build_inference_info_payload(
     )
 
     # List fields are replaced by empty lists when the metadata has an unexpected type.
-    available_tool_servers = model_info_payload.get("available_tool_servers", [])
+    available_tool_servers = model_info_payload.get("available_tool_servers")
+    if available_tool_servers is None and model_info_payload.get("supports_tool_calling"):
+        available_tool_servers, _ = _list_tool_catalog(engine, model_name)
     if not isinstance(available_tool_servers, list):
         available_tool_servers = []
 
@@ -3738,6 +3742,7 @@ def _generate_history_summary_with_model(
         "temperature": 0.0,
         "max_tokens": 8192,
     }
+    options.update((model_info_payload or {}).get("ollama_placement_options", {}))
     chunks = llm_api.generate(
         engine=engine,
         model_name=model_name,
@@ -4105,6 +4110,7 @@ def _prepare_generation_request(
         tool_sources=tool_sources,
     )
     model_info_payload = _build_model_info_payload(engine, model_name, allow_fallback=True)
+    options, model_info_payload = _with_ollama_placement(engine, options, model_info_payload)
     _sync_runtime_model_metadata(
         engine,
         model_name,
@@ -4572,6 +4578,7 @@ def _stream_chat_response(
     current_user_message_id: int | str | None = None,
     persist_messages: bool = True,
     job: ChatJob | None = None,
+    preserved_widgets: list[dict[str, Any]] | None = None,
 ):
     # Output buffers and flags of the running stream: visible text, reasoning, the structured
     # transcript, the last reported token usage, and whether a <think> block is currently open.
@@ -4777,10 +4784,24 @@ def _stream_chat_response(
         tool_context = generate_kwargs.get("tool_context")
         if isinstance(tool_context, dict):
             tool_context["generation_id"] = str(generation_id or "")
+        # Restore completed widgets when context compression replaces the streamed draft.
         if isinstance(compression_event, dict):
             transcript_entries.append(compression_event)
+        restored_widgets = []
+        for result in preserved_widgets or []:
+            widget = result["structured_content"]["widget"]
+            alias = f"{SNAPSHOT_PREFIX}{widget['id']}"
+            restored_widgets.append({**result, "alias": alias})
+        transcript_entries.extend(restored_widgets)
+        if transcript_entries:
             persist_stream_snapshot(force=True)
+        if isinstance(compression_event, dict):
             yield _serialize_context_compression_marker(compression_event)
+        for result in restored_widgets:
+            yield _serialize_tool_result_marker(
+                result["alias"], result["content"],
+                tool_ui=result["tool_ui"], structured_content=result["structured_content"],
+            )
 
         # Consume the adapter's chunks. Dict chunks carry tool progress, transcript entries, tool
         # results or tool calls; every other chunk carries reasoning and visible text.
@@ -5310,6 +5331,10 @@ def get_model_info_api(request):
     # metadata answer 501 and expected connectivity failures are only logged as warnings.
     try:
         payload = _build_model_info_payload(engine, model_name)
+        if request.GET.get("include_tools") != "0":
+            payload["available_tool_servers"] = (
+                _list_tool_catalog(engine, model_name)[0] if payload.get("supports_tool_calling") else []
+            )
         _remember_active_model(engine, model_name)
         _print_runtime_event(
             "Model info loaded: "
@@ -5437,7 +5462,15 @@ def get_models_api(request):
         _clear_cached_model_list(engine)
 
     started_at = time.perf_counter()
-    models = _load_models_for_engine(engine)
+    if settings.is_ollama_engine(engine):
+        try:
+            models = _load_models_for_engine(engine, raise_ollama_errors=True)
+        except Exception:
+            # The loader already logs the failure. Keep the error distinct from a successful empty list.
+            return JsonResponse({"error": "Could not load Ollama models"}, status=503)
+    else:
+        models = _load_models_for_engine(engine)
+
     _print_runtime_event(
         f"Models loaded: engine={engine}, count={len(models)}, took={(time.perf_counter() - started_at):.2f}s"
     )
@@ -5578,6 +5611,7 @@ def context_compression_build_event_api(request):
         model_info_payload = data.get("model_info")
         if not isinstance(model_info_payload, dict):
             model_info_payload = _build_model_info_payload(engine, model_name, allow_fallback=True)
+        _, model_info_payload = _with_ollama_placement(engine, data.get("options") or {}, model_info_payload)
 
         # The history is supplied by the caller; list fields of the wrong type are treated as empty.
         overflow_entries = data.get("overflow_entries") or []
@@ -5670,6 +5704,7 @@ def context_compress_api(request):
 
         # Build the summary event and store it as an assistant message that acts as a timeline marker.
         model_info_payload = _build_model_info_payload(engine, model_name, allow_fallback=True)
+        _, model_info_payload = _with_ollama_placement(engine, data.get("options") or {}, model_info_payload)
         event = _build_manual_compression_event(
             chat=chat,
             system_prompt=system_prompt,

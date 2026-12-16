@@ -15,6 +15,7 @@ import {
 } from './citations-ui.js';
 import { bindCitationPreviewCards } from './citation-preview-ui.js';
 import { messageDialog } from './dialogs.js';
+import { isWidgetTool, mountWidget, widgetFromSegment, widgetSummary } from './generative-ui.js';
 import { intlLocaleTag, t } from '../main/i18n.js';
 
 // marked's default GFM `del` allows single-tilde pairs (~x~), which breaks ~ for "approximately".
@@ -1317,13 +1318,13 @@ export function createMessagesUi(context, dependencies) {
     }
 
     const normalizedSegments = normalizeTrailingSharedFileShorthandSegments(segments);
-    const visibleText = normalizedSegments
-      .filter(function onlyText(segment) { return segment.type === 'text'; })
-      .map(function mapText(segment) { return segment.content; })
-      .join('\n\n')
-      .trim();
+    return { segments: normalizedSegments, visibleText: copyableTimelineText(normalizedSegments) };
+  }
 
-    return { segments: normalizedSegments, visibleText };
+  // Keep widgets readable in a plain-text copy of either a live or restored answer.
+  function copyableTimelineText(segments) {
+    return segments.map(segment => segment?.type === 'text' ? segment.content : widgetSummary(segment))
+      .filter(Boolean).join('\n\n').trim();
   }
 
   // Thought state helpers.
@@ -6054,7 +6055,7 @@ export function createMessagesUi(context, dependencies) {
   }
 
   // Handle apply activity blocks.
-  function applyActivityBlocks($stream, blocks) {
+  function applyActivityBlocks($stream, blocks, widgets) {
     const safeBlocks = Array.isArray(blocks) ? blocks : [];
     const streamEl = $stream[0];
     if (!streamEl) {
@@ -6113,6 +6114,21 @@ export function createMessagesUi(context, dependencies) {
     hydrateSandboxImages($stream);
     hydrateImageTokens($stream);
     hydrateSharedImageCards($stream);
+    if (widgets.size) {
+      const messageKey = $stream.closest('.msg').attr('data-message-id');
+      const resetLabel = t('messages.widgetReset', {}, 'Reset parameters');
+      streamEl.querySelectorAll('.msg-widget[data-widget-id]').forEach(host => {
+        const widget = widgets.get(host.dataset.widgetId);
+        if (widget && !host.firstChild) {
+          try {
+            mountWidget(host, widget, messageKey, resetLabel);
+          } catch (_error) {
+            // An unreadable widget falls back to its text without interrupting the rest of the answer.
+            host.textContent = `${widget.title}\n${widget.summary}`;
+          }
+        }
+      });
+    }
     if (browserPortalUi && typeof browserPortalUi.hydrate === 'function') {
       browserPortalUi.hydrate($stream);
     }
@@ -6352,7 +6368,16 @@ export function createMessagesUi(context, dependencies) {
       return;
     }
 
-    let renderSegments = Array.isArray(segments) ? segments.slice() : [];
+    // Keep visual results in the visible timeline instead of grouping them into the reasoning drawer.
+    const widgets = new Map();
+    let renderSegments = (Array.isArray(segments) ? segments : []).flatMap(segment => {
+      const widget = widgetFromSegment(segment);
+      if (widget && !widgets.has(widget.id)) {
+        widgets.set(widget.id, widget);
+        return [{ type: 'widget', id: widget.id }];
+      }
+      return widget || isWidgetTool(segment) ? [] : [segment];
+    });
     const sharedFiles = collectSharedFiles(renderSegments);
     if (renderOptions.trustThoughtSegments === false) {
       renderSegments = renderSegments.filter(function removeUntrustedThought(segment) {
@@ -6437,6 +6462,11 @@ export function createMessagesUi(context, dependencies) {
       blocks.push(createActivityBlock(key, html));
     }
 
+    // Give the widget a stable host across stream frames and the switch to persisted history.
+    function pushWidget(segment) {
+      pushBlock(`widget-${segment.id}`, `<div class="msg-widget" data-widget-id="${segment.id}"></div>`);
+    }
+
     function pushTextSegmentBlock(segment, segmentIndex) {
       const liveClass = renderOptions.streaming === true ? ' is-live' : '';
       const revealTailChars = Number(segment && segment.streamRevealTailChars) || 0;
@@ -6482,7 +6512,7 @@ export function createMessagesUi(context, dependencies) {
         if (hideTextSegments || index >= lastActivitySegmentIndex || !segment) {
           return lastIndex;
         }
-        if (segment.type === 'tool_activity') {
+        if (segment.type === 'tool_activity' || segment.type === 'widget') {
           return lastIndex;
         }
         return segment.type === 'thought' || segment.type === 'tool' || segment.type === 'tool_pending'
@@ -6589,6 +6619,11 @@ export function createMessagesUi(context, dependencies) {
           continue;
         }
 
+        if (segment.type === 'widget') {
+          pushWidget(segment);
+          continue;
+        }
+
         if (segment.type === 'browser_portal') {
           pushBlock(segment.key || `browser-portal-${segmentIndex}`, segment.html);
           if (segmentIndex === reasoningAnchorTextIndex && reasoningItems.length > 0) {
@@ -6609,7 +6644,7 @@ export function createMessagesUi(context, dependencies) {
       pushSharedFilesBlock();
 
       $bubble.empty();
-      applyActivityBlocks($stream, blocks);
+      applyActivityBlocks($stream, blocks, widgets);
       syncReasoningLabelAnimator($msgRow, renderOptions.streaming === true);
       $stream.css('display', 'flex');
       setExpandedThoughtIndices($msgRow, expandedThoughts);
@@ -6665,6 +6700,11 @@ export function createMessagesUi(context, dependencies) {
 
       if (segment && segment.type === 'browser_portal') {
         pushBlock(segment.key || `browser-portal-${segmentIndex}`, segment.html);
+        continue;
+      }
+
+      if (segment && segment.type === 'widget') {
+        pushWidget(segment);
         continue;
       }
 
@@ -6760,7 +6800,7 @@ export function createMessagesUi(context, dependencies) {
     pushSharedFilesBlock();
 
     $bubble.empty();
-    applyActivityBlocks($stream, blocks);
+    applyActivityBlocks($stream, blocks, widgets);
     syncReasoningLabelAnimator($msgRow, renderOptions.streaming === true);
     $stream.css('display', 'flex');
     setExpandedThoughtIndices($msgRow, expandedThoughts);
@@ -7741,7 +7781,10 @@ export function createMessagesUi(context, dependencies) {
     updateAssistantHeader($row, message);
 
     if (segments.length) {
-      $row.find('.msg-bubble').attr('data-raw', text);
+      const $bubble = $row.find('.msg-bubble').attr('data-raw', text);
+      if (segments.some(widgetFromSegment)) {
+        $bubble.attr('data-copy', copyableTimelineText(segments));
+      }
       renderActivityTimeline($row, segments, {
         rawText: text,
         reasoningMode: message.reasoning_mode === true,

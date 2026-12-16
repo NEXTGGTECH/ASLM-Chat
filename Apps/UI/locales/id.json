@@ -168,6 +168,10 @@
     "apiKeyHint": "Hanya diperlukan untuk endpoint yang diamankan",
     "model": "Model AI",
     "modelsLoadOnDemand": "Model dimuat sesuai permintaan",
+    "ollamaModelsDownloadHint": "Untuk mengunduh model, buka \"Unduhan\" di ASLM, lalu pilih \"ASLM Chat - Ollama\" atau \"ASLM Chat - Ollama (HF)\"",
+    "ollamaModelsPathHint": "Jika Anda sudah mengunduh model Ollama di luar ASLM, buka \"Pengaturan -> ASLM Chat -> Mesin\" dan pilih foldernya pada opsi \"Gunakan jalur model Ollama khusus\"",
+    "ollamaNoModels": "Tidak ada model Ollama yang ditemukan",
+    "ollamaUnavailable": "Daftar model Ollama tidak dapat dimuat",
     "visionModel": "Model visi",
     "preset": "Prasetel",
     "default": "Bawaan",
@@ -221,6 +225,7 @@
     "extraHigh": "Sangat Tinggi"
   },
   "messages": {
+    "widgetReset": "Atur ulang parameter",
     "branch": "Buat cabang dari sini",
     "editMessage": "Edit pesan",
     "editTitle": "Edit pesan",
@@ -400,6 +405,9 @@
     "numa": {
       "label": "NUMA",
       "note": "Penempatan memori aware NUMA"
+    },
+    "load_only_on_cpu": {
+      "label": "Muat hanya di CPU"
     },
     "num_batch": {
       "label": "Ukuran Batch",

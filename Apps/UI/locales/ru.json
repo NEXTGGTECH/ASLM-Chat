@@ -184,6 +184,10 @@
     "apiKeyHint": "Требуется только для защищённых конечных точек",
     "model": "Модель",
     "modelsLoadOnDemand": "Модели загружаются по запросу",
+    "ollamaModelsDownloadHint": "Чтобы скачать модель, откройте \"Загрузки\" в ASLM и выберите \"ASLM Chat - Ollama\" или \"ASLM Chat - Ollama (HF)\"",
+    "ollamaModelsPathHint": "Если модели Ollama уже скачаны вне ASLM, откройте \"Настройки -> ASLM Chat -> Движки\" и укажите папку в поле \"Использовать собственный путь к моделям Ollama\"",
+    "ollamaNoModels": "Модели Ollama не найдены",
+    "ollamaUnavailable": "Не удалось загрузить список моделей Ollama",
     "visionModel": "Модель зрения",
     "preset": "Шаблон",
     "default": "По умолчанию",
@@ -237,6 +241,7 @@
     "extraHigh": "Очень высокий"
   },
   "messages": {
+    "widgetReset": "Сбросить параметры",
     "branch": "Создать ветку отсюда",
     "editMessage": "Перезаписать сообщение",
     "editTitle": "Перезаписать сообщение",
@@ -416,6 +421,9 @@
     "numa": {
       "label": "NUMA",
       "note": "Размещение памяти с учётом NUMA"
+    },
+    "load_only_on_cpu": {
+      "label": "Загружать только на CPU"
     },
     "num_batch": {
       "label": "Размер пакета",

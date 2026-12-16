@@ -184,6 +184,10 @@
     "apiKeyHint": "Потрібен лише для захищених кінцевих точок",
     "model": "Модель",
     "modelsLoadOnDemand": "Моделі завантажуються за запитом",
+    "ollamaModelsDownloadHint": "Щоб завантажити модель, відкрийте \"Завантаження\" в ASLM і виберіть \"ASLM Chat - Ollama\" або \"ASLM Chat - Ollama (HF)\"",
+    "ollamaModelsPathHint": "Якщо моделі Ollama вже завантажені поза ASLM, відкрийте \"Налаштування -> ASLM Chat -> Рушії\" і вкажіть папку в полі \"Використовувати власний шлях до моделей Ollama\"",
+    "ollamaNoModels": "Моделі Ollama не знайдено",
+    "ollamaUnavailable": "Не вдалося завантажити список моделей Ollama",
     "visionModel": "Модель зору",
     "preset": "Шаблон",
     "default": "Типовий",
@@ -237,6 +241,7 @@
     "extraHigh": "Найвища"
   },
   "messages": {
+    "widgetReset": "Скинути параметри",
     "branch": "Створити гілку звідси",
     "editMessage": "Редагувати повідомлення",
     "editTitle": "Редагувати повідомлення",
@@ -416,6 +421,9 @@
     "numa": {
       "label": "NUMA",
       "note": "Розміщення пам'яті з урахуванням NUMA"
+    },
+    "load_only_on_cpu": {
+      "label": "Завантажувати лише на CPU"
     },
     "num_batch": {
       "label": "Розмір пакета",

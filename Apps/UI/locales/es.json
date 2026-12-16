@@ -184,6 +184,10 @@
     "apiKeyHint": "Solo necesaria para puntos de conexión seguros",
     "model": "Modelo",
     "modelsLoadOnDemand": "Los modelos se cargan bajo demanda",
+    "ollamaModelsDownloadHint": "Para descargar un modelo, abre \"Descargas\" en ASLM y selecciona \"ASLM Chat - Ollama\" o \"ASLM Chat - Ollama (HF)\"",
+    "ollamaModelsPathHint": "Si ya descargaste modelos de Ollama fuera de ASLM, abre \"Configuración -> ASLM Chat -> Motores\" e indica la carpeta en \"Usar una ruta de modelos de Ollama personalizada\"",
+    "ollamaNoModels": "No se encontraron modelos de Ollama",
+    "ollamaUnavailable": "No se pudo cargar la lista de modelos de Ollama",
     "visionModel": "Modelo de visión",
     "preset": "Preajuste",
     "default": "Predeterminado",
@@ -237,6 +241,7 @@
     "extraHigh": "Muy alto"
   },
   "messages": {
+    "widgetReset": "Restablecer parámetros",
     "branch": "Crear una rama desde aquí",
     "editMessage": "Editar mensaje",
     "editTitle": "Editar mensaje",
@@ -416,6 +421,9 @@
     "numa": {
       "label": "NUMA",
       "note": "Ubicación de memoria consciente de NUMA"
+    },
+    "load_only_on_cpu": {
+      "label": "Cargar solo en la CPU"
     },
     "num_batch": {
       "label": "Tamaño de lote",

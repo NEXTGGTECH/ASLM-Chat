@@ -176,6 +176,10 @@
     "apiKeyHint": "केवल सुरक्षित एंडपॉइंट के लिए आवश्यक",
     "model": "मॉडल",
     "modelsLoadOnDemand": "मॉडल आवश्यकता पर लोड होते हैं",
+    "ollamaModelsDownloadHint": "मॉडल डाउनलोड करने के लिए ASLM में \"डाउनलोड\" खोलें और \"ASLM Chat - Ollama\" या \"ASLM Chat - Ollama (HF)\" चुनें",
+    "ollamaModelsPathHint": "अगर आपने Ollama मॉडल ASLM के बाहर डाउनलोड किए हैं, तो \"सेटिंग्स -> ASLM Chat -> इंजन\" खोलें और \"कस्टम Ollama मॉडल पथ का उपयोग करें\" फ़ील्ड में फ़ोल्डर चुनें",
+    "ollamaNoModels": "Ollama का कोई मॉडल नहीं मिला",
+    "ollamaUnavailable": "Ollama मॉडलों की सूची लोड नहीं हो सकी",
     "visionModel": "विज़न मॉडल",
     "preset": "प्रीसेट",
     "default": "डिफ़ॉल्ट",
@@ -229,6 +233,7 @@
     "extraHigh": "अत्यधिक उच्च"
   },
   "messages": {
+    "widgetReset": "पैरामीटर रीसेट करें",
     "branch": "यहाँ से शाखा बनाएँ",
     "editMessage": "संदेश संपादित करें",
     "editTitle": "संदेश संपादित करें",
@@ -408,6 +413,9 @@
     "numa": {
       "label": "NUMA",
       "note": "NUMA-जागरूक मेमोरी प्लेसमेंट"
+    },
+    "load_only_on_cpu": {
+      "label": "केवल CPU पर लोड करें"
     },
     "num_batch": {
       "label": "बैच आकार",

@@ -168,6 +168,10 @@
     "apiKeyHint": "僅在需要安全端點時才需要",
     "model": "模型",
     "modelsLoadOnDemand": "模型隨需載入",
+    "ollamaModelsDownloadHint": "若要下載模型，請在 ASLM 中開啟\"下載\"，然後選擇\"ASLM Chat - Ollama\"或\"ASLM Chat - Ollama (HF)\"",
+    "ollamaModelsPathHint": "如果已在 ASLM 之外下載 Ollama 模型，請開啟\"設定 -> ASLM Chat -> 引擎\"，在\"使用自訂 Ollama 模型路徑\"中指定資料夾",
+    "ollamaNoModels": "找不到 Ollama 模型",
+    "ollamaUnavailable": "無法載入 Ollama 模型清單",
     "visionModel": "視覺模型",
     "preset": "預設組",
     "default": "預設",
@@ -221,6 +225,7 @@
     "extraHigh": "極高"
   },
   "messages": {
+    "widgetReset": "重設參數",
     "branch": "從這裡建立分支",
     "editMessage": "編輯訊息",
     "editTitle": "編輯訊息",
@@ -400,6 +405,9 @@
     "numa": {
       "label": "NUMA",
       "note": "NUMA 感知的記憶體配置"
+    },
+    "load_only_on_cpu": {
+      "label": "僅使用 CPU 載入"
     },
     "num_batch": {
       "label": "批次大小",

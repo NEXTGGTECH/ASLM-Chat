@@ -48,6 +48,7 @@ export function createAppContext() {
     $engineApiKeyInput: $('#engineApiKeyInput'),
     $engineApiKeyStatus: $('#engineApiKeyStatus'),
     $modelSelector: $('#modelSelector'),
+    $ollamaModelsHint: $('#ollamaModelsHint'),
     $presetGroup: $('#ollamaPresetGroup'),
     $presetSelector: $('#ollamaPresetSelector'),
     $presetCreateBtn: $('#ollamaPresetCreateBtn'),
@@ -84,13 +85,6 @@ export function createAppContext() {
   };
 
   const runtimeSettings = parseJsonScript('runtimeSettingsData') || {};
-  const defaultAllToolServers = parseJsonScript('availableToolServersData') || [];
-  const defaultAvailableToolServers = defaultAllToolServers.filter(function filterBundled(server) {
-    return !server || !server.user_mcp;
-  });
-  const defaultUserMcpToolServers = defaultAllToolServers.filter(function filterUserMcp(server) {
-    return server && server.user_mcp;
-  });
   const uiIconPaths = parseJsonScript('uiIconPathsData') || {};
 
   const icons = {
@@ -177,9 +171,8 @@ export function createAppContext() {
     icons,
     state: {
       runtimeSettings,
-      defaultAvailableToolServers,
-      availableToolServers: Array.isArray(defaultAvailableToolServers) ? defaultAvailableToolServers.slice() : [],
-      userMcpToolServers: Array.isArray(defaultUserMcpToolServers) ? defaultUserMcpToolServers.slice() : [],
+      availableToolServers: [],
+      userMcpToolServers: [],
       selectedToolServerIds: new Set(),
       deepResearchEnabled: false,
       currentChatId: null,

@@ -13,6 +13,8 @@ export function createEngineManager(context, dependencies) {
   const { attachmentsUi, parametersUi } = dependencies;
   const { dom, state } = context;
   const LAST_MODEL_STORAGE_KEY = 'aslm.lastModelByEngine';
+  let pendingPresetSync = null;
+  let presetSyncRequest = Promise.resolve();
 
   // Last-model persistence helpers.
   // Read the serialized map of last selected models by engine.
@@ -242,6 +244,7 @@ export function createEngineManager(context, dependencies) {
 
   // Reset all model-dependent UI state to a neutral placeholder.
   function resetModelUiState(message) {
+    dom.$ollamaModelsHint.prop('hidden', true);
     parametersUi.showModelPlaceholder(message || 'Models load on demand');
     state.currentModelInfo = null;
     resetPresetUi();
@@ -251,7 +254,7 @@ export function createEngineManager(context, dependencies) {
     state.fileState.supported = false;
     resetThinkState();
     state.toolState.supported = false;
-    parametersUi.updateAvailableToolServers(state.defaultAvailableToolServers);
+    parametersUi.updateAvailableToolServers([], { complete: false });
     attachmentsUi.updateAttachmentControls();
     parametersUi.updateThinkControls();
     parametersUi.renderToolControls();
@@ -361,7 +364,14 @@ export function createEngineManager(context, dependencies) {
 
 
   // Model list rendering.
-  // Rebuild the model selector and return the chosen model value.
+  // Explain a failed Ollama probe while keeping the generic placeholder for other engines.
+  function modelListErrorMessage(engine) {
+    return engine === 'ollama-service'
+      ? t('settings.ollamaUnavailable', null, 'Could not load Ollama models')
+      : 'No models available';
+  }
+
+  // Rebuild the model selector from a successful model list and return the chosen value.
   function renderModelOptions(models, preferredModel) {
     const uniqueModels = normalizeModelNames(models);
     const fallbackModel = uniqueModels[0] || '';
@@ -370,13 +380,16 @@ export function createEngineManager(context, dependencies) {
       ? preferredModel
       : (uniqueModels.includes(rememberedModel) ? rememberedModel : fallbackModel);
 
-    dom.$modelSelector.empty();
-
+    const showHint = getActiveEngine() === 'ollama-service' && uniqueModels.length === 0;
+    dom.$ollamaModelsHint.prop('hidden', !showHint);
     if (!uniqueModels.length) {
-      dom.$modelSelector.append('<option value="">No models available</option>');
+      parametersUi.showModelPlaceholder(showHint
+        ? t('settings.ollamaNoModels', null, 'No Ollama models found')
+        : 'No models available');
       return '';
     }
 
+    dom.$modelSelector.empty();
     uniqueModels.forEach(function appendModel(modelName) {
       const $option = $('<option>').val(modelName).text(modelName);
       if (modelName === selectedModel) {
@@ -388,26 +401,11 @@ export function createEngineManager(context, dependencies) {
     return selectedModel;
   }
 
-  // Fetch the model list for one engine, including Ollama warm-up retry.
+  // Fetch one model list. The backend retries Ollama while its runtime starts.
   async function fetchModelsForEngine(engine, fetchOptions) {
-    const forceRefresh = Boolean(fetchOptions && fetchOptions.refresh);
-    const refreshSuffix = forceRefresh ? '&refresh=1' : '';
-
-    // Perform one raw /api/models request.
-    async function runFetch() {
-      const data = await getJson(`/api/models/?engine=${encodeURIComponent(engine)}${refreshSuffix}`);
-      return data.models || [];
-    }
-
-    const models = await runFetch();
-    if (models.length > 0 || normalizeEngineValue(engine) !== 'ollama-service') {
-      return models;
-    }
-
-    await new Promise(function waitForWarmup(resolve) {
-      window.setTimeout(resolve, 1200);
-    });
-    return runFetch();
+    const refreshSuffix = fetchOptions?.refresh ? '&refresh=1' : '';
+    const data = await getJson(`/api/models/?engine=${encodeURIComponent(engine)}${refreshSuffix}`);
+    return data.models;
   }
 
   // Ensure the active engine has a rendered model list and loaded model info.
@@ -422,8 +420,13 @@ export function createEngineManager(context, dependencies) {
       return selectedModel;
     }
 
+    const selectionVersion = state.engineSelectionVersion;
     resetModelUiState('Loading models...');
     const models = await fetchModelsForEngine(engine);
+    if (selectionVersion !== state.engineSelectionVersion) {
+      return '';
+    }
+
     state.modelsCache[engine] = models;
     const selectedModel = renderModelOptions(models, preferredModel);
     await loadModelInfo(selectedModel);
@@ -488,11 +491,16 @@ export function createEngineManager(context, dependencies) {
             preferredModel: settingsOptions.preferredModel || ''
           });
         } catch (error) {
+          if (selectionVersion !== state.engineSelectionVersion) {
+            return;
+          }
           console.error('Failed to load models after engine initialization:', error);
-          resetModelUiState('No models available');
+          resetModelUiState(modelListErrorMessage(normalizedEngine));
         }
       }
-      syncModelsRefresh();
+      if (selectionVersion === state.engineSelectionVersion) {
+        syncModelsRefresh();
+      }
       return;
     }
 
@@ -515,13 +523,21 @@ export function createEngineManager(context, dependencies) {
             preferredModel: settingsOptions.preferredModel || ''
           });
         } catch (error) {
+          if (selectionVersion !== state.engineSelectionVersion) {
+            return;
+          }
           console.error('Failed to load models after engine switch:', error);
-          resetModelUiState('No models available');
+          resetModelUiState(modelListErrorMessage(normalizedEngine));
         }
       }
 
-      syncModelsRefresh();
+      if (selectionVersion === state.engineSelectionVersion) {
+        syncModelsRefresh();
+      }
     } catch (error) {
+      if (selectionVersion !== state.engineSelectionVersion) {
+        return;
+      }
       state.activeEngine = previousEngine;
       state.runtimeSettings['llm-engine'] = previousEngine;
       dom.$body.data('llm-engine', previousEngine);
@@ -563,7 +579,8 @@ export function createEngineManager(context, dependencies) {
 
       const shouldRerender = !hadRenderedOptions
         || !areModelListsEqual(previousModels, refreshedModels)
-        || (previousSelectedModel && !refreshedModels.includes(previousSelectedModel));
+        || (previousSelectedModel && !refreshedModels.includes(previousSelectedModel))
+        || (engine === 'ollama-service' && refreshedModels.length === 0 && dom.$ollamaModelsHint.prop('hidden'));
 
       if (!shouldRerender) {
         return;
@@ -573,6 +590,17 @@ export function createEngineManager(context, dependencies) {
       if (selectedModel !== previousSelectedModel) {
         await loadModelInfo(selectedModel);
       }
+    } catch (error) {
+      if (refreshVersion === state.engineSelectionVersion && engine === 'ollama-service') {
+        dom.$ollamaModelsHint.prop('hidden', true);
+        if (previousModels.length === 0) {
+          const message = modelListErrorMessage(engine);
+          if (dom.$modelSelector.children('option').text() !== message) {
+            parametersUi.showModelPlaceholder(message);
+          }
+        }
+      }
+      throw error;
     } finally {
       state.modelsRefreshInFlight = false;
 
@@ -594,38 +622,48 @@ export function createEngineManager(context, dependencies) {
     return optionsPayload;
   }
 
-  // Sync the current option values into the active preset.
-  async function syncActivePreset() {
-    const adapter = getEngineAdapter(getActiveEngine());
-    if (!adapter.presetApiBase) {
-      return;
-    }
-
-    const modelName = getSelectedModelName();
-    if (!modelName) {
-      return;
-    }
-
-    const payload = await postJson(`${adapter.presetApiBase}/sync/`, {
-      model: modelName,
-      config: buildActivePresetConfigPayload()
-    });
-    applyPresetState(payload);
-  }
-
-  // Debounce preset sync calls while the user edits controls.
-  function schedulePresetSync() {
-    const adapter = getEngineAdapter(getActiveEngine());
-    if (!adapter.supportsPresets) {
-      return;
-    }
-
+  // Save the captured controls before a preset action can change the active record.
+  function flushPresetSync() {
     window.clearTimeout(state.presetSyncTimer);
-    state.presetSyncTimer = window.setTimeout(function syncLater() {
-      syncActivePreset().catch(function onSyncError(error) {
+    const pending = pendingPresetSync;
+    pendingPresetSync = null;
+    if (pending) {
+      presetSyncRequest = presetSyncRequest.then(async function savePreset() {
+        const payload = await postJson(`${pending.apiBase}/sync/`, { model: pending.model, config: pending.config });
+        if (getActiveEngine() === pending.engine && getSelectedModelName() === pending.model
+          && state.modelInfoRequestVersion === pending.modelInfoVersion
+          && dom.$presetSelector.val() === state.presetState.activePresetId) {
+          applyPresetState(payload);
+        }
+      }).catch(function onSyncError(error) {
         console.error('Failed to sync preset:', error);
       });
-    }, 220);
+    }
+    return presetSyncRequest;
+  }
+
+  // Debounce edits to the same selection and preserve edits when the user switches models.
+  function schedulePresetSync() {
+    const engine = getActiveEngine();
+    const adapter = getEngineAdapter(engine);
+    const model = getSelectedModelName();
+    if (!adapter.presetApiBase || !model || model !== state.presetState.model || engine !== state.presetState.engine
+      || dom.$presetSelector.val() !== state.presetState.activePresetId) {
+      return;
+    }
+
+    if (pendingPresetSync && (pendingPresetSync.model !== model || pendingPresetSync.engine !== engine)) {
+      flushPresetSync();
+    }
+    pendingPresetSync = {
+      engine,
+      model,
+      modelInfoVersion: state.modelInfoRequestVersion,
+      apiBase: adapter.presetApiBase,
+      config: buildActivePresetConfigPayload()
+    };
+    window.clearTimeout(state.presetSyncTimer);
+    state.presetSyncTimer = window.setTimeout(flushPresetSync, 220);
   }
 
 
@@ -637,6 +675,12 @@ export function createEngineManager(context, dependencies) {
     const selectionVersion = state.engineSelectionVersion;
     const requestVersion = ++state.modelInfoRequestVersion;
 
+    if (state.currentModelInfo?.model !== model || state.currentModelInfo?.engine !== requestedEngine
+      || state.currentModelInfoEndpoint !== requestedEndpoint) {
+      state.toolState.supported = false;
+      parametersUi.updateAvailableToolServers([], { complete: false });
+    }
+
     if (!model) {
       state.currentModelInfo = null;
       resetPresetUi();
@@ -646,8 +690,7 @@ export function createEngineManager(context, dependencies) {
       state.fileState.supported = false;
       resetThinkState();
       state.toolState.supported = false;
-      state.selectedToolServerIds = new Set();
-      parametersUi.updateAvailableToolServers(state.defaultAvailableToolServers);
+      parametersUi.updateAvailableToolServers([], { complete: false });
       attachmentsUi.updateAttachmentControls();
       parametersUi.updateThinkControls();
       parametersUi.renderToolControls();
@@ -655,7 +698,10 @@ export function createEngineManager(context, dependencies) {
     }
 
     try {
-      const data = await getJson(`/api/model_info/?engine=${encodeURIComponent(requestedEngine)}&model=${encodeURIComponent(model)}`);
+      if (pendingPresetSync && pendingPresetSync.model === model && pendingPresetSync.engine === requestedEngine) {
+        await flushPresetSync();
+      }
+      const data = await getJson(`/api/model_info/?engine=${encodeURIComponent(requestedEngine)}&model=${encodeURIComponent(model)}&include_tools=0`);
 
       if (requestVersion !== state.modelInfoRequestVersion || selectionVersion !== state.engineSelectionVersion
         || requestedEngine !== getActiveEngine() || model !== getSelectedModelName()) {
@@ -676,10 +722,13 @@ export function createEngineManager(context, dependencies) {
       );
 
       state.toolState.supported = !!data.supports_tool_calling;
-      parametersUi.updateAvailableToolServers(data.available_tool_servers || state.defaultAvailableToolServers);
-      if (!state.toolState.supported) {
-        state.selectedToolServerIds = new Set();
+      if (state.toolState.supported) {
         parametersUi.renderToolControls();
+        parametersUi.reloadAvailableToolServers().catch(function onToolCatalogError(error) {
+          console.error('Failed to load tools', error);
+        });
+      } else {
+        parametersUi.updateAvailableToolServers([]);
       }
 
       state.visionState.supported = !!data.supports_vision;
@@ -747,7 +796,7 @@ export function createEngineManager(context, dependencies) {
       resetPresetUi();
       parametersUi.resetDynamicPanels();
       parametersUi.updateVisibleDividers();
-      parametersUi.updateAvailableToolServers(state.defaultAvailableToolServers);
+      parametersUi.updateAvailableToolServers([], { complete: false });
       state.visionState.supported = false;
       state.fileState.supported = false;
       resetThinkState();
@@ -764,16 +813,21 @@ export function createEngineManager(context, dependencies) {
   // Preset actions.
   // Activate one preset for the selected model.
   async function selectPreset(presetId) {
-    const adapter = getEngineAdapter(getActiveEngine());
+    const engine = getActiveEngine();
+    const adapter = getEngineAdapter(engine);
     const modelName = getSelectedModelName();
     if (!adapter.presetApiBase || !presetId || !modelName) {
       return;
     }
 
+    await flushPresetSync();
     const payload = await postJson(`${adapter.presetApiBase}/select/`, {
       model: modelName,
       preset_id: presetId
     });
+    if (getActiveEngine() !== engine || getSelectedModelName() !== modelName) {
+      return;
+    }
     applyPresetState(payload);
     await loadModelInfo(modelName);
   }
@@ -796,6 +850,7 @@ export function createEngineManager(context, dependencies) {
       return;
     }
 
+    await flushPresetSync();
     const payload = await postJson(`${adapter.presetApiBase}/create/`, {
       model: modelName,
       name: requestedName.trim(),
@@ -851,6 +906,7 @@ export function createEngineManager(context, dependencies) {
       return;
     }
 
+    await flushPresetSync();
     const payload = await postJson(`${adapter.presetApiBase}/delete/`, {
       model: modelName,
       preset_id: activePreset.id

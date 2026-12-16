@@ -62,7 +62,7 @@
                                     <div class="composer-trailing-actions">
                                         <div class="think-level-selector" id="thinkLevelSelector" style="display:none;">
                                             <button class="think-toggle-btn" id="thinkToggleBtn" type="button" title="{% t "composer.reasoningEffort" %}" aria-haspopup="menu" aria-expanded="false">
-                                                <span class="think-toggle-label">{% t "think.instant" %}</span>
+                                                <span class="think-toggle-label select-label"><span class="select-label-text">{% t "think.instant" %}</span></span>
                                                 <svg class="think-toggle-chevron" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke-linecap="round" stroke-linejoin="round"></path></svg>
                                             </button>
                                             <div class="think-level-menu" role="menu" aria-label="{% t "composer.reasoningEffort" %}" style="display:none;">
@@ -121,7 +121,7 @@
                             </button>
                             <div class="think-level-selector" id="thinkLevelSelectorConv" style="display:none;">
                                 <button class="think-toggle-btn" id="thinkToggleBtnConv" type="button" title="{% t "composer.reasoningEffort" %}" aria-haspopup="menu" aria-expanded="false">
-                                    <span class="think-toggle-label">{% t "think.instant" %}</span>
+                                    <span class="think-toggle-label select-label"><span class="select-label-text">{% t "think.instant" %}</span></span>
                                     <svg class="think-toggle-chevron" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke-linecap="round" stroke-linejoin="round"></path></svg>
                                 </button>
                                 <div class="think-level-menu" role="menu" aria-label="{% t "composer.reasoningEffort" %}" style="display:none;">
@@ -223,6 +223,10 @@
                                 <option value="">{% t "settings.modelsLoadOnDemand" %}</option>
                             {% endif %}
                         </select>
+                    </div>
+                    <div class="ollama-models-hint" id="ollamaModelsHint" hidden>
+                        <p>{% t "settings.ollamaModelsDownloadHint" %}</p>
+                        <p>{% t "settings.ollamaModelsPathHint" %}</p>
                     </div>
                 </div>
                 <div class="setting-group" id="ollamaPresetGroup" style="display:none;">
@@ -372,6 +376,5 @@
 {# Boot payloads for the main chat client. #}
 {{ runtime_settings|json_script:"runtimeSettingsData" }}
 {{ engine_options|json_script:"engineOptionsData" }}
-{{ available_tool_servers|json_script:"availableToolServersData" }}
 <script type="module" src="{% static 'js/main/main.js' %}"></script>
 {% endblock %}

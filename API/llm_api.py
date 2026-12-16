@@ -68,11 +68,11 @@ def _get_engine_module(engine: str | None) -> ModuleType:
 
 
 # Prepare the engine runtime and return the list of models exposed by the selected engine.
-def get_models(engine: str | None) -> Any:
+def get_models(engine: str | None, **kwargs: Any) -> Any:
     prepare_runtime(engine)
     module = _get_engine_module(engine)
     if hasattr(module, "get_models"):
-        return module.get_models()
+        return module.get_models(**kwargs)
 
     raise NotImplementedError(f"Engine {engine} does not implement get_models")
 
@@ -208,6 +208,7 @@ def generate_chat_title(
             except (TypeError, ValueError):
                 context_limit = CHAT_TITLE_CONTEXT_LIMIT
             options = {"num_ctx": context_limit, "num_predict": output_limit}
+            options.update(model_info.get("ollama_placement_options", {}))
         elif canonical_engine == "lms":
             options = {"maxTokens": output_limit}
         elif canonical_engine == "google-genai":

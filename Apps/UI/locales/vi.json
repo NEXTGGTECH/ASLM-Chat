@@ -168,6 +168,10 @@
     "apiKeyHint": "Chỉ cần cho các endpoint được bảo mật",
     "model": "Mô hình",
     "modelsLoadOnDemand": "Mô hình tải theo yêu cầu",
+    "ollamaModelsDownloadHint": "Để tải một mô hình, hãy mở mục \"Tải xuống\" trong ASLM và chọn \"ASLM Chat - Ollama\" hoặc \"ASLM Chat - Ollama (HF)\"",
+    "ollamaModelsPathHint": "Nếu bạn đã tải mô hình Ollama bên ngoài ASLM, hãy mở \"Cài đặt -> ASLM Chat -> Công cụ\" và chọn thư mục trong mục \"Sử dụng đường dẫn mô hình Ollama tùy chỉnh\"",
+    "ollamaNoModels": "Không tìm thấy mô hình Ollama",
+    "ollamaUnavailable": "Không tải được danh sách mô hình Ollama",
     "visionModel": "Mô hình thị giác",
     "preset": "Cấu hình sẵn",
     "default": "Mặc định",
@@ -221,6 +225,7 @@
     "extraHigh": "Rất cao"
   },
   "messages": {
+    "widgetReset": "Đặt lại tham số",
     "branch": "Tạo nhánh từ đây",
     "editMessage": "Chỉnh sửa tin nhắn",
     "editTitle": "Chỉnh sửa tin nhắn",
@@ -400,6 +405,9 @@
     "numa": {
       "label": "NUMA",
       "note": "Bố trí bộ nhớ nhận biết NUMA"
+    },
+    "load_only_on_cpu": {
+      "label": "Chỉ dùng CPU để nạp mô hình"
     },
     "num_batch": {
       "label": "Kích thước batch",

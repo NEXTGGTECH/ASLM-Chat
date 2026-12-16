@@ -300,10 +300,10 @@ class ChatApiTests(ToolRegistryTestMixin, TestCase):
             content_type="application/json",
         )
 
-        # Assert: the tool server reaches generate and is persisted on the chat.
+        # Assert: both tools reach generation, and the selected server is persisted on the chat.
         self.assertEqual(response.status_code, 200)
         self.assertEqual(b''.join(response.streaming_content), b'Done')
-        self.assertEqual(mock_generate.call_args.kwargs["tool_server_ids"], ["time_suite"])
+        self.assertEqual(mock_generate.call_args.kwargs["tool_server_ids"], [tool_registry.WIDGET_SERVER_ID, "time_suite"])
         self.assertEqual(mock_generate.call_args.kwargs["tool_context"]["engine"], "ollama-service")
         self.assertEqual(Chat.objects.first().active_tool_slug, '["time_suite"]')
 

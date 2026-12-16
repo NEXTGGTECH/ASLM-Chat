@@ -60,39 +60,16 @@ class StaticCacheVersionTests(SimpleTestCase):
 
 # Cover the main page: the configured engine, the local tool servers and the versioned static assets.
 class MainViewTests(ToolRegistryTestMixin, TestCase):
-    # Verify that the main page context carries the engine, the runtime settings and the local tool servers,
-    # and that the page links only versioned local static assets.
-    @patch("Apps.API.views._resolve_request_engine", return_value="ollama-service")
-    def test_main_view_includes_runtime_settings_and_local_servers(self, _mock_engine):
-        # Arrange: one local tool server.
-        self.write_server(
-            'time_suite',
-            '''
-            MCP_SERVER = {"id": "time_suite", "name": "Time Suite", "description": "Time helpers"}
-            TOOLS = [{"id": "time_now", "name": "Current Time", "parameters": {"type": "object", "properties": {}}}]
-            def call_tool(tool_id, arguments, context=None):
-                return "ok"
-            ''',
-        )
-
-        # Act
+    # Verify that the main page renders its runtime settings without starting MCP discovery.
+    @patch("API.mcp.list_server_catalog", side_effect=AssertionError("Page rendering must not discover tools"))
+    def test_main_view_renders_without_discovering_tools(self, list_servers_mock):
         response = self.client.get(reverse("main"))
 
-        # Assert: the context holds the engine and the tool server.
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.context["models"], [])
         self.assertEqual(response.context["llm_engine"], "ollama-service")
         self.assertIn("runtime_settings", response.context)
-        self.assertEqual(
-            response.context["available_tool_servers"],
-            [{
-                "id": "time_suite",
-                "name": "Time Suite",
-                "description": "Time helpers",
-                "tool_count": 1,
-                "tools": [{"id": "time_now", "name": "Current Time", "description": ""}],
-            }],
-        )
+        list_servers_mock.assert_not_called()
 
         # Assert: the markup has the import map, versioned static URLs without a doubled version, and no CDN
         # or account links.

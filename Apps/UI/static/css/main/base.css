@@ -66,7 +66,7 @@
   --c-text-muted: rgba(235, 235, 245, 0.6);
 
   --c-border: #38383a;
-  --c-border-strong: var(--c-gray-4);
+  --c-border-strong: var(--c-border);
   --c-link: #0984ff;
   --c-overlay-blue: rgba(10, 132, 255, 0.12);
   --c-overlay-blue-strong: rgba(10, 132, 255, 0.16);

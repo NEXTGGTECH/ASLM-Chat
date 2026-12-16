@@ -11,14 +11,18 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from camoufox import DefaultAddons
-from camoufox.async_api import AsyncCamoufox
+from camoucat import AsyncCamoucat, DefaultAddons
 from mcp.types import TextContent
 from playwright.async_api import Browser, BrowserContext, Page
 
-# This server's folder and the path of the sibling config module.
+# This server's folder and the project root used to load shared browser provisioning.
 SERVER_ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = SERVER_ROOT / "config.py"
+PROJECT_ROOT = SERVER_ROOT.parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from Settings.first_run import camoucat_executable
 
 
 # Load the sibling config module without relying on global sys.path order.
@@ -46,13 +50,13 @@ MAX_ELEMENTS = _config.MAX_ELEMENTS
 MAX_MAIN_INTERACTIVE = _config.MAX_MAIN_INTERACTIVE
 
 
-# Build deterministic Camoufox launch settings. The bundled uBlock addon is
-# optional and can be left half-extracted by an interrupted download.
-def _camoufox_launch_options() -> dict[str, Any]:
+# Preserve the agent's window settings and skip the optional uBlock and telemetry features.
+def _camoucat_launch_options() -> dict[str, Any]:
     return {
         "headless": BROWSER_HEADLESS,
         "window": (BROWSER_WIDTH, BROWSER_HEIGHT),
         "exclude_addons": [DefaultAddons.UBO],
+        "telemetry": False,
     }
 
 
@@ -166,7 +170,7 @@ async def run_in_browser_loop(
         raise
 
 
-# On Windows, patch the destructors of asyncio transports at import time: Playwright/Camoufox may leave
+# On Windows, patch the destructors of asyncio transports at import time: Playwright/Camoucat may leave
 # subprocess transports pending on shutdown, and guarding their destructors keeps tool calls from emitting
 # false crash traces.
 if sys.platform.startswith("win"):
@@ -1128,13 +1132,13 @@ def last_known_url() -> str:
     return ""
 
 
-# Store the shared Camoufox/Playwright session used by MCP browser tools.
+# Store the shared Camoucat/Playwright session used by MCP browser tools.
 class BrowserState:
     # Initialize empty browser, context, page, and tool context handles.
     def __init__(self):
-        # The Camoufox context manager that owns the launched browser, and the Playwright objects created
+        # The Camoucat context manager that owns the launched browser, and the Playwright objects created
         # from it; all are None until ensure_open() launches the browser.
-        self._camoufox_cm: AsyncCamoufox | None = None
+        self._camoucat_cm: AsyncCamoucat | None = None
         self.browser: Browser | None = None
         self.context: BrowserContext | None = None
         self.page: Page | None = None
@@ -1194,17 +1198,18 @@ class BrowserState:
             self.page is not None
             or self.context is not None
             or self.browser is not None
-            or self._camoufox_cm is not None
+            or self._camoucat_cm is not None
         ):
-            log.warning("Stored Camoufox page is no longer usable; relaunching browser session.")
+            log.warning("Stored Camoucat page is no longer usable; relaunching browser session.")
             await self.close()
 
-        # Launch Camoufox and open a context and page of the configured size.
-        log.info("Launching camoufox browser (Firefox stealth, headless=%s)...", BROWSER_HEADLESS)
+        # Launch Camoucat and open a context and page of the configured size.
+        log.info("Launching camoucat browser (Firefox stealth, headless=%s)...", BROWSER_HEADLESS)
 
         try:
-            self._camoufox_cm = AsyncCamoufox(**_camoufox_launch_options())
-            browser = await self._camoufox_cm.__aenter__()
+            executable = await asyncio.to_thread(camoucat_executable)
+            self._camoucat_cm = AsyncCamoucat(executable_path=executable, **_camoucat_launch_options())
+            browser = await self._camoucat_cm.__aenter__()
             self.browser = browser
 
             self.context = await browser.new_context(
@@ -1217,15 +1222,15 @@ class BrowserState:
             self.page = None
             self.context = None
             self.browser = None
-            if self._camoufox_cm is not None:
+            if self._camoucat_cm is not None:
                 try:
-                    await self._camoufox_cm.__aexit__(None, None, None)
+                    await self._camoucat_cm.__aexit__(None, None, None)
                 except Exception:
                     # Cleanup after a failed launch is best-effort; the launch error is raised below.
                     pass
-            self._camoufox_cm = None
+            self._camoucat_cm = None
             raise RuntimeError(
-                "Browser launch failed. Check that Playwright browsers and Camoufox are installed "
+                "Browser launch failed. Check that Playwright browsers and Camoucat are installed "
                 f"and that the current runtime is allowed to spawn browser subprocesses. Original error: {exc}"
             ) from exc
 
@@ -1255,21 +1260,21 @@ class BrowserState:
                 log.error(f"Dialog handling failed: {exc}")
 
         self.page.on("dialog", handle_dialog)
-        log.info("Camoufox browser ready.")
+        log.info("Camoucat browser ready.")
         return True
 
     # Close all shared browser resources and clear stored references. Page, context, browser and the
-    # Camoufox manager are closed in that order, each independently, so one failure does not skip the rest.
+    # Camoucat manager are closed in that order, each independently, so one failure does not skip the rest.
     async def close(self):
         # Detach the references first so the state is clean even if closing fails.
         page = self.page
         context = self.context
         browser = self.browser
-        camoufox_cm = self._camoufox_cm
+        camoucat_cm = self._camoucat_cm
         self.page = None
         self.context = None
         self.browser = None
-        self._camoufox_cm = None
+        self._camoucat_cm = None
 
         # Close from the innermost resource outwards.
         if page:
@@ -1291,9 +1296,9 @@ class BrowserState:
             except Exception:
                 # The browser may already be dead; shutdown must continue with the other resources.
                 pass
-        if camoufox_cm:
+        if camoucat_cm:
             try:
-                await camoufox_cm.__aexit__(None, None, None)
+                await camoucat_cm.__aexit__(None, None, None)
             except Exception:
                 # The browser may already be dead; there is nothing more to release.
                 pass

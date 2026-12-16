@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+import core.search.web_search as search_module
 from core.cards import products as products_mod
 from core.cards.products import render_products, shopping_preview
 from core.fetch.shopping.models import ShoppingProduct, ShoppingSearchResult
@@ -211,7 +212,7 @@ def _patch_search(monkeypatch, server):
         }
 
     for name in ("run_web_search", "run_web_search_plan", "run_web_search_batch"):
-        monkeypatch.setattr(server, name, fake_search)
+        monkeypatch.setattr(search_module, name, fake_search)
     monkeypatch.setattr(server, "write_search_io_event", lambda event: None)
 
 

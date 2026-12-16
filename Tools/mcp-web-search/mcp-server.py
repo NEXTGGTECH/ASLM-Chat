@@ -40,15 +40,9 @@ from core.mcp_contract import (
     coerce_search_shopping,
     prepare_search_arguments,
 )
-from core.read import run_read_page
-from core.search.web_search import run_web_search, run_web_search_batch, run_web_search_plan
 from core.search_io_logger import write_search_io_event
-from core.query.rewriter import expanded_queries, rewrite_queries
 from urllib.parse import urlparse
 
-# Wire rotating file logs (web_search.log / read_page.log / core.log / mcp_trace.log)
-# and the model IO log before anything runs, exactly like the legacy adapter.
-setup_logging()
 logger = logging.getLogger("mcp.server")
 
 # Set after the first cache eviction so it runs only once per process.
@@ -303,6 +297,8 @@ async def _rewrite_search_args(args: dict[str, Any]) -> dict[str, Any]:
         if not any(str(item).strip() for item in queries):
             return args
 
+        from core.query.rewriter import expanded_queries, rewrite_queries
+
         # A single query may be expanded into several (capped per vertical, one at high effort);
         # several queries are rewritten in place. Without a change the original args are kept.
         if len(queries) == 1:
@@ -347,6 +343,9 @@ async def _call_web_search(
     prepared = prepare_search_arguments(args, instant_mode=instant_mode)
     if not prepared.get("ok"):
         return dict(prepared.get("error_result") or {})
+
+    # Load the search pipeline only when executing a valid search.
+    from core.search.web_search import run_web_search, run_web_search_batch, run_web_search_plan
 
     # Read the queries and flags: from the compiled plan in the advanced/instant schema modes,
     # coerced from the raw arguments otherwise.
@@ -776,6 +775,7 @@ async def _call_read_page(args: dict[str, Any]) -> dict[str, Any]:
     import asyncio
 
     from core.config import load_search_config
+    from core.read import run_read_page
 
     # Parse the url argument (string, list or stringified list) and log the request.
     batch_limit = max(1, int(load_search_config().search.batch_query_limit))
@@ -838,6 +838,7 @@ async def call_tool(
     context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     args = dict(arguments or {})
+    setup_logging()
     _evict_caches_once()
     if tool_id == "web_search":
         # Collect the warnings of the original (raw) arguments so the compiled call inherits them.

@@ -18,10 +18,14 @@ import { t } from '../main/i18n.js';
 import { messageDialog } from './dialogs.js';
 import { mcpConnectionStatus, openMcpEditor } from './mcp-editor.js';
 
+// Allow discovery and compatibility to recover on separate requests after a cold start.
+const TOOL_CATALOG_RETRIES = 2;
+
 // Parameters UI.
 // Create helpers for model controls, tool selection, and option payloads.
 export function createParametersUi(context, settingsSelectUi) {
   const { dom, state, icons } = context;
+  let toolCatalogRequestVersion = 0;
 
   // Tool selection helpers.
   // Normalize one tool server id for Set usage.
@@ -29,8 +33,8 @@ export function createParametersUi(context, settingsSelectUi) {
     return String(serverId || '').trim();
   }
 
-  // Replace the available tool server list and prune invalid selections.
-  function updateAvailableToolServers(tools) {
+  // Keep saved selections until a complete catalog can confirm which tools are still available.
+  function updateAvailableToolServers(tools, { complete = true } = {}) {
     const all = (Array.isArray(tools) ? tools.slice() : []).filter(function hideResearchTool(server) {
       return normalizeToolServerId(server && server.id).toLowerCase() !== 'deep_research';
     });
@@ -50,7 +54,7 @@ export function createParametersUi(context, settingsSelectUi) {
     });
 
     Array.from(state.selectedToolServerIds).forEach(function pruneSelected(id) {
-      if (!validIds.has(id)) {
+      if (complete && !validIds.has(id)) {
         state.selectedToolServerIds.delete(id);
       }
     });
@@ -340,14 +344,50 @@ export function createParametersUi(context, settingsSelectUi) {
     });
   }
 
-  // Re-fetch the live tool server list and refresh the composer controls.
-  async function reloadAvailableToolServers() {
+  // Capture the active model and invalidate any older request, including an explicit MCP reload.
+  function beginToolCatalogRequest() {
     const engine = normalizeEngineValue(state.activeEngine || 'ollama-service');
-    const modelName = String(dom.$modelSelector.val() || '').trim();
-    const data = await getJson(
-      `/api/tools/?engine=${encodeURIComponent(engine)}&model=${encodeURIComponent(modelName)}`
-    );
-    updateAvailableToolServers(data.tool_servers || data.tools || data.servers || []);
+    const model = String(dom.$modelSelector.val() || '').trim();
+    const selectionVersion = state.engineSelectionVersion;
+    const modelVersion = state.modelInfoRequestVersion;
+    const version = ++toolCatalogRequestVersion;
+    return { engine, model, selectionVersion, modelVersion, version };
+  }
+
+  // Ignore responses for a previous selection or an earlier catalog request.
+  function isCurrentToolCatalogRequest(request) {
+    return request.version === toolCatalogRequestVersion
+      && request.selectionVersion === state.engineSelectionVersion
+      && request.modelVersion === state.modelInfoRequestVersion
+      && request.model === String(dom.$modelSelector.val() || '').trim();
+  }
+
+  // Apply the partial list immediately and retry unavailable workers while the selection is current.
+  function applyToolCatalog(data, request, retriesRemaining) {
+    if (!isCurrentToolCatalogRequest(request)) {
+      return;
+    }
+    const retryAfter = Number(data.retry_after);
+    updateAvailableToolServers(data.tool_servers || data.tools || data.servers || [], {
+      complete: !(retryAfter > 0)
+    });
+    if (retriesRemaining > 0 && retryAfter > 0) {
+      window.setTimeout(function retryToolCatalog() {
+        if (isCurrentToolCatalogRequest(request)) {
+          reloadAvailableToolServers(retriesRemaining - 1).catch(function onToolCatalogError(error) {
+            console.error('Failed to refresh tools', error);
+          });
+        }
+      }, retryAfter * 1000);
+    }
+  }
+
+  // Re-fetch the live tool catalog independently of the model settings and chat page.
+  async function reloadAvailableToolServers(retriesRemaining = TOOL_CATALOG_RETRIES) {
+    const request = beginToolCatalogRequest();
+    const query = new URLSearchParams({ engine: request.engine, model: request.model });
+    const data = await getJson('/api/tools/?' + query);
+    applyToolCatalog(data, request, retriesRemaining);
   }
 
   // Restart persistent user MCP sessions and apply the fresh server inventory.
@@ -356,15 +396,14 @@ export function createParametersUi(context, settingsSelectUi) {
       return;
     }
 
-    const engine = normalizeEngineValue(state.activeEngine || 'ollama-service');
-    const modelName = String(dom.$modelSelector.val() || '').trim();
+    const request = beginToolCatalogRequest();
     if ($button) {
       $button.prop('disabled', true).attr('aria-busy', 'true');
     }
 
     try {
-      const data = await postJson('/api/mcp_reload/', { engine, model: modelName });
-      updateAvailableToolServers(data.tool_servers || data.tools || data.servers || []);
+      const data = await postJson('/api/mcp_reload/', { engine: request.engine, model: request.model });
+      applyToolCatalog(data, request, TOOL_CATALOG_RETRIES);
     } catch (err) {
       await messageDialog(
         t('errors.generic', null, 'Something went wrong'),
@@ -1013,7 +1052,10 @@ export function createParametersUi(context, settingsSelectUi) {
           'aria-expanded': 'false'
         })
         .empty()
-        .append($('<span class="think-toggle-label">').text(t('think.instant', null, 'Instant')))
+        .append(
+          $('<span class="think-toggle-label select-label">')
+            .append($('<span class="select-label-text">').text(t('think.instant', null, 'Instant')))
+        )
         .append(
           $('<svg class="think-toggle-chevron" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">')
             .append($('<path d="M6 9l6 6 6-6" stroke-linecap="round" stroke-linejoin="round">'))
@@ -1034,7 +1076,10 @@ export function createParametersUi(context, settingsSelectUi) {
           $('<button type="button" class="think-level-btn">')
             .attr('data-value', normalizedValue)
             .attr('role', 'menuitem')
-            .append($('<span class="think-level-btn-label">').text(labelForThinkOption(normalizedValue)))
+            .append(
+              $('<span class="select-label">')
+                .append($('<span class="select-label-text">').text(labelForThinkOption(normalizedValue)))
+            )
             .append($('<span class="think-level-check" aria-hidden="true">').text('\u2713'))
         );
       });
@@ -1054,7 +1099,7 @@ export function createParametersUi(context, settingsSelectUi) {
       .find(`.think-level-btn[data-value="${normalizedValue}"]`)
       .first();
     if ($matchingButton.length) {
-      return $matchingButton.find('.think-level-btn-label').text() || $matchingButton.text().trim();
+      return $matchingButton.find('.select-label-text').text() || $matchingButton.text().trim();
     }
     return normalizedValue || t('think.instant', null, 'Instant');
   }
@@ -1091,7 +1136,7 @@ export function createParametersUi(context, settingsSelectUi) {
       $toggle.show();
       $toggle
         .toggleClass('active', selectedValue !== 'off')
-        .find('.think-toggle-label')
+        .find('.select-label-text')
         .text(selectedLabel);
       $selector.find('.think-level-btn').each(function toggleButton() {
         $(this).toggleClass('active', $(this).data('value') === selectedValue);
@@ -1101,6 +1146,12 @@ export function createParametersUi(context, settingsSelectUi) {
 
 
   // Model parameter rendering.
+  // Hide GPU controls while preserving their values for the active preset.
+  function updateOllamaGpuControls() {
+    const cpuOnly = $('#dyn_load_only_on_cpu').is(':checked');
+    $('#dyn_num_gpu, #dyn_main_gpu').closest('.setting-group').toggle(!cpuOnly);
+  }
+
   // Render all supported and experimental parameters for the active model.
   function renderModelParameters(modelInfo, defaults) {
     const data = modelInfo || {};
@@ -1118,7 +1169,8 @@ export function createParametersUi(context, settingsSelectUi) {
     const hideLocalRuntimeParams = Boolean(data.is_cloud);
 
     getSupportedParameterDefinitions(engine).forEach(function renderDefinition([key, config]) {
-      if (hideLocalRuntimeParams && config.group === 'load') {
+      if ((hideLocalRuntimeParams && config.group === 'load')
+        || (key === 'load_only_on_cpu' && data.supports_cpu_only !== true)) {
         delete remainingDefaults[key];
         return;
       }
@@ -1186,6 +1238,9 @@ export function createParametersUi(context, settingsSelectUi) {
       }
     });
 
+    if (engine === 'ollama-service') {
+      updateOllamaGpuControls();
+    }
     updateVisibleDividers();
   }
 
@@ -1288,6 +1343,12 @@ export function createParametersUi(context, settingsSelectUi) {
   function collectOptionsPayload() {
     let payload = collectParameterPayload('#dynamicParameters .dyn-param');
     const adapter = getEngineAdapter(state.activeEngine);
+    const selectedModel = String(dom.$modelSelector.val() || '').trim();
+    if (payload.load_only_on_cpu !== undefined && state.currentModelInfo?.model !== selectedModel) {
+      delete payload.load_only_on_cpu;
+      delete payload.num_gpu;
+      delete payload.main_gpu;
+    }
 
     if (
       state.thinkState.supported
@@ -1436,6 +1497,7 @@ export function createParametersUi(context, settingsSelectUi) {
     showModelPlaceholder,
     toggleOptionalParameter,
     updateAvailableToolServers,
+    updateOllamaGpuControls,
     updateThinkControls,
     updateVisibleDividers
   };

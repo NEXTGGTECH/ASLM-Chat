@@ -53,14 +53,13 @@ from Apps.API.views import (
     _build_uploaded_file_context_entry,
     _chat_is_first_user_turn,
     _clear_model_metadata_caches,
-    _clear_tool_server_cache,
     _command_directives_for_mode,
     _compose_system_prompt,
     _decode_base64_payload,
     _extract_uploaded_file_ids_from_message,
     _get_active_engine,
     _get_message_attachments,
-    _list_tool_servers_cached,
+    _list_tool_catalog,
     _load_models_for_engine,
     _load_model_upload_manifests,
     _message_has_context_compression_summary,
@@ -83,6 +82,7 @@ from Apps.API.views import (
     _sync_runtime_model_metadata,
     _upload_manifest_file_ids,
     _validate_tool_server_support,
+    _with_ollama_placement,
 )
 from Apps.Data.ollama_presets import (
     activate_ollama_preset,
@@ -146,6 +146,7 @@ from Settings import skills as skills_config
 from Tools.deep_research import control as deep_research_control
 from Tools.deep_research import export as research_export
 from Tools.deep_research import service as deep_research_service
+from Tools.generative_ui import SERVER_ID as WIDGET_SERVER_ID, WIDGET_INSTRUCTIONS, widget_text
 
 logger = logging.getLogger(__name__)
 
@@ -626,7 +627,7 @@ FAVICON_ROOT_FALLBACKS = (
 )
 
 
-# Build the template context shared by the chat pages: engine, supported engines, tool servers, chats,
+# Build the template context shared by the chat pages: engine, supported engines, chats,
 # cache version and the host theme and locale values.
 def _build_base_context() -> dict[str, Any]:
     runtime_settings = settings.get_runtime_engine_settings()
@@ -636,7 +637,6 @@ def _build_base_context() -> dict[str, Any]:
         "models": [],
         "engine_options": settings.get_supported_engines(),
         "runtime_settings": runtime_settings,
-        "available_tool_servers": _list_tool_servers_cached(engine=engine),
         "chats": Chat.objects.all(),
         "static_cache_version": STATIC_CACHE_VERSION,
     }
@@ -813,6 +813,7 @@ def _stream_deep_research_response(
     engine: str,
     model_name: str,
     request_message: dict[str, Any] | None = None,
+    ollama_placement_options: dict[str, Any] | None = None,
     job: chat_generation.ChatJob | None = None,
 ):
     # Describe the research as a synthetic tool call so the UI renders it like any other tool card.
@@ -868,6 +869,7 @@ def _stream_deep_research_response(
                 "engine": engine,
                 "model_name": model_name,
                 "request_message": dict(request_message or {}),
+                "ollama_placement_options": ollama_placement_options or {},
             },
         )
         if not isinstance(result, dict):
@@ -1119,6 +1121,7 @@ def _stream_accepted_response(job: chat_generation.ChatJob, generate_kwargs, str
     messages.append({"role": "system", "content": job.compression["content"]})
     messages.append(generate_kwargs["messages"][-1])
     stream_args["compression_event"] = job.compression
+    stream_args["preserved_widgets"] = [entry for entry in (job.result[1] if job.result else []) if widget_text(entry)]
     generate_kwargs["messages"] = messages
     job.replace_draft()
     yield from _stream_chat_response(job.engine, generate_kwargs, generation_id, **stream_args, job=job)
@@ -1194,6 +1197,7 @@ def _prepare_chat_response(
         command_plan.tool_server_ids,
     )
     model_info_payload = _build_model_info_payload(engine, model_name, allow_fallback=True)
+    options, model_info_payload = _with_ollama_placement(engine, options, model_info_payload)
     _sync_runtime_model_metadata(
         engine,
         model_name,
@@ -1473,6 +1477,7 @@ def _prepare_chat_response(
             engine=engine,
             model_name=model_name,
             request_message=research_request_message,
+            ollama_placement_options=model_info_payload.get("ollama_placement_options"),
             job=job,
         )
         if job is not None:
@@ -1489,6 +1494,16 @@ def _prepare_chat_response(
         response["X-Deep-Research-Session-ID"] = session_id
         return response
 
+    # Offer widgets alongside selected tools unless a command restricts the available functions.
+    external_tool_context = {}
+    _apply_command_tool_context(external_tool_context, command_plan, instant_mode=instant_mode)
+    generation_tools = selected_tool_servers
+    if model_info_payload.get("supports_tool_calling") and not external_tool_context.get("allowed_tool_aliases"):
+        generation_tools = [{"id": WIDGET_SERVER_ID}, *selected_tool_servers]
+        # Keep the widget quota for this turn if context compression restarts the adapter loop.
+        external_tool_context["widget_quota_counters"] = {}
+        system_prompt = f"{system_prompt}\n\n{WIDGET_INSTRUCTIONS}".strip()
+
     # Rebuild the message history expected by the selected backend.
     llm_messages, compression_event = _build_chat_history(
         chat,
@@ -1504,12 +1519,6 @@ def _prepare_chat_response(
     )
 
     # Build the final generation payload for the adapter layer.
-    external_tool_context = {}
-    _apply_command_tool_context(
-        external_tool_context,
-        command_plan,
-        instant_mode=instant_mode,
-    )
     generate_kwargs = _build_generate_kwargs(
         engine,
         model_name,
@@ -1518,7 +1527,7 @@ def _prepare_chat_response(
         think_level_value,
         clean_options,
         str(chat.id),
-        selected_tool_servers,
+        generation_tools,
         think_param_name=str(model_info_payload.get("think_param_name", "think") or "think"),
         think_level_param_name=str(model_info_payload.get("think_level_param_name", "think_level") or "think_level"),
         sync_operation_defaults=_build_lms_sync_operation_defaults(
@@ -2336,6 +2345,7 @@ def regenerate_chat_api(request, chat_id):
         _remember_active_model(engine, model_name)
         selected_tool_servers = _resolve_tool_servers(engine, model_name, tool_server_ids)
         model_info_payload = _build_model_info_payload(engine, model_name, allow_fallback=True)
+        options, model_info_payload = _with_ollama_placement(engine, options, model_info_payload)
         _sync_runtime_model_metadata(
             engine,
             model_name,
@@ -2598,7 +2608,6 @@ def mcp_config_api(request):
 
     # Force tool servers to be rediscovered from the new configuration.
     tool_registry.reset_cache()
-    _clear_tool_server_cache()
 
     return JsonResponse({"ok": True, **saved})
 
@@ -2619,16 +2628,7 @@ def mcp_reload_api(request):
     model_name = str(payload.get("model") or "").strip() or None
 
     tool_registry.reset_cache()
-    _clear_tool_server_cache()
-    servers = _list_tool_servers_cached(engine, model_name)
-    return JsonResponse(
-        {
-            "ok": True,
-            "tool_servers": servers,
-            "servers": servers,
-            "tools": servers,
-        }
-    )
+    return JsonResponse({"ok": True, **_tool_catalog_payload(engine, model_name)})
 
 
 # Return a normalized JSON error for skills APIs.
@@ -2776,6 +2776,17 @@ def skills_path_api(request):
         return _skills_error_response(exc)
 
 
+# Serialize the tool catalog and let callers retry an incomplete worker check after its cooldown.
+def _tool_catalog_payload(engine: str, model_name: str | None) -> dict[str, Any]:
+    servers, incomplete = _list_tool_catalog(engine, model_name)
+    return {
+        "tool_servers": servers,
+        "servers": servers,
+        "tools": servers,
+        "retry_after": tool_registry.DISCOVERY_RETRY_SECONDS if incomplete else None,
+    }
+
+
 # Return locally discovered MCP-style tool servers for the requested engine/model.
 def get_tools_api(request):
     if request.method != "GET":
@@ -2785,8 +2796,7 @@ def get_tools_api(request):
     if engine_error is not None:
         return engine_error
     model_name = str(request.GET.get("model", "") or "").strip() or None
-    servers = _list_tool_servers_cached(engine, model_name)
-    return JsonResponse({"tool_servers": servers, "servers": servers, "tools": servers})
+    return JsonResponse(_tool_catalog_payload(engine, model_name))
 
 
 # Re-probe Docker availability on demand and return the fresh result.
