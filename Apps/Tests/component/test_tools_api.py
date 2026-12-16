@@ -307,7 +307,7 @@ class ToolCancellationTests(SimpleTestCase):
         ]
 
         # Record the tools and the last prompt of each provider round and replay the prepared round results.
-        def fake_stream_round(_client, _model, conversation, _kwargs, *, tools=None):
+        def fake_stream_round(_client, _model, conversation, _kwargs, *, tools=None, widget_aliases=None):
             round_tools.append(tools)
             round_prompts.append(str(conversation[-1].get("content") or ""))
             result = round_results[len(round_tools) - 1]
@@ -377,7 +377,7 @@ class ToolCancellationTests(SimpleTestCase):
         round_count = 0
 
         # Count provider rounds, fail on a second one and stream a single tool-call response.
-        def fake_stream_round(_client, _model, _conversation, _kwargs, *, tools=None):
+        def fake_stream_round(_client, _model, _conversation, _kwargs, *, tools=None, widget_aliases=None):
             nonlocal round_count
             round_count += 1
             if round_count > 1:
@@ -832,7 +832,7 @@ class InstantToolSchemaTests(SimpleTestCase):
         ]
 
         # Replay the prepared provider rounds one by one.
-        def fake_stream_round(_client, _model, _conversation, _kwargs, *, tools=None):
+        def fake_stream_round(_client, _model, _conversation, _kwargs, *, tools=None, widget_aliases=None):
             result = round_results.pop(0)
 
             # Yield nothing and return the next prepared round result as the stream value.
