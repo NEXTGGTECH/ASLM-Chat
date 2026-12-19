@@ -86,6 +86,15 @@ def _inspect_sandbox(target: tuple[str, Path, str]) -> tuple[str, int] | None:
     return container_id, int(state["Pid"])
 
 
+# Return whether a serving sandbox container (running with this module's workspace) exists. A failed
+# probe answers False because it cannot confirm that the next tool call would be served.
+def container_is_serving() -> bool:
+    try:
+        return _inspect_sandbox(get_sandbox_target()) is not None
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return False
+
+
 # Detect live work independently of the MCP worker's job registry, which can disappear on cancellation.
 def _sandbox_has_work(container_id: str, init_pid: int) -> bool:
     result = _docker("top", container_id, "-eo", "pid,ppid,stat,args")

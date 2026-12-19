@@ -1649,8 +1649,10 @@ def _run_tool_loop(
             try:
                 arguments = json.loads(fn.get("arguments", "{}"))
             except (json.JSONDecodeError, TypeError):
-                # Malformed arguments from the model are treated as an empty argument set.
-                arguments = {}
+                # Malformed JSON survives as a raw text payload so the repair layer can still
+                # unwrap it; a blank payload stays an empty argument set.
+                raw_text = str(fn.get("arguments") or "").strip()
+                arguments = {"value": raw_text} if raw_text else {}
             tool_calls.append(
                 {
                     "name": name,

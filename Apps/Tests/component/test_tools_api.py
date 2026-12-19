@@ -18,6 +18,7 @@ from API import lms as lms_api
 from API import mcp as tool_registry
 from API import ollama as ollama_api
 from API import openai as openai_api
+from Services import sandbox_lifecycle
 from Settings import settings as project_settings
 from Apps.Data.models import Chat, ChatBranch, Message, MessageAttachment, MessageAttachmentKind, MessageImage
 from Apps.API.views import _serialize_tool_call_marker
@@ -1175,6 +1176,362 @@ class ToolPreflightTests(SimpleTestCase):
         )
         self.assertEqual([call["id"] for call in transcript["tool_calls"]], ["call-1"])
         self.assertEqual(len(transcript["google_parts"]), 1)
+
+
+# Tool call repair
+
+# Cover the preflight repair of model tool calls: alias recovery, argument unwrapping and alias
+# keys, transcript matching under a recovered name, and sandbox cold-start suppression.
+class ToolCallRepairTests(SimpleTestCase):
+    # Forget sandbox cold-start suppression between tests.
+    def tearDown(self):
+        with tool_registry._sandbox_cold_lock:
+            tool_registry._sandbox_cold_deadlines.clear()
+
+    # Verify that a misnamed tool is resolved to its canonical alias, the model name is kept as
+    # raw_name for transcript matching, and alias argument keys reach the canonical property names.
+    def test_prepare_tool_call_recovers_misnamed_tool(self):
+        # Arrange: a sandbox tool without a preparer, referenced with a wrong separator and keys.
+        tool = {
+            "id": "bash",
+            "alias": "sandbox__bash",
+            "name": "Run Bash",
+            "description": "",
+            "parameters": {
+                "type": "object",
+                "properties": {"command": {"type": "string"}, "timeout_s": {"type": "integer"}},
+            },
+        }
+        lookup = {tool["alias"]: {"server": {"id": "sandbox", "external": False}, "tool": tool}}
+
+        # Act: prepare a call named "sandbox-bash" with cmd and timeout keys.
+        prepared = tool_registry.prepare_tool_call(lookup, {
+            "name": "sandbox-bash",
+            "arguments": {"cmd": "ls -la", "timeout": 5},
+        })
+
+        # Assert: the canonical alias and repaired keys are used; the model name is recorded.
+        self.assertEqual(prepared["name"], "sandbox__bash")
+        self.assertEqual(prepared["raw_name"], "sandbox-bash")
+        self.assertEqual(prepared["arguments"], {"command": "ls -la", "timeout_s": 5})
+
+    # Verify that a whole argument object arriving as one JSON string, a fenced string, or under a
+    # single wrapper key is unwrapped before the tool sees it.
+    def test_prepare_tool_call_unwraps_stringified_and_wrapped_arguments(self):
+        # Arrange: one tool definition and three malformed argument shapes.
+        tool = {
+            "id": "bash",
+            "alias": "sandbox__bash",
+            "name": "Run Bash",
+            "description": "",
+            "parameters": {"type": "object", "properties": {"command": {"type": "string"}}},
+        }
+        lookup = {tool["alias"]: {"server": {"id": "sandbox", "external": False}, "tool": tool}}
+        shapes = [
+            {"value": "{\"command\": \"pwd\"}"},
+            {"value": "```json\n{\"command\": \"pwd\"}\n```"},
+            {"arguments": {"command": "pwd"}},
+        ]
+
+        # Act and assert: every shape reaches the tool as the plain argument object.
+        for arguments in shapes:
+            prepared = tool_registry.prepare_tool_call(lookup, {"name": "sandbox__bash", "arguments": arguments})
+            self.assertEqual(prepared["arguments"], {"command": "pwd"}, str(arguments))
+
+    # Verify that a name matching several tools is left unchanged instead of guessing a target.
+    def test_prepare_tool_call_keeps_ambiguous_names_unresolved(self):
+        # Arrange: two servers exposing the same bare tool id.
+        def entry(server_id):
+            return {
+                "server": {"id": server_id, "external": False},
+                "tool": {"id": "search", "alias": f"{server_id}__search", "name": "Search", "description": ""},
+            }
+        lookup = {"alpha__search": entry("alpha"), "beta__search": entry("beta")}
+
+        # Act: prepare a call named by the ambiguous bare tool id.
+        prepared = tool_registry.prepare_tool_call(lookup, {"name": "search", "arguments": {}})
+
+        # Assert: the name passes through for the unknown-tool failure later.
+        self.assertEqual(prepared["name"], "search")
+        self.assertNotIn("raw_name", prepared)
+
+    # Verify that an instant web_search call with an aliased name, a queries key and a label key
+    # passes the forced batch preflight as canonical query and description arguments.
+    def test_prepare_tool_call_repairs_instant_search_shape(self):
+        # Arrange: an in-process instant web search with a forced batch size and a mocked preparer.
+        preparer = Mock(return_value={
+            "ok": True,
+            "arguments": {"query": ["a", "b", "c"], "description": "Проверка"},
+            "tool_ui": {"kind": "web_search", "status": "pending", "instant_mode": True},
+        })
+        tool = {
+            "id": "web_search",
+            "alias": "web_search__web_search",
+            "instant_mode": True,
+            "instant_search_batch_size": 3,
+            "prepares_arguments": True,
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "array"}, "description": {"type": "string"}},
+            },
+        }
+        server = {"id": "web_search", "external": False, "tool_preparers": {"web_search": preparer}}
+        lookup = {tool["alias"]: {"server": server, "tool": tool}}
+
+        # Act: prepare a misnamed call with aliased keys.
+        prepared = tool_registry.prepare_tool_call(lookup, {
+            "name": "web.search",
+            "arguments": {"queries": ["a", "b", "c"], "label": "Проверка"},
+        })
+
+        # Assert: the repaired query passes the forced batch check and reaches the preparer.
+        self.assertEqual(prepared["name"], "web_search__web_search")
+        self.assertNotIn("preflight_error_result", prepared)
+        worker_arguments = preparer.call_args[0][0]
+        self.assertEqual(worker_arguments["query"], ["a", "b", "c"])
+        self.assertEqual(worker_arguments["description"], "Проверка")
+
+    # Verify that the transcript keeps a call whose model name was recovered by matching raw_name.
+    def test_canonicalize_transcript_matches_recovered_tool_name(self):
+        # Arrange: a transcript call with the model's name and a prepared call under the canonical one.
+        transcript_message = {
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "function": {"name": "sandbox-bash", "arguments": "{\"cmd\": \"ls\"}"},
+                }
+            ],
+        }
+        prepared = [{
+            "id": "call-1",
+            "name": "sandbox__bash",
+            "raw_name": "sandbox-bash",
+            "arguments": {"command": "ls"},
+        }]
+
+        # Act: canonicalize the transcript against the prepared calls.
+        transcript = tool_registry.canonicalize_transcript_tool_calls(transcript_message, prepared)
+
+        # Assert: the call is kept with the canonical arguments written back.
+        self.assertEqual(len(transcript["tool_calls"]), 1)
+        self.assertEqual(json.loads(transcript["tool_calls"][0]["function"]["arguments"]), {"command": "ls"})
+
+    # Verify that the first sandbox cold-start failure is recorded and later calls in the same
+    # generation return the blocking message without reaching the tool handler.
+    def test_sandbox_cold_failure_suppresses_retries(self):
+        # Arrange: an in-process sandbox server whose bash handler always reports a cold start.
+        calls = []
+
+        def bash_handler(arguments, context=None):
+            calls.append(dict(arguments))
+            return {
+                "ok": False,
+                "tool": "bash",
+                "error": {
+                    "type": "execution_failed",
+                    "message": "SANDBOX_UNAVAILABLE: Docker was launched but the daemon did not respond in 60s.",
+                },
+            }
+        server = {
+            "id": "sandbox",
+            "name": "Sandbox",
+            "external": False,
+            "server_file": sandbox_lifecycle.SANDBOX_SERVER,
+            "tool_handlers": {"bash": bash_handler},
+        }
+        tool = {
+            "id": "bash",
+            "alias": "sandbox__bash",
+            "name": "Run Bash",
+            "description": "",
+            "parameters": {"type": "object", "properties": {}},
+        }
+        lookup = {tool["alias"]: {"server": server, "tool": tool}}
+
+        # Act: call the sandbox tool twice within one generation.
+        with (
+            patch.object(tool_registry.skills_config, "sync_skills_to_sandbox", Mock()),
+            patch.object(tool_registry.sandbox_lifecycle.idle_timer, "begin", Mock()),
+            patch.object(tool_registry.sandbox_lifecycle.idle_timer, "end", Mock()),
+        ):
+            first = tool_registry.call_ollama_tool(
+                lookup, "sandbox__bash", {"command": "ls"}, context={"generation_id": "gen-cold"}
+            )
+            second = tool_registry.call_ollama_tool(
+                lookup, "sandbox__bash", {"command": "ls"}, context={"generation_id": "gen-cold"}
+            )
+            third = tool_registry.call_ollama_tool(
+                lookup, "sandbox__bash", {"command": "ls"}, context={"generation_id": "gen-other"}
+            )
+
+        # Assert: both texts block, the handler ran only for the unblocked generation attempts, and
+        # the retry text is a recognized blocking result.
+        self.assertIn("SANDBOX_UNAVAILABLE:", str(first))
+        self.assertTrue(str(second).startswith("SANDBOX_UNAVAILABLE:"))
+        self.assertTrue(tool_registry.is_blocking_tool_result(second))
+        self.assertIn("SANDBOX_UNAVAILABLE:", str(third))
+        self.assertEqual(len(calls), 2)
+
+    # Verify that a sandbox call lost to a killed worker without a serving container is remembered
+    # as a cold start, and that the same failure with a serving container does not block retries.
+    def test_sandbox_worker_loss_blocks_only_without_a_serving_container(self):
+        # Arrange: an in-process sandbox tool whose execution dies like a killed worker.
+        def bash_handler(arguments, context=None):
+            raise RuntimeError("Tool worker timed out after 105s for mcp-server.py.")
+        server = {
+            "id": "sandbox",
+            "name": "Sandbox",
+            "external": False,
+            "server_file": sandbox_lifecycle.SANDBOX_SERVER,
+            "tool_handlers": {"bash": bash_handler},
+        }
+        tool = {
+            "id": "bash",
+            "alias": "sandbox__bash",
+            "name": "Run Bash",
+            "description": "",
+            "parameters": {"type": "object", "properties": {}},
+        }
+        lookup = {tool["alias"]: {"server": server, "tool": tool}}
+        patches = (
+            patch.object(tool_registry.skills_config, "sync_skills_to_sandbox", Mock()),
+            patch.object(tool_registry.sandbox_lifecycle.idle_timer, "begin", Mock()),
+            patch.object(tool_registry.sandbox_lifecycle.idle_timer, "end", Mock()),
+        )
+
+        # Act: lose the worker twice with no container, then twice with a serving container.
+        with patches[0], patches[1], patches[2], patch.object(
+            tool_registry.sandbox_lifecycle, "container_is_serving", Mock(return_value=False)
+        ):
+            cold_first = tool_registry.call_ollama_tool(
+                lookup, "sandbox__bash", {"command": "ls"}, context={"generation_id": "gen-lost"}
+            )
+            cold_second = tool_registry.call_ollama_tool(
+                lookup, "sandbox__bash", {"command": "ls"}, context={"generation_id": "gen-lost"}
+            )
+        with patches[0], patches[1], patches[2], patch.object(
+            tool_registry.sandbox_lifecycle, "container_is_serving", Mock(return_value=True)
+        ):
+            warm_first = tool_registry.call_ollama_tool(
+                lookup, "sandbox__bash", {"command": "ls"}, context={"generation_id": "gen-warm"}
+            )
+            warm_second = tool_registry.call_ollama_tool(
+                lookup, "sandbox__bash", {"command": "ls"}, context={"generation_id": "gen-warm"}
+            )
+
+        # Assert: only the missing-container case suppresses the follow-up call.
+        self.assertTrue(str(cold_first).startswith("Tool execution failed:"))
+        self.assertTrue(str(cold_second).startswith("SANDBOX_UNAVAILABLE:"))
+        self.assertTrue(str(warm_first).startswith("Tool execution failed:"))
+        self.assertTrue(str(warm_second).startswith("Tool execution failed:"))
+
+    # Verify that a preparer-less call missing all required arguments is rejected before the tool
+    # runs with an actionable INVALID_TOOL_ARGUMENTS result, while a repaired call passes through.
+    def test_prepare_tool_call_rejects_calls_without_arguments(self):
+        # Arrange: a tool without a preparer whose schema requires command.
+        tool = {
+            "id": "bash",
+            "alias": "sandbox__bash",
+            "name": "Run Bash",
+            "description": "",
+            "parameters": {
+                "type": "object",
+                "properties": {"command": {"type": "string"}, "description": {"type": "string"}},
+                "required": ["command", "description"],
+            },
+        }
+        server = {"id": "sandbox", "external": False, "tool_handlers": {}, "tool_preparers": {}}
+        lookup = {tool["alias"]: {"server": server, "tool": tool}}
+
+        # Act: prepare an argument-less call and one repaired from alias keys.
+        rejected = tool_registry.prepare_tool_call(lookup, {"name": "sandbox__bash", "arguments": {}})
+        passed = tool_registry.prepare_tool_call(
+            lookup, {"name": "sandbox__bash", "arguments": {"cmd": "ls", "desc": "Список"}}
+        )
+
+        # Assert: the empty call is a blocking preflight rejection naming the required keys; the
+        # repaired call runs normally.
+        self.assertIn("INVALID_TOOL_ARGUMENTS:", rejected["preflight_error_result"]["model_context"])
+        self.assertIn("command, description", rejected["preflight_error_result"]["model_context"])
+        self.assertEqual(rejected["tool_ui"]["status"], "rejected")
+        self.assertTrue(tool_registry.is_blocking_tool_result(rejected["preflight_error_result"]))
+        self.assertNotIn("preflight_error_result", passed)
+        self.assertEqual(passed["arguments"], {"command": "ls", "description": "Список"})
+
+    # Verify that a tool failing on the argument shape gets the schema contract appended to the
+    # model-facing failure text.
+    def test_call_failure_appends_schema_hint(self):
+        # Arrange: an in-process tool whose handler raises on the missing key.
+        def failing_handler(arguments, context=None):
+            raise KeyError("command")
+        tool = {
+            "id": "bash",
+            "alias": "toolsrv__bash",
+            "name": "Run Bash",
+            "description": "",
+            "parameters": {
+                "type": "object",
+                "properties": {"command": {"type": "string"}, "description": {"type": "string"}},
+                "required": ["command", "description"],
+            },
+        }
+        server = {
+            "id": "toolsrv",
+            "name": "Tools",
+            "external": False,
+            "server_file": Path("toolsrv/mcp-server.py"),
+            "tool_handlers": {"bash": failing_handler},
+        }
+        lookup = {tool["alias"]: {"server": server, "tool": tool}}
+
+        # Act: call the tool directly with a wrong key name.
+        result = tool_registry.call_ollama_tool(lookup, "toolsrv__bash", {"cmd": "ls"})
+
+        # Assert: the failure keeps its prefix and gains the received/required/schema key listing.
+        self.assertTrue(str(result).startswith("Tool execution failed:"))
+        self.assertIn("Received keys: cmd.", str(result))
+        self.assertIn("Required keys: command, description.", str(result))
+        self.assertIn("Schema keys: command, description.", str(result))
+
+    # Verify that the available-tools listing carries the call-format contract and names the
+    # required keys of every exposed tool.
+    def test_available_tools_prompt_states_call_contract(self):
+        # Arrange: one tool with a required key list.
+        lookup = {
+            "sandbox__bash": {
+                "server": {"id": "sandbox"},
+                "tool": {
+                    "id": "bash",
+                    "alias": "sandbox__bash",
+                    "description": "Run a shell command.",
+                    "parameters": {"type": "object", "properties": {}, "required": ["command", "description"]},
+                },
+            }
+        }
+
+        # Act: build the prompt.
+        prompt = tool_registry.available_tools_prompt(lookup)
+
+        # Assert: the contract is present and the alias line names the required keys.
+        self.assertIn("Tool call format rules:", prompt)
+        self.assertIn("- sandbox__bash (required: command, description): Run a shell command.", prompt)
+
+    # Verify that repair helpers resolve prefixed names and refuse unknown or far-off names.
+    def test_resolve_tool_alias_rules(self):
+        # Arrange: one known alias.
+        lookup = {
+            "sandbox__bash": {
+                "server": {"id": "sandbox"},
+                "tool": {"id": "bash"},
+            }
+        }
+
+        # Act and assert: prefixed and separator variants resolve; unrelated names do not.
+        self.assertEqual(tool_registry.resolve_tool_alias(lookup, "functions.sandbox__bash"), "sandbox__bash")
+        self.assertEqual(tool_registry.resolve_tool_alias(lookup, "sandbox bash"), "sandbox__bash")
+        self.assertEqual(tool_registry.resolve_tool_alias(lookup, "bash"), "sandbox__bash")
+        self.assertEqual(tool_registry.resolve_tool_alias(lookup, "definitely_other"), "")
 
 
 # Tool and chat APIs

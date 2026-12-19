@@ -165,6 +165,28 @@ def test_compact_search_compiles_and_round_trips(monkeypatch, vertical):
     assert prepare_search_arguments(prepared["arguments"])["arguments"] == prepared["arguments"]
 
 
+# Verify that model-supplied vertical values aliased away from the enum names (papers, shop,
+# General, darknet) compile onto the intended vertical, with onion only while Tor is enabled.
+@pytest.mark.parametrize("value, expected", [
+    ("papers", "academic"),
+    ("shop", "shopping"),
+    ("General", "web"),
+    ("darknet", "onion"),
+])
+def test_compact_search_normalizes_vertical_value_aliases(monkeypatch, value, expected):
+    monkeypatch.setattr(config_module, "load_search_config", lambda: _config(tor=expected == "onion"))
+    prepared = prepare_search_arguments({"query": "openstef wind forecasting model", "vertical": value})
+    assert prepared["ok"] is True
+    assert prepared["search_request"]["queries"][0]["vertical"] == expected
+
+
+# Verify that an unknown vertical value stays unguessed and the call is rejected.
+def test_compact_search_rejects_unknown_vertical_value(monkeypatch):
+    monkeypatch.setattr(config_module, "load_search_config", lambda: _config())
+    prepared = prepare_search_arguments({"query": "openstef model", "vertical": "invented"})
+    assert prepared["ok"] is False
+
+
 # Verify that invalid compact arguments (empty or oversized query, unknown or gated vertical or
 # effort, non-string description, ambiguous extra field) are rejected with an empty error result
 # before any search is executed.

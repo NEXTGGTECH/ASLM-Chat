@@ -1836,12 +1836,30 @@ export function createMessagesUi(context, dependencies) {
       return [];
     }
 
-    return ['web', 'academic', 'shopping', 'onion'].flatMap(function mapRejectedVertical(vertical) {
+    const verticalEntries = ['web', 'academic', 'shopping', 'onion'].flatMap(function mapRejectedVertical(vertical) {
       const parts = [];
       collectRejectedSearchStrings(rejectedArguments[vertical], parts);
       const rejectedQuery = parts.join(' | ').replace(/\s+/g, ' ').trim();
       return rejectedQuery ? [{ query: rejectedQuery, vertical }] : [];
     });
+    if (verticalEntries.length > 0) {
+      return verticalEntries;
+    }
+
+    // Compact and legacy shapes keep the query text at the top level, so recover it from there too
+    // and derive the vertical from its field or routing flags.
+    const parts = [];
+    collectRejectedSearchStrings(rejectedArguments, parts);
+    const rejectedQuery = parts.join(' | ').replace(/\s+/g, ' ').trim();
+    if (!rejectedQuery) {
+      return [];
+    }
+    let vertical = String(rejectedArguments.vertical || '').trim().toLowerCase();
+    if (!['web', 'academic', 'shopping', 'onion'].includes(vertical)) {
+      vertical = rejectedArguments.shopping ? 'shopping'
+        : (rejectedArguments.academic ? 'academic' : (rejectedArguments.onion ? 'onion' : ''));
+    }
+    return [{ query: rejectedQuery, vertical }];
   }
 
   // Recover the model's original query text from a rejected call so the UI can
@@ -1863,7 +1881,7 @@ export function createMessagesUi(context, dependencies) {
     if (!value || typeof value !== 'object') {
       return;
     }
-    ['text', 'query', 'q', 'raw_query', 'item', 'items'].forEach(function collectRejectedKey(key) {
+    ['text', 'query', 'queries', 'q', 'raw_query', 'search_query', 'item', 'items'].forEach(function collectRejectedKey(key) {
       if (Object.prototype.hasOwnProperty.call(value, key)) {
         collectRejectedSearchStrings(value[key], output);
       }

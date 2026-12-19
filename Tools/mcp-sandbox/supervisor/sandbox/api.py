@@ -85,22 +85,42 @@ CORE_TOOLS = [
             "system/container files use absolute paths ('/etc/hosts', '/tmp/out.txt'). "
             "IMPORTANT: For package managers and long-running build/test commands, set timeout_s "
             "to at least 300. Default timeout of 60s is only for quick commands. "
-            "The required description argument must summarize the command's intent in the user's language, in 3-4 words maximum."
+            "The required description argument must summarize the command's intent in the user's language, in 3-4 words maximum. "
+            'Call shape: {"command":"pytest -q","description":"Прогнать тесты","timeout_s":300}.'
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "command": {"type": "string"},
+                "command": {
+                    "type": "string",
+                    "description": "Shell command text executed with bash in the container.",
+                },
                 "description": {
                     "type": "string",
                     "description": "Describe what the command is trying to do in the user's language, in 3-4 words maximum.",
                     "minLength": 1,
                     "maxLength": 80,
                 },
-                "cwd": {"type": "string", "default": "."},
-                "timeout_s": {"type": "integer", "default": DEFAULT_TIMEOUT},
-                "stdin": {"type": "string"},
-                "background": {"type": "string", "enum": ["auto", "always", "never"], "default": "auto"},
+                "cwd": {
+                    "type": "string",
+                    "description": "Working directory; '.' is the workspace root, relative paths stay inside it.",
+                    "default": ".",
+                },
+                "timeout_s": {
+                    "type": "integer",
+                    "description": "Command timeout in seconds; use 300 or more for installs, builds and tests.",
+                    "default": DEFAULT_TIMEOUT,
+                },
+                "stdin": {
+                    "type": "string",
+                    "description": "Text sent to the command's stdin, after which the input closes.",
+                },
+                "background": {
+                    "type": "string",
+                    "enum": ["auto", "always", "never"],
+                    "default": "auto",
+                    "description": "auto moves long work to a tracked job, always returns a job id at once, never waits to completion.",
+                },
             },
             "required": ["command", "description"],
         },
@@ -113,13 +133,20 @@ CORE_TOOLS = [
             f"Use plain relative paths for workspace files under {MODEL_WORKSPACE_CONTAINER}; "
             "absolute Linux paths resolve inside the container, and Windows-style paths are rejected. "
             "Use write for new files and full rewrites; "
-            "use edit for small surgical changes."
+            "use edit for small surgical changes. "
+            'Call shape: {"path":"notes.md","content":"# Notes\\n"}.'
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "path": {"type": "string"},
-                "content": {"type": "string"},
+                "path": {
+                    "type": "string",
+                    "description": "Workspace file path, for example 'src/main.py'; '/' means the workspace root.",
+                },
+                "content": {
+                    "type": "string",
+                    "description": "Complete UTF-8 text the file gets after the call.",
+                },
             },
             "required": ["path", "content"],
         },
@@ -131,16 +158,36 @@ CORE_TOOLS = [
             "Edit a UTF-8 text file. "
             "match mode replaces exact old_str with new_str and fails on missing or ambiguous matches. "
             "lines mode replaces a 1-based line range such as '12:18' or inserts with '12:11'. "
-            f"Use paths under {MODEL_WORKSPACE_CONTAINER}; absolute Linux paths resolve inside the container."
+            f"Use paths under {MODEL_WORKSPACE_CONTAINER}; absolute Linux paths resolve inside the container. "
+            'Call shapes: {"path":"a.py","old_str":"x = 1","new_str":"x = 2"} for match, '
+            '{"path":"a.py","mode":"lines","range":"12:18","content":"new lines text"} for lines.'
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "path": {"type": "string"},
-                "mode": {"type": "string", "enum": ["match", "lines"], "default": "match"},
-                "old_str": {"type": "string"},
-                "new_str": {"type": "string"},
-                "replace_all": {"type": "boolean", "default": False},
+                "path": {
+                    "type": "string",
+                    "description": "Workspace file path to edit, for example 'src/main.py'.",
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": ["match", "lines"],
+                    "default": "match",
+                    "description": "match replaces old_str text; lines replaces or inserts a numbered line range.",
+                },
+                "old_str": {
+                    "type": "string",
+                    "description": "match mode: exact existing text to replace; must occur once unless replace_all.",
+                },
+                "new_str": {
+                    "type": "string",
+                    "description": "match mode: text that replaces old_str.",
+                },
+                "replace_all": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "match mode: replace every occurrence of old_str instead of requiring one.",
+                },
                 "range": {
                     "oneOf": [
                         {"type": "string"},
@@ -151,9 +198,17 @@ CORE_TOOLS = [
                             "maxItems": 2,
                         },
                     ],
+                    "description": "lines mode: 1-based '12:18' to replace, or '12:11' to insert before line 12.",
                 },
-                "content": {"type": "string"},
-                "anchor": {"type": "string"},
+                "content": {
+                    "type": "string",
+                    "description": "lines mode: replacement or inserted text for the range.",
+                },
+                "anchor": {
+                    "type": "string",
+                    "description": "lines mode: text expected on the first line of the range, whitespace ignored; "
+                    "a mismatch returns the actual line and suggests the corrected range.",
+                },
             },
             "required": ["path"],
         },
@@ -165,14 +220,26 @@ CORE_TOOLS = [
             "Inspect an image file in the sandbox workspace. "
             "Returns path, mime type, byte size, detected width/height when available, "
             "and an inline base64 preview when include_preview=true and the file fits max_preview_bytes. "
-            f"Use paths under {MODEL_WORKSPACE_CONTAINER}; absolute Linux paths resolve inside the container."
+            f"Use paths under {MODEL_WORKSPACE_CONTAINER}; absolute Linux paths resolve inside the container. "
+            'Call shape: {"path":"build/chart.png"}.'
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "path": {"type": "string"},
-                "include_preview": {"type": "boolean", "default": True},
-                "max_preview_bytes": {"type": "integer", "default": MAX_IMAGE_PREVIEW_BYTES},
+                "path": {
+                    "type": "string",
+                    "description": "Image file path in the workspace, for example 'build/chart.png'.",
+                },
+                "include_preview": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Return the inline base64 preview when the file fits the preview budget.",
+                },
+                "max_preview_bytes": {
+                    "type": "integer",
+                    "default": MAX_IMAGE_PREVIEW_BYTES,
+                    "description": "Largest file size inlined as a preview; larger files are described only.",
+                },
             },
             "required": ["path"],
         },
@@ -185,13 +252,20 @@ CORE_TOOLS = [
             "Use this after creating or exporting a file the user should receive. "
             f"Use paths under {MODEL_WORKSPACE_CONTAINER}; absolute Linux paths resolve inside the container. "
             "Returns kind='shared_file', path, filename, mime_type, size_bytes, a short model_context, "
-            "and an optional render block for rich preview (images/SVG/GIF and tabular text files)."
+            "and an optional render block for rich preview (images/SVG/GIF and tabular text files). "
+            'Call shape: {"path":"report.pdf","filename":"Q4 report.pdf"}.'
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "path": {"type": "string"},
-                "filename": {"type": "string"},
+                "path": {
+                    "type": "string",
+                    "description": "Existing workspace file to publish, for example 'report.pdf'.",
+                },
+                "filename": {
+                    "type": "string",
+                    "description": "Optional download name shown to the user; defaults to the file's own name.",
+                },
             },
             "required": ["path"],
         },

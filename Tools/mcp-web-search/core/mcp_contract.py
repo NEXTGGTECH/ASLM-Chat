@@ -34,7 +34,11 @@ LEGACY_WEB_SEARCH_TOOL_DESCRIPTION = """Search the web for facts, sources, and d
 Pass query as one focused string or up to three independent queries. Use shopping=true for
 prices/offers or academic=true for papers. Effort defaults to medium. Optional search
 operators (site:, quoted phrases, after:) belong in query. Cite returned source handles
-and use read_page for full text when needed."""
+and use read_page for full text when needed.
+Fact-check unfamiliar or uncertain entities, terms and numbers before answering, never from
+memory. An unfamiliar product, term, handle or identifier in the task is a search topic, not
+a user mistake: build the query from the wording given. When a query returns nothing, retry
+a variant: simpler wording, different transliteration or spelling, or translation into English."""
 
 
 # Model-facing description of the web_search tool in the advanced schema mode (a vertical argument
@@ -45,7 +49,29 @@ selects web (default), academic (papers), shopping (prices/offers), or onion whe
 Optional description is a short UI label; effort defaults to medium. Search operators such
 as site:, quoted phrases, and after: can be included in query when needed.
 Inspect the returned evidence, cite its exact source handles, and use read_page for full text.
+Fact-check unfamiliar or uncertain entities, terms and numbers before answering, never from
+memory. An unfamiliar product, term, handle or identifier in the task is a search topic, not
+a user mistake: build the query from the wording given. When a query returns nothing, retry
+a variant: simpler wording, different transliteration or spelling, or translation into English.
 Example: {"query":"M2 high speed steel thermal conductivity","vertical":"academic"}."""
+
+
+# Vertical value aliases models use instead of the enum names, keyed by the lower-cased value.
+_VERTICAL_VALUE_ALIASES = {
+    "": "web",
+    "general": "web", "search": "web", "internet": "web", "websearch": "web", "normal": "web",
+    "shop": "shopping", "buy": "shopping", "price": "shopping", "prices": "shopping",
+    "product": "shopping", "products": "shopping", "store": "shopping", "market": "shopping",
+    "paper": "academic", "papers": "academic", "scholar": "academic", "science": "academic",
+    "research": "academic", "journal": "academic", "articles": "academic", "literature": "academic",
+    "tor": "onion", "darknet": "onion",
+}
+
+
+# Map a model-supplied vertical value onto the enum name; an unrecognized value stays unchanged.
+def normalize_vertical_value(value: Any) -> str:
+    text = re.sub(r"[\s\-/]+", "_", str(value or "").strip().casefold())
+    return _VERTICAL_VALUE_ALIASES.get(text, text)
 
 
 # Compatibility export for callers that do not use the config-aware builder.
@@ -217,7 +243,8 @@ def build_search_schema() -> dict[str, Any]:
                 },
                 "vertical": {"type": "string", "enum": verticals, "default": "web",
                              "description": "web: general; academic: papers; shopping: prices/offers."},
-                "effort": {"type": "string", "enum": list(_EFFORT_VALUES), "default": "medium"},
+                "effort": {"type": "string", "enum": list(_EFFORT_VALUES), "default": "medium",
+                           "description": "Search depth: low quick, medium default, high for rare or hard-to-find content."},
                 "description": {"type": "string", "minLength": 1, "maxLength": 80,
                                 "description": "Optional short UI action label in the user's language."},
             },
@@ -608,7 +635,7 @@ def prepare_search_arguments(arguments: Any, *, instant_mode: bool = False) -> d
         if simple_shape:
             # Keep the existing plan/execution pipeline behind a compact public interface.
             args = normalized_arguments
-            vertical = args.get("vertical", "web")
+            vertical = normalize_vertical_value(args.get("vertical", "web"))
             allowed_verticals = {"web", "academic", "shopping", "onion"}
             issues = []
             for key in sorted(set(args) - {"query", "vertical", "effort", "description"}):

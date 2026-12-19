@@ -341,9 +341,16 @@ class LocalServerRegistryTests(ToolRegistryTestCase):
         finally:
             session.close()
 
-    # Verify that calling an alias missing from the lookup returns the text "Unknown tool: <alias>"
-    # instead of raising.
+    # Verify that calling an alias missing from the lookup returns, instead of raising, an
+    # "Unknown tool: <alias>" text that lists the exact names the model may call.
     def test_call_ollama_tool_returns_error_for_unknown_alias(self):
         payload = tool_registry.call_ollama_tool({}, "missing__tool", {})
 
-        self.assertEqual(payload, "Unknown tool: missing__tool")
+        self.assertTrue(payload.startswith("Unknown tool: missing__tool"))
+        self.assertIn("Call one of the available tools by its exact name: none", payload)
+
+        lookup = {
+            "sandbox__bash": {"server": {"id": "sandbox"}, "tool": {"id": "bash", "alias": "sandbox__bash"}}
+        }
+        listed = tool_registry.call_ollama_tool(lookup, "bash_run", {})
+        self.assertIn("sandbox__bash", listed)

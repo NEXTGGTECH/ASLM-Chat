@@ -1652,7 +1652,8 @@ def _exec_bash_docker(
             f"cwd is not a directory: {normalize_model_relative_path(cwd)}"
         )
 
-    # The container must be running before anything is executed in it.
+    # The container must be running before anything is executed in it. A cold-start failure carries
+    # the blocking marker the chat host uses to stop the model from looping the preparation call.
     container_ok, container_message = _ensure_container_running()
     if not container_ok:
         return {
@@ -1660,7 +1661,7 @@ def _exec_bash_docker(
             "exit_code": None,
             "stdout": "",
             "stderr": "",
-            "error": container_message,
+            "error": f"SANDBOX_UNAVAILABLE: {container_message}",
             "elapsed_ms": 0,
             "truncated": False,
         }
