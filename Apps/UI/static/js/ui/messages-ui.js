@@ -3011,6 +3011,23 @@ export function createMessagesUi(context, dependencies) {
     return String((file && (file.displayKind || file.display_kind || file.kind)) || '').trim().toLowerCase();
   }
 
+  // Report whether an attachment is a pasted-text artifact.
+  function isPastedAttachment(file) {
+    return !!(file && (file.pasted || attachmentDisplayKind(file) === 'pasted'));
+  }
+
+  // Build a short single-line preview for a pasted-text attachment chip.
+  function pastedAttachmentPreview(text, maxLen = 55) {
+    const compact = String(text || '').trim().replace(/\s+/g, ' ');
+    if (!compact) {
+      return '';
+    }
+    if (compact.length <= maxLen) {
+      return compact;
+    }
+    return `${compact.substring(0, maxLen - 3)}...`;
+  }
+
   // Media attachment rendering.
   function isAudioAttachment(file) {
     const mimeType = attachmentMimeType(file);
@@ -3156,6 +3173,9 @@ export function createMessagesUi(context, dependencies) {
 
   // Infer image, audio, video, or file from metadata.
   function inferredAttachmentDisplayKind(file) {
+    if (isPastedAttachment(file)) {
+      return 'pasted';
+    }
     let displayKind = attachmentDisplayKind(file);
     if (!displayKind || displayKind === 'file') {
       if (isAudioAttachment(file)) {
@@ -3181,7 +3201,29 @@ export function createMessagesUi(context, dependencies) {
   }
 
   // Render one compact chip for a user upload.
-  function renderUserUploadAttachmentChip(file) {
+  function renderUserUploadAttachmentChip(file, options) {
+    const renderOptions = options || {};
+    if (isPastedAttachment(file)) {
+      const filename = t('dialog.pastedName', null, 'Pasted text');
+      const badgeLabel = t('dialog.pastedBadge', null, 'PASTED');
+      const previewText = pastedAttachmentPreview(file && file.textContent);
+      const sizeText = formatByteSize(attachmentSizeBytes(file));
+      const meta = previewText
+        || [t('dialog.pastedTypeLabel', null, 'Pasted'), sizeText].filter(Boolean).join(' / ');
+      const index = Number.isInteger(renderOptions.attachmentIndex) ? renderOptions.attachmentIndex : null;
+      const indexAttr = index !== null ? ` data-attachment-index="${index}"` : '';
+
+      return `
+        <div class="msg-upload-file-chip msg-attachment-card is-pasted"${indexAttr} role="button" tabindex="0">
+          <span class="msg-upload-file-badge" aria-hidden="true">${escHtml(badgeLabel)}</span>
+          <span class="msg-upload-file-main">
+            <span class="msg-upload-file-name">${escHtml(filename)}</span>
+            <span class="msg-upload-file-meta">${escHtml(meta)}</span>
+          </span>
+        </div>
+      `;
+    }
+
     const filename = attachmentFilename(file);
     const badgeLabel = inferredAttachmentDisplayKind(file).toUpperCase();
 
@@ -3302,7 +3344,7 @@ export function createMessagesUi(context, dependencies) {
           </div>
         `;
       }
-      return renderUserUploadAttachmentChip(normalized);
+      return renderUserUploadAttachmentChip(normalized, renderOptions);
     }
     if (isAudioAttachment(normalized)) {
       return renderAudioAttachmentCard(normalized, renderOptions);
@@ -3319,8 +3361,8 @@ export function createMessagesUi(context, dependencies) {
   // Render message attachments.
   function renderMessageAttachments(attachments, options) {
     const cards = (attachments || [])
-      .map(function renderOneAttachment(attachment) {
-        return renderAttachmentCard(attachment, options);
+      .map(function renderOneAttachment(attachment, index) {
+        return renderAttachmentCard(attachment, { ...(options || {}), attachmentIndex: index });
       })
       .filter(function hasCard(card) {
         return !!String(card || '').trim();

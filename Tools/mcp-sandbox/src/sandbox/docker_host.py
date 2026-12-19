@@ -50,6 +50,8 @@ from sandbox.config import (
     SUPERVISOR_VENV,
     SUPERVISOR_VENV_HOST,
     THREAD_LIMIT,
+    USER_FILES_CONTAINER,
+    USER_FILES_HOST,
     WORKSPACE_CLEANUP_ENABLED,
     WORKSPACE_CLEANUP_IDLE_SECONDS,
     WORKSPACE_CLEANUP_INTERVAL_SECONDS,
@@ -77,14 +79,14 @@ logger = logging.getLogger(__name__)
 
 # Image label and value that mark an image carrying the current supervisor runtime; older images are rebuilt.
 REQUIRED_IMAGE_LABEL = "org.aslm.sandbox.supervisor-runtime"
-REQUIRED_IMAGE_LABEL_VALUE = "container-v2"
+REQUIRED_IMAGE_LABEL_VALUE = "container-v3"
 
 # Reply the in-container supervisor prints to a ping, proving it runs the expected protocol version.
 SUPERVISOR_PONG = "sandbox-supervisor-pong-v2"
 
 # Old and current model-facing directory for uploaded user files; old paths are rewritten in bash commands.
 LEGACY_UPLOAD_MODEL_ROOT = "/mnt/data/User"
-UPLOAD_MODEL_ROOT = f"{MODEL_WORKSPACE_CONTAINER.rstrip('/')}/User"
+UPLOAD_MODEL_ROOT = USER_FILES_CONTAINER
 
 # Default container directory for background job spool files (stdout, stderr and status of each job).
 DEFAULT_DOCKER_JOB_ROOT = "/workspace/.sandbox_jobs"
@@ -408,12 +410,14 @@ def _build_run_command(
     # Resolve the host directory mounted as the model workspace and the optional dev bind-mount sources.
     task_host_path = task_host_path or os.path.join(HOST_WORKSPACE, DEFAULT_TASK_DIR)
     os.makedirs(task_host_path, exist_ok=True)
+    os.makedirs(USER_FILES_HOST, exist_ok=True)
     supervisor_src_host = SUPERVISOR_SRC_HOST
     supervisor_venv_host = _linux_venv_bind_source()
 
     # Internal container constants — always set explicitly.
     command.extend([
         "-v", f"{task_host_path}:{MODEL_WORKSPACE_CONTAINER}",
+        "-v", f"{USER_FILES_HOST}:{USER_FILES_CONTAINER}:ro",
         "-w", MODEL_WORKSPACE_CONTAINER,
         # Runtime identity — container-side constants.
         "-e", "SANDBOX_IN_CONTAINER=1",
@@ -558,7 +562,8 @@ def _ensure_container_locked(
 
 
 # Inspect the sandbox container. Return None when it does not exist or cannot be parsed, otherwise a dict
-# with exists, running, status and volume_ok (whether the expected host workspace is among its mounts).
+# with exists, running, status and volume_ok (whether the expected workspace and read-only upload mounts
+# are present with the correct sources and destinations).
 def _inspect_container() -> dict | None:
     result = _run_command(["docker", "inspect", CONTAINER_NAME], timeout=10)
     if result.returncode != 0:
@@ -574,13 +579,25 @@ def _inspect_container() -> dict | None:
         expected_mount = os.path.normcase(
             os.path.normpath(os.path.join(HOST_WORKSPACE, DEFAULT_TASK_DIR))
         )
+        expected_user_files_mount = os.path.normcase(os.path.normpath(USER_FILES_HOST))
         # Docker reports each mount separately. A workspace path can contain spaces.
-        actual_mounts = [os.path.normcase(os.path.normpath(m.get("Source", ""))) for m in info.get("Mounts", [])]
+        mounts = info.get("Mounts", [])
+        workspace_mounted = any(
+            os.path.normcase(os.path.normpath(str(mount.get("Source", "")))) == expected_mount
+            and mount.get("Destination") == MODEL_WORKSPACE_CONTAINER
+            for mount in mounts
+        )
+        user_files_mounted = any(
+            os.path.normcase(os.path.normpath(str(mount.get("Source", "")))) == expected_user_files_mount
+            and mount.get("Destination") == USER_FILES_CONTAINER
+            and mount.get("RW") is False
+            for mount in mounts
+        )
         return {
             "exists": True,
             "running": running,
             "status": status,
-            "volume_ok": expected_mount in actual_mounts,
+            "volume_ok": workspace_mounted and user_files_mounted,
         }
     except Exception:
         # Unparseable inspect output is treated like a missing container so the caller recreates it.

@@ -98,6 +98,7 @@ class UploadedFileManifest:
     archive_tree: list[str] | None
     table_preview: str | None
     recommended_tools: list[str]
+    pasted: bool = False
 
     # Return a JSON-serializable dict for the dataclass.
     def to_dict(self) -> dict[str, Any]:
@@ -389,6 +390,7 @@ def build_uploaded_file_manifest(
     model_supports_vision: bool = False,
     file_id: str | None = None,
     tool_server_id: str = "sandbox",
+    pasted: bool = False,
 ) -> UploadedFileManifest:
     # Normalize the identity of the file: safe name, MIME, id, hash and the text/image classification.
     raw_bytes = bytes(file_bytes or b"")
@@ -453,4 +455,5 @@ def build_uploaded_file_manifest(
         archive_tree=archive_tree,
         table_preview=table_preview,
         recommended_tools=recommended_tools,
+        pasted=bool(pasted),
     )

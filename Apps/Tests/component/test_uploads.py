@@ -317,17 +317,23 @@ class UploadFilesApiTests(TestCase):
         super().setUp()
         self._upload_root_context = tempfile.TemporaryDirectory()
         self._manifest_root_context = tempfile.TemporaryDirectory()
+        self._legacy_root_context = tempfile.TemporaryDirectory()
         self.upload_root = Path(self._upload_root_context.name)
         self.manifest_root = Path(self._manifest_root_context.name)
+        self.legacy_upload_root = Path(self._legacy_root_context.name)
         self.upload_root_patch = patch.object(upload_storage, "USER_UPLOAD_ROOT", self.upload_root)
         self.manifest_root_patch = patch.object(upload_storage, "USER_FILE_MANIFEST_ROOT", self.manifest_root)
+        self.legacy_root_patch = patch.object(upload_storage, "LEGACY_USER_UPLOAD_ROOT", self.legacy_upload_root)
         self.upload_root_patch.start()
         self.manifest_root_patch.start()
+        self.legacy_root_patch.start()
 
     # Undo the storage root patches and remove the temporary directories.
     def tearDown(self):
+        self.legacy_root_patch.stop()
         self.manifest_root_patch.stop()
         self.upload_root_patch.stop()
+        self._legacy_root_context.cleanup()
         self._manifest_root_context.cleanup()
         self._upload_root_context.cleanup()
         super().tearDown()
@@ -400,7 +406,39 @@ class UploadFilesApiTests(TestCase):
         self.assertEqual(manifests[0].name, f"{public_file['file_id']}.manifest.json")
         self.assertEqual(private_manifest["text_preview"], "Hello from upload")
         self.assertEqual(manifests[0].parent.name, private_manifest["sha256"])
-        self.assertTrue(private_manifest["sandbox_path"].startswith(f"/workspace/_sandbox/User/{private_manifest['sha256']}/"))
+        self.assertTrue(private_manifest["sandbox_path"].startswith(f"/workspace/user_files/{private_manifest['sha256']}/"))
+
+    # Verify that a pasted-text upload keeps its identity in the public payload, manifest and history card.
+    def test_upload_api_marks_pasted_text_and_history_returns_pasted_card(self):
+        upload = SimpleUploadedFile("pasted.txt", b"pasted line one\nline two", content_type="text/plain")
+
+        response = self.client.post(reverse("uploads_api"), {"files": [upload], "pasted": "1"})
+
+        self.assertEqual(response.status_code, 200)
+        public_file = response.json()["files"][0]
+        self.assertTrue(public_file["pasted"])
+        self.assertEqual(public_file["display_kind"], "pasted")
+        self.assertEqual(public_file["type_label"], "Pasted")
+        manifests = list(self.manifest_root.glob("*/*.manifest.json"))
+        self.assertEqual(len(manifests), 1)
+        private_manifest = json.loads(manifests[0].read_text(encoding="utf-8"))
+        self.assertTrue(private_manifest["pasted"])
+        self.assertTrue(private_manifest["sandbox_path"].startswith(f"/workspace/user_files/{private_manifest['sha256']}/"))
+        chat = Chat.objects.create(title="Pasted")
+        message = Message.objects.create(
+            chat=chat,
+            role="user",
+            content="",
+            llm_transcript=[_build_uploaded_file_context_entry([public_file["file_id"]])],
+        )
+        history = self.client.get(reverse("load_chat_api", args=[chat.id])).json()["messages"][0]
+        card = history["attachments"][0]
+        self.assertTrue(card["pasted"])
+        self.assertEqual(card["display_kind"], "pasted")
+        content = self.client.get(card["content_url"])
+        self.assertEqual(content.status_code, 200)
+        self.assertEqual(b"".join(content.streaming_content), b"pasted line one\nline two")
+        self.assertEqual(message.attachments.count(), 0)
 
     # Verify that a zip upload is labeled as an archive with the "ZIP archive" card label.
     def test_upload_api_labels_zip_archive_for_card(self):
@@ -446,7 +484,7 @@ class UploadFilesApiTests(TestCase):
         self.assertEqual(private_manifest["name"], "sample.abc")
         self.assertEqual(private_manifest["mime"], "application/x-abc")
         self.assertFalse(private_manifest["text_available"])
-        self.assertTrue(private_manifest["sandbox_path"].startswith(f"/workspace/_sandbox/User/{private_manifest['sha256']}/"))
+        self.assertTrue(private_manifest["sandbox_path"].startswith(f"/workspace/user_files/{private_manifest['sha256']}/"))
 
     # Verify that the maximum upload size is 16 GiB, the limit advertised for large videos.
     def test_upload_limit_is_16_gb(self):
@@ -653,6 +691,20 @@ class UploadFilesApiTests(TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(b"".join(response.streaming_content), b"shared ok")
 
+    # Verify that a container-style /workspace/user_files path is resolved to the persistent upload root.
+    def test_shared_file_download_allows_container_user_files_path(self):
+        relative = Path("abc123") / "file__uploaded.txt"
+        target = self.upload_root / relative
+        target.parent.mkdir(parents=True)
+        target.write_text("uploaded ok", encoding="utf-8")
+
+        response = self.client.get(reverse("shared_file_download_api"), {
+            "path": f"/workspace/user_files/{relative.as_posix()}",
+        })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(b"".join(response.streaming_content), b"uploaded ok")
+
     # Verify that a Unicode display name takes the file's extension and drops a duplicate type marker.
     def test_shared_file_download_uses_configured_workspace(self):
         with tempfile.TemporaryDirectory() as directory, patch("Apps.UI.views.settings.BASE_DIR", Path(directory)):
@@ -696,7 +748,7 @@ class UploadFilesApiTests(TestCase):
 
         self.assertIsNone(without_sandbox["sandbox_path"])
         self.assertNotIn("sandbox", without_sandbox["recommended_tools"])
-        self.assertTrue(with_sandbox["sandbox_path"].startswith(f"/workspace/_sandbox/User/{with_sandbox['sha256']}/"))
+        self.assertTrue(with_sandbox["sandbox_path"].startswith(f"/workspace/user_files/{with_sandbox['sha256']}/"))
         self.assertIn("sandbox", with_sandbox["recommended_tools"])
 
     # Verify that an uploaded JSON file is added to the model message as full JSON content, including its

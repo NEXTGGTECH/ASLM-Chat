@@ -408,7 +408,12 @@
     "pastedUploadFailed": "Error al subir",
     "pastedTypeLabel": "Pegado",
     "editPastedTitle": "Editar contenido pegado",
-    "editPastedPlaceholder": "Edita el texto pegado. Usa Ctrl/Cmd+Intro para guardar."
+    "editPastedPlaceholder": "Edita el texto pegado. Usa Ctrl/Cmd+Intro para guardar.",
+    "pastedName": "Texto pegado",
+    "pasteAsText": "Pegar como texto",
+    "viewPastedTitle": "Texto pegado",
+    "viewPastedFailed": "No se pudo cargar el texto pegado",
+    "close": "Cerrar"
   },
   "errors": {
     "generic": "Algo salió mal",

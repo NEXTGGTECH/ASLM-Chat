@@ -432,7 +432,12 @@
     "pastedUploadFailed": "فشل التحميل",
     "pastedTypeLabel": "ملصق",
     "editPastedTitle": "تحرير المحتوى الملصق",
-    "editPastedPlaceholder": "قم بتحرير النص الملصق. استخدم Ctrl/Cmd+Enter للحفظ."
+    "editPastedPlaceholder": "قم بتحرير النص الملصق. استخدم Ctrl/Cmd+Enter للحفظ.",
+    "pastedName": "نص ملصق",
+    "pasteAsText": "لصق كنص",
+    "viewPastedTitle": "نص ملصق",
+    "viewPastedFailed": "تعذر تحميل النص الملصق",
+    "close": "إغلاق"
   },
   "errors": {
     "generic": "حدث خطأ ما",

@@ -400,7 +400,12 @@
     "pastedUploadFailed": "Yükleme başarısız",
     "pastedTypeLabel": "Yapıştırıldı",
     "editPastedTitle": "Yapıştırılan içeriği düzenle",
-    "editPastedPlaceholder": "Yapıştırılan metni düzenleyin. Kaydetmek için Ctrl/Cmd+Enter kullanın."
+    "editPastedPlaceholder": "Yapıştırılan metni düzenleyin. Kaydetmek için Ctrl/Cmd+Enter kullanın.",
+    "pastedName": "Yapıştırılan metin",
+    "pasteAsText": "Metin olarak yapıştır",
+    "viewPastedTitle": "Yapıştırılan metin",
+    "viewPastedFailed": "Yapıştırılan metin yüklenemedi",
+    "close": "Kapat"
   },
   "errors": {
     "generic": "Bir şeyler ters gitti",

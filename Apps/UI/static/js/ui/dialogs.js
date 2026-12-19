@@ -266,3 +266,56 @@ export function largeTextDialog(options) {
     });
   });
 }
+
+// Show a read-only text viewer dialog.
+// Resolves when the user closes it with the button, Escape or a backdrop click.
+export function textViewerDialog(options) {
+  return new Promise(function textViewerDialogPromise(resolve) {
+    const dialogOptions = options || {};
+    const $backdrop = $('<div class="aslm-dialog-backdrop aslm-dialog-backdrop--editor" role="dialog" aria-modal="true">');
+    const $dialog = $('<div class="aslm-dialog aslm-dialog--editor">');
+    const $title = $('<div class="aslm-dialog-title">').text(dialogOptions.title || t('dialog.viewPastedTitle', null, 'Pasted text'));
+    const $textarea = $('<textarea class="aslm-dialog-textarea aslm-dialog-textarea--readonly" spellcheck="false" readonly></textarea>')
+      .val(String(dialogOptions.value || ''))
+      .attr('aria-readonly', 'true');
+    const $actions = $('<div class="aslm-dialog-actions">');
+    const $close = $('<button type="button" class="preset-action-btn preset-action-btn-primary">')
+      .text(dialogOptions.closeText || t('dialog.close', null, 'Close'));
+
+    let closed = false;
+    // Close the dialog once and remove its listeners.
+    function close() {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      $(document).off('keydown', onKeyDown);
+      $backdrop.remove();
+      resolve();
+    }
+
+    // Close the dialog on Escape.
+    function onKeyDown(ev) {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        close();
+      }
+    }
+
+    $close.on('click', close);
+    $backdrop.on('click', function onBackdropClick(ev) {
+      if (ev.target === $backdrop[0]) {
+        close();
+      }
+    });
+    $(document).on('keydown', onKeyDown);
+
+    $actions.append($close);
+    $dialog.append($title).append($textarea).append($actions);
+    $backdrop.append($dialog);
+    $('body').append($backdrop);
+    requestAnimationFrame(function focusViewer() {
+      $textarea.trigger('focus');
+    });
+  });
+}

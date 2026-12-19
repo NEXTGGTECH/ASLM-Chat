@@ -57,6 +57,7 @@
             "Skills",
             "MCP/mcp.json",
             "Tools/mcp-web-search/models",
+            "Tools/user_files",
             "db.sqlite3"
         ],
         "runFirstRunAfterUpdate": true

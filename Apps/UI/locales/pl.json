@@ -408,7 +408,12 @@
     "pastedUploadFailed": "Przesyłanie nie powiodło się",
     "pastedTypeLabel": "Wklejono",
     "editPastedTitle": "Edytuj wklejoną zawartość",
-    "editPastedPlaceholder": "Edytuj wklejony tekst. Użyj Ctrl/Cmd+Enter, aby zapisać."
+    "editPastedPlaceholder": "Edytuj wklejony tekst. Użyj Ctrl/Cmd+Enter, aby zapisać.",
+    "pastedName": "Wklejony tekst",
+    "pasteAsText": "Wklej jako tekst",
+    "viewPastedTitle": "Wklejony tekst",
+    "viewPastedFailed": "Nie udało się wczytać wklejonego tekstu",
+    "close": "Zamknij"
   },
   "errors": {
     "generic": "Coś poszło nie tak",

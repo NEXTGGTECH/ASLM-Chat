@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -11,6 +12,7 @@ from Services.upload_storage import UploadStorageTarget, save_upload_to_sandbox
 from Services.upload_storage import (
     display_kind_for_upload,
     load_upload_manifest,
+    migrate_legacy_uploads,
     model_upload_payload,
     normalize_tool_server_ids,
     public_upload_payload,
@@ -40,9 +42,11 @@ class _FakeUpload:
 @pytest.fixture
 def isolated_storage(tmp_path, monkeypatch):
     sandbox_root = tmp_path / "_sandbox"
-    upload_root = sandbox_root / "User"
+    legacy_root = sandbox_root / "User"
     manifest_root = tmp_path / "user_files"
+    upload_root = manifest_root / "uploads"
     monkeypatch.setattr(upload_storage, "SANDBOX_ROOT", sandbox_root)
+    monkeypatch.setattr(upload_storage, "LEGACY_USER_UPLOAD_ROOT", legacy_root)
     monkeypatch.setattr(upload_storage, "USER_UPLOAD_ROOT", upload_root)
     monkeypatch.setattr(upload_storage, "USER_FILE_MANIFEST_ROOT", manifest_root)
     return upload_root, manifest_root
@@ -56,14 +60,14 @@ def test_normalize_tool_server_ids_dedupes_and_lowercases():
     assert normalize_tool_server_ids(None) == []
 
 
-# Verify that uploads for the sandbox tool server are routed into the sandbox User tree with the
-# matching model path prefix.
+# Verify that uploads for the sandbox tool server are routed into the persistent upload folder with
+# the matching read-only model path prefix.
 def test_resolve_upload_storage_target_routes_to_sandbox(isolated_storage):
     target = upload_storage.resolve_upload_storage_target(["sandbox"])
 
     assert isinstance(target, UploadStorageTarget)
     assert target.server_id == "sandbox"
-    assert target.model_prefix == "/workspace/_sandbox/User"
+    assert target.model_prefix == "/workspace/user_files"
 
 
 # Stored names and scopes
@@ -86,8 +90,8 @@ def test_safe_scope_normalizes_and_falls_back_to_pending():
 
 # Saving uploads
 
-# Verify that saving an upload stores one file under the sandbox root, writes the manifest under the
-# external root by content hash, and returns the public payload.
+# Verify that saving an upload stores one file under the persistent upload root, writes the manifest
+# under the external root by content hash, and returns the public payload.
 def test_save_upload_persists_file_and_manifest(isolated_storage):
     upload_root, manifest_root = isolated_storage
     upload = _FakeUpload("notes.txt", b"hello upload", "text/plain")
@@ -95,13 +99,14 @@ def test_save_upload_persists_file_and_manifest(isolated_storage):
     # Act: save the upload.
     manifest, payload = save_upload_to_sandbox(upload)
 
-    # Assert: the file landed under the sandbox User tree and the manifest describes it.
+    # Assert: the file landed under the persistent upload root and the manifest describes it.
     stored_files = [path for path in upload_root.rglob("*") if path.is_file()]
     assert len(stored_files) == 1
     assert manifest.name == "notes.txt"
-    assert manifest.sandbox_path.startswith("/workspace/_sandbox/User/")
+    assert manifest.sandbox_path.startswith("/workspace/user_files/")
     assert manifest.sandbox_path.endswith("__notes.txt")
     assert manifest.recommended_tools == ["sandbox"]
+    assert not (upload_root / "_incoming").exists()
 
     # The manifest is stored per content hash under the external root.
     assert (manifest_root / manifest.sha256).is_dir()
@@ -113,6 +118,24 @@ def test_save_upload_persists_file_and_manifest(isolated_storage):
     assert payload["file_id"] == manifest.file_id
     assert payload["content_url"] == f"/api/uploads/{manifest.file_id}/content/"
     assert payload["display_kind"] == "text"
+    assert payload["pasted"] is False
+
+
+# Verify that a pasted-text upload is marked in the manifest and in the public payload.
+def test_save_pasted_upload_marks_manifest_and_payload(isolated_storage):
+    manifest, payload = save_upload_to_sandbox(
+        _FakeUpload("pasted.txt", b"long pasted text", "text/plain"),
+        pasted=True,
+    )
+
+    assert manifest.pasted is True
+    assert payload["pasted"] is True
+    assert payload["display_kind"] == "pasted"
+    assert payload["type_label"] == "Pasted"
+    reloaded = load_upload_manifest(manifest.file_id)
+    assert reloaded is not None
+    assert reloaded["pasted"] is True
+    assert public_upload_payload(reloaded)["pasted"] is True
 
 
 # Verify that saving the same content twice yields the same file id and a single stored file.
@@ -124,6 +147,25 @@ def test_save_upload_is_deduplicated_by_content(isolated_storage):
     assert first[0].file_id == second[0].file_id
     stored_files = [path for path in upload_root.rglob("*") if path.is_file()]
     assert len(stored_files) == 1
+
+
+# Verify that equal pasted-text uploads are kept as separate stored attachments with distinct ids.
+def test_save_pasted_uploads_are_not_deduplicated(isolated_storage):
+    upload_root, _manifest_root = isolated_storage
+    first_manifest, _first_payload = save_upload_to_sandbox(
+        _FakeUpload("pasted.txt", b"same pasted text", "text/plain"),
+        pasted=True,
+    )
+    second_manifest, _second_payload = save_upload_to_sandbox(
+        _FakeUpload("pasted.txt", b"same pasted text", "text/plain"),
+        pasted=True,
+    )
+
+    assert first_manifest.file_id != second_manifest.file_id
+    stored_files = [path for path in upload_root.rglob("*") if path.is_file()]
+    assert len(stored_files) == 2
+    assert load_upload_manifest(first_manifest.file_id) is not None
+    assert load_upload_manifest(second_manifest.file_id) is not None
 
 
 # Verify that a path-traversal upload name is reduced to its safe basename in the returned payload.
@@ -179,7 +221,22 @@ def test_resolve_host_path_maps_model_path_back_to_disk(isolated_storage):
     assert host_path.parent.parent == upload_root.resolve()
 
 
-# Verify that empty paths, paths outside the sandbox User tree and paths that escape it with ".."
+# Verify that a legacy manifest path falls back to the migrated file under the persistent upload root.
+def test_resolve_host_path_accepts_legacy_prefix_for_migrated_file(isolated_storage):
+    upload_root, _manifest_root = isolated_storage
+    relative = Path("abc123") / "file__old.txt"
+    target = upload_root / relative
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"migrated")
+
+    resolved = resolve_uploaded_file_host_path({
+        "sandbox_path": f"/workspace/_sandbox/User/{relative.as_posix()}",
+    })
+
+    assert resolved == target.resolve()
+
+
+# Verify that empty paths, paths outside the upload prefixes and paths that escape them with ".."
 # raise an error instead of resolving.
 def test_resolve_host_path_rejects_escapes_and_missing_files():
     with pytest.raises(FileNotFoundError):
@@ -188,6 +245,8 @@ def test_resolve_host_path_rejects_escapes_and_missing_files():
         resolve_uploaded_file_host_path({"sandbox_path": "/workspace/Other/file.txt"})
     with pytest.raises((FileNotFoundError, ValueError)):
         resolve_uploaded_file_host_path({"sandbox_path": "/workspace/_sandbox/User/../secret.txt"})
+    with pytest.raises((FileNotFoundError, ValueError)):
+        resolve_uploaded_file_host_path({"sandbox_path": "/workspace/user_files/../secret.txt"})
 
 
 # Legacy sidecar manifests
@@ -195,9 +254,9 @@ def test_resolve_host_path_rejects_escapes_and_missing_files():
 # Verify that a manifest stored next to the file in the legacy sidecar layout still loads by file id
 # and unknown or empty ids return None.
 def test_load_upload_manifest_falls_back_to_legacy_sidecars(isolated_storage):
-    upload_root, _manifest_root = isolated_storage
-
-    sidecar = upload_root / "legacy"
+    _upload_root, _manifest_root = isolated_storage
+    legacy_root = upload_storage.LEGACY_USER_UPLOAD_ROOT
+    sidecar = legacy_root / "legacy"
     sidecar.mkdir(parents=True)
     document = {"file_id": "abc123", "sha256": "abc", "name": "old.txt"}
     sidecar.joinpath("abc123__old.txt.manifest.json").write_text(
@@ -207,6 +266,81 @@ def test_load_upload_manifest_falls_back_to_legacy_sidecars(isolated_storage):
     assert load_upload_manifest("abc123") == document
     assert load_upload_manifest("missing-id") is None
     assert load_upload_manifest("") is None
+
+
+# Verify that migrating legacy uploads moves the referenced file, rewrites the manifest sandbox path,
+# and is idempotent on the second run.
+def test_migrate_legacy_uploads_moves_files_and_rewrites_manifests(isolated_storage):
+    upload_root, manifest_root = isolated_storage
+    legacy_root = upload_storage.LEGACY_USER_UPLOAD_ROOT
+    relative = Path("abc123") / "file__old.txt"
+    legacy_file = legacy_root / relative
+    legacy_file.parent.mkdir(parents=True)
+    legacy_file.write_bytes(b"legacy")
+    manifest_path = manifest_root / "abc123" / "file.manifest.json"
+    manifest_path.parent.mkdir(parents=True)
+    manifest = {
+        "file_id": "file",
+        "name": "old.txt",
+        "mime": "text/plain",
+        "size_bytes": 6,
+        "sha256": "abc123",
+        "sandbox_path": f"/workspace/_sandbox/User/{relative.as_posix()}",
+        "text_available": True,
+        "text_preview": "legacy",
+        "text_total_chars": 6,
+        "text_truncated": False,
+        "vision_available": False,
+        "archive_tree": None,
+        "table_preview": None,
+        "recommended_tools": ["sandbox"],
+    }
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    result = migrate_legacy_uploads()
+
+    assert result == {"moved_files": 1, "updated_manifests": 1}
+    assert (upload_root / relative).read_bytes() == b"legacy"
+    assert not legacy_file.exists()
+    updated = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert updated["sandbox_path"] == f"/workspace/user_files/{relative.as_posix()}"
+    assert migrate_legacy_uploads() == {"moved_files": 0, "updated_manifests": 0}
+
+
+# Verify that migrating an old pasted-text manifest adds the pasted flag so the card keeps its identity.
+def test_migrate_legacy_uploads_marks_old_pasted_text_manifest(isolated_storage):
+    upload_root, manifest_root = isolated_storage
+    legacy_root = upload_storage.LEGACY_USER_UPLOAD_ROOT
+    relative = Path("pasted-sha") / "pasted__pasted.txt"
+    legacy_file = legacy_root / relative
+    legacy_file.parent.mkdir(parents=True)
+    legacy_file.write_text("old pasted text", encoding="utf-8")
+    manifest_path = manifest_root / "pasted-sha" / "pasted.manifest.json"
+    manifest_path.parent.mkdir(parents=True)
+    manifest = {
+        "file_id": "pasted",
+        "name": "pasted.txt",
+        "mime": "text/plain",
+        "size_bytes": 15,
+        "sha256": "pasted-sha",
+        "sandbox_path": f"/workspace/_sandbox/User/{relative.as_posix()}",
+        "text_available": True,
+        "text_preview": "old pasted text",
+        "text_total_chars": 15,
+        "text_truncated": False,
+        "vision_available": False,
+        "archive_tree": None,
+        "table_preview": None,
+        "recommended_tools": ["sandbox"],
+    }
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    migrate_legacy_uploads()
+
+    updated = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert updated["pasted"] is True
+    assert (upload_root / relative).read_text(encoding="utf-8") == "old pasted text"
+    assert public_upload_payload(updated)["display_kind"] == "pasted"
 
 
 # Display kinds and payloads

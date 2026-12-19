@@ -408,7 +408,12 @@
     "pastedUploadFailed": "Caricamento non riuscito",
     "pastedTypeLabel": "Incollato",
     "editPastedTitle": "Modifica contenuto incollato",
-    "editPastedPlaceholder": "Modifica il testo incollato. Usa Ctrl/Cmd+Invio per salvare."
+    "editPastedPlaceholder": "Modifica il testo incollato. Usa Ctrl/Cmd+Invio per salvare.",
+    "pastedName": "Testo incollato",
+    "pasteAsText": "Incolla come testo",
+    "viewPastedTitle": "Testo incollato",
+    "viewPastedFailed": "Impossibile caricare il testo incollato",
+    "close": "Chiudi"
   },
   "errors": {
     "generic": "Si è verificato un errore",

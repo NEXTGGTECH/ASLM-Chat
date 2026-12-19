@@ -400,7 +400,12 @@
     "pastedUploadFailed": "अपलोड विफल",
     "pastedTypeLabel": "पेस्ट किया गया",
     "editPastedTitle": "पेस्ट की गई सामग्री संपादित करें",
-    "editPastedPlaceholder": "पेस्ट किए गए टेक्स्ट को संपादित करें। सहेजने के लिए Ctrl/Cmd+Enter दबाएं।"
+    "editPastedPlaceholder": "पेस्ट किए गए टेक्स्ट को संपादित करें। सहेजने के लिए Ctrl/Cmd+Enter दबाएं।",
+    "pastedName": "पेस्ट किया गया टेक्स्ट",
+    "pasteAsText": "टेक्स्ट के रूप में पेस्ट करें",
+    "viewPastedTitle": "पेस्ट किया गया टेक्स्ट",
+    "viewPastedFailed": "पेस्ट किया गया टेक्स्ट लोड नहीं हो सका",
+    "close": "बंद करें"
   },
   "errors": {
     "generic": "कुछ गलत हो गया",

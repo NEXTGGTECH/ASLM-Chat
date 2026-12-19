@@ -1326,6 +1326,8 @@ export function createChatController(context, dependencies) {
   // Bind one textarea and send button pair to the chat workflow.
   function wireInput($input, $button) {
     $input.on('input', function onInput() {
+      // Any composer edit ends the insert-as-text window of pending pasted artifacts.
+      attachmentUi.invalidatePasteInsertions();
       this.style.height = 'auto';
       this.style.height = `${Math.min(this.scrollHeight, 200)}px`;
       messagesUi.updateSendButtons();
@@ -1359,7 +1361,7 @@ export function createChatController(context, dependencies) {
       const clipboardData = event.originalEvent && event.originalEvent.clipboardData
         ? event.originalEvent.clipboardData
         : event.clipboardData;
-      if (attachmentUi.handleClipboardPaste(clipboardData)) {
+      if (attachmentUi.handleClipboardPaste(clipboardData, { input: $input })) {
         event.preventDefault();
       }
     });

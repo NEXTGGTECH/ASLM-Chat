@@ -392,7 +392,12 @@
     "pastedUploadFailed": "上传失败",
     "pastedTypeLabel": "已粘贴",
     "editPastedTitle": "编辑已粘贴的内容",
-    "editPastedPlaceholder": "编辑已粘贴的文本。使用 Ctrl/Cmd+Enter 保存。"
+    "editPastedPlaceholder": "编辑已粘贴的文本。使用 Ctrl/Cmd+Enter 保存。",
+    "pastedName": "已粘贴的文本",
+    "pasteAsText": "作为文本粘贴",
+    "viewPastedTitle": "已粘贴的文本",
+    "viewPastedFailed": "无法加载已粘贴的文本",
+    "close": "关闭"
   },
   "errors": {
     "generic": "出了点问题",

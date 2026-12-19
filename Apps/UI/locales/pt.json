@@ -408,7 +408,12 @@
     "pastedUploadFailed": "Falha no carregamento",
     "pastedTypeLabel": "Colado",
     "editPastedTitle": "Editar conteúdo colado",
-    "editPastedPlaceholder": "Edite o texto colado. Use Ctrl/Cmd+Enter para guardar."
+    "editPastedPlaceholder": "Edite o texto colado. Use Ctrl/Cmd+Enter para guardar.",
+    "pastedName": "Texto colado",
+    "pasteAsText": "Colar como texto",
+    "viewPastedTitle": "Texto colado",
+    "viewPastedFailed": "Não foi possível carregar o texto colado",
+    "close": "Fechar"
   },
   "errors": {
     "generic": "Algo correu mal",

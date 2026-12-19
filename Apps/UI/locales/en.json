@@ -455,7 +455,12 @@
     "pastedUploadFailed": "Upload failed",
     "pastedTypeLabel": "Pasted",
     "editPastedTitle": "Edit pasted content",
-    "editPastedPlaceholder": "Edit the pasted text. Use Ctrl/Cmd+Enter to save."
+    "editPastedPlaceholder": "Edit the pasted text. Use Ctrl/Cmd+Enter to save.",
+    "pastedName": "Pasted text",
+    "pasteAsText": "Paste as text",
+    "viewPastedTitle": "Pasted text",
+    "viewPastedFailed": "Could not load the pasted text",
+    "close": "Close"
   },
   "errors": {
     "generic": "Something went wrong",

@@ -392,7 +392,12 @@
     "pastedUploadFailed": "アップロード失敗",
     "pastedTypeLabel": "貼り付け済み",
     "editPastedTitle": "貼り付けた内容を編集",
-    "editPastedPlaceholder": "貼り付けたテキストを編集します。Ctrl/Cmd+Enter で保存。"
+    "editPastedPlaceholder": "貼り付けたテキストを編集します。Ctrl/Cmd+Enter で保存。",
+    "pastedName": "貼り付けたテキスト",
+    "pasteAsText": "テキストとして貼り付け",
+    "viewPastedTitle": "貼り付けたテキスト",
+    "viewPastedFailed": "貼り付けたテキストを読み込めませんでした",
+    "close": "閉じる"
   },
   "errors": {
     "generic": "問題が発生しました",

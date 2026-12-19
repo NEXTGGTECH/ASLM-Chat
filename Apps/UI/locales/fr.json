@@ -408,7 +408,12 @@
     "pastedUploadFailed": "Échec du téléchargement",
     "pastedTypeLabel": "Collé",
     "editPastedTitle": "Modifier le contenu collé",
-    "editPastedPlaceholder": "Modifiez le texte collé. Utilisez Ctrl/Cmd+Entrée pour enregistrer."
+    "editPastedPlaceholder": "Modifiez le texte collé. Utilisez Ctrl/Cmd+Entrée pour enregistrer.",
+    "pastedName": "Texte collé",
+    "pasteAsText": "Coller comme texte",
+    "viewPastedTitle": "Texte collé",
+    "viewPastedFailed": "Impossible de charger le texte collé",
+    "close": "Fermer"
   },
   "errors": {
     "generic": "Une erreur s'est produite",

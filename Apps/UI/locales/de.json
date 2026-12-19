@@ -400,7 +400,12 @@
     "pastedUploadFailed": "Hochladen fehlgeschlagen",
     "pastedTypeLabel": "Eingefügt",
     "editPastedTitle": "Eingefügten Inhalt bearbeiten",
-    "editPastedPlaceholder": "Bearbeiten Sie den eingefügten Text. Strg/Cmd+Eingabe zum Speichern."
+    "editPastedPlaceholder": "Bearbeiten Sie den eingefügten Text. Strg/Cmd+Eingabe zum Speichern.",
+    "pastedName": "Eingefügter Text",
+    "pasteAsText": "Als Text einfügen",
+    "viewPastedTitle": "Eingefügter Text",
+    "viewPastedFailed": "Der eingefügte Text konnte nicht geladen werden",
+    "close": "Schließen"
   },
   "errors": {
     "generic": "Etwas ist schiefgelaufen",

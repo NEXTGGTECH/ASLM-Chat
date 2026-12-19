@@ -190,18 +190,19 @@ def _save_url_read_result_to_user_files(url: str, content: str) -> None:
         return
     try:
         from Services.upload_storage import (
-            USER_FILE_MANIFEST_ROOT,
+            SANDBOX_MODEL_PREFIX,
+            USER_UPLOAD_ROOT,
+            _manifest_storage_path,
             _safe_scope,
             _write_manifest,
             build_uploaded_file_manifest,
         )
-        from pathlib import Path as _PPath
         import json as _json
 
         # Store the page under a per-URL scope directory with a unique, filesystem-safe file name.
         safe_hash = _re.sub(r"[^a-fA-F0-9]+", "", _hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]) or "url"
         scope = _safe_scope(safe_hash)
-        target_dir = USER_FILE_MANIFEST_ROOT / scope
+        target_dir = USER_UPLOAD_ROOT / scope
         target_dir.mkdir(parents=True, exist_ok=True)
 
         file_id = _uuid.uuid4().hex
@@ -216,20 +217,17 @@ def _save_url_read_result_to_user_files(url: str, content: str) -> None:
             file_bytes,
             name=safe_name,
             mime="text/markdown",
-            sandbox_path=f"/workspace/_sandbox/User/{scope}/{stored_name}",
+            sandbox_path=f"{SANDBOX_MODEL_PREFIX}/{scope}/{stored_name}",
             model_supports_vision=False,
             file_id=file_id,
             tool_server_id="web_search",
         )
         _write_manifest(manifest)
 
-        # Augment the manifest with URL source info (written next to the .manifest.json).
+        # Augment the manifest with URL source info in the private manifest folder.
         try:
-            mpath = file_path.with_name(file_path.name + ".manifest.json")
-            if mpath.exists():
-                data = _json.loads(mpath.read_text(encoding="utf-8"))
-            else:
-                data = {}
+            mpath = _manifest_storage_path(manifest)
+            data = _json.loads(mpath.read_text(encoding="utf-8")) if mpath.exists() else manifest.to_dict()
             data.update({
                 "source_url": url,
                 "source_kind": "url_attachment_read_page",
@@ -734,6 +732,7 @@ def upload_files_api(request):
     # (a form list, or a JSON array in a single field).
     scope = request.POST.get("chat_id") or request.POST.get("scope") or "pending"
     model_supports_vision = str(request.POST.get("supports_vision", "")).lower() in {"1", "true", "yes"}
+    pasted = str(request.POST.get("pasted", "")).lower() in {"1", "true", "yes"}
     tool_server_ids = request.POST.getlist("tool_server_ids")
     if not tool_server_ids:
         raw_tool_server_ids = str(request.POST.get("tool_server_ids") or "").strip()
@@ -754,6 +753,7 @@ def upload_files_api(request):
                 scope=scope,
                 model_supports_vision=model_supports_vision,
                 tool_server_ids=tool_server_ids,
+                pasted=pasted,
             )
             public_files.append(public_payload)
         except Exception as exc:
@@ -1595,22 +1595,31 @@ def _resolve_shared_file_path(raw_path: str) -> Path:
     if not cleaned or "\x00" in cleaned:
         raise ValueError("Missing shared file path.")
 
+    from Services import upload_storage
+
     _, workspace, mount = get_sandbox_target()
     legacy_root = (settings.BASE_DIR / "Tools" / "mcp-sandbox" / "_sandbox").resolve()
-    roots = tuple(dict.fromkeys((workspace, legacy_root)))
+    upload_root = upload_storage.USER_UPLOAD_ROOT.resolve()
+    upload_prefix = upload_storage.SANDBOX_MODEL_PREFIX
+    roots = tuple(dict.fromkeys((workspace, legacy_root, upload_root)))
     raw = Path(cleaned)
     candidates = [raw] if raw.is_absolute() else []
 
-    # Translate container paths from both workspace layouts, including a mount at /workspace itself.
+    # Translate container paths from the workspace layouts and the read-only upload mount.
     relative = cleaned if not raw.anchor and not cleaned.startswith("/") else ""
     relative_roots = roots
-    for prefix in sorted({mount, "/workspace/_sandbox", "/home/sandbox", "/mnt/data"}, key=len, reverse=True):
+    container_prefixes = {
+        mount, "/workspace/_sandbox", "/home/sandbox", "/mnt/data", upload_prefix,
+    }
+    for prefix in sorted(container_prefixes, key=len, reverse=True):
         if cleaned.startswith(f"{prefix}/"):
             relative = cleaned[len(prefix) + 1:]
             if prefix == mount:
                 relative_roots = (workspace,)
             elif prefix == "/workspace/_sandbox":
                 relative_roots = (legacy_root,)
+            elif prefix == upload_prefix:
+                relative_roots = (upload_root,)
             break
 
     if relative:

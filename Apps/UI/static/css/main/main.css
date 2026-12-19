@@ -1575,8 +1575,24 @@
   cursor: pointer;
 }
 
-.file-preview-chip.is-pasted:hover {
+.file-preview-insert-text {
+  grid-column: 2;
+  justify-self: start;
+  margin-top: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface-tertiary);
+  color: var(--c-text);
+  font-size: var(--font-size-caption-2);
+  line-height: var(--leading-ui);
+  cursor: pointer;
+}
+
+.file-preview-insert-text:focus-visible {
   border-color: var(--c-primary);
+  color: var(--c-primary);
+  outline: none;
 }
 
 .file-preview-chip.is-url {
@@ -3437,6 +3453,25 @@
   background: var(--activity-card-bg);
   color: inherit;
   white-space: normal;
+}
+
+.msg-upload-file-chip.is-pasted {
+  cursor: pointer;
+}
+
+.msg-upload-file-chip.is-pasted:focus-visible {
+  border-color: var(--activity-card-border-hover);
+  background: var(--activity-card-bg-hover);
+  outline: none;
+}
+
+.msg-upload-file-chip.is-pasted .msg-upload-file-badge {
+  box-sizing: border-box;
+  padding: 0 2px;
+  overflow: hidden;
+  font-size: 9px;
+  line-height: 1.05;
+  text-align: center;
 }
 
 .msg-upload-file-badge {
@@ -6569,14 +6604,14 @@ body.is-resizing-reasoning-drawer * {
 }
 
 .aslm-dialog--editor {
-  width: min(720px, 94vw);
-  max-height: 72vh;
+  width: min(936px, 94vw);
+  max-height: 94vh;
 }
 
 .aslm-dialog-textarea {
   width: 100%;
-  min-height: 220px;
-  max-height: 48vh;
+  min-height: 286px;
+  max-height: 62vh;
   resize: vertical;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   font-size: 13px;
@@ -6586,14 +6621,22 @@ body.is-resizing-reasoning-drawer * {
   border-radius: var(--r-sm);
   background: var(--surface-primary);
   color: var(--c-text);
-  white-space: pre;
-  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .aslm-dialog-textarea:focus {
   outline: none;
   border-color: var(--c-primary);
   box-shadow: 0 0 0 1px var(--focus-ring);
+}
+
+.aslm-dialog-textarea--readonly {
+  resize: none;
+  cursor: text;
 }
 
 /* Add-skills dialog */

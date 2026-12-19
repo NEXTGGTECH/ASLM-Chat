@@ -81,7 +81,7 @@ def _inspect_sandbox(target: tuple[str, Path, str]) -> tuple[str, int] | None:
     ):
         return None
     labels = info["Config"].get("Labels") or {}
-    if labels.get("org.aslm.sandbox.supervisor-runtime") != "container-v2":
+    if labels.get("org.aslm.sandbox.supervisor-runtime") != "container-v3":
         return None
     return container_id, int(state["Pid"])
 

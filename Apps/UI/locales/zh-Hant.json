@@ -392,7 +392,12 @@
     "pastedUploadFailed": "上傳失敗",
     "pastedTypeLabel": "已貼上",
     "editPastedTitle": "編輯已貼上的內容",
-    "editPastedPlaceholder": "編輯已貼上的文字。使用 Ctrl/Cmd+Enter 儲存。"
+    "editPastedPlaceholder": "編輯已貼上的文字。使用 Ctrl/Cmd+Enter 儲存。",
+    "pastedName": "已貼上的文字",
+    "pasteAsText": "作為文字貼上",
+    "viewPastedTitle": "已貼上的文字",
+    "viewPastedFailed": "無法載入已貼上的文字",
+    "close": "關閉"
   },
   "errors": {
     "generic": "發生錯誤",

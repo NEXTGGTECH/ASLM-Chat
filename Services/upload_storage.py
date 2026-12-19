@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import uuid
 import hashlib
 from dataclasses import dataclass
@@ -16,14 +17,18 @@ from Services.file_manifests import UploadedFileManifest, build_uploaded_file_ma
 from Services.file_manifests import guess_upload_mime
 
 
-# Host locations: the mcp-sandbox tree, the folder inside it that receives user uploads, and the
-# separate folder that holds the private manifests of those uploads.
+# Host locations: the persistent folder that stores uploaded files (outside the self-cleaning sandbox
+# workspace), the legacy sandbox folder that held them before the move, and the separate folder that
+# holds the private manifests of those uploads.
 SANDBOX_ROOT = settings.BASE_DIR / "Tools" / "mcp-sandbox" / "_sandbox"
-USER_UPLOAD_ROOT = SANDBOX_ROOT / "User"
+LEGACY_USER_UPLOAD_ROOT = SANDBOX_ROOT / "User"
 USER_FILE_MANIFEST_ROOT = settings.BASE_DIR / "Tools" / "user_files"
+USER_UPLOAD_ROOT = USER_FILE_MANIFEST_ROOT / "uploads"
 
-# Path of USER_UPLOAD_ROOT as the model sees it inside the sandbox, and the suffix of manifest files.
-SANDBOX_MODEL_PREFIX = "/workspace/_sandbox/User"
+# Model-facing prefixes: the read-only mount of USER_UPLOAD_ROOT inside the sandbox and the legacy
+# path that older manifests still carry. Manifest files use UPLOAD_MANIFEST_SUFFIX.
+SANDBOX_MODEL_PREFIX = "/workspace/user_files"
+LEGACY_SANDBOX_MODEL_PREFIX = "/workspace/_sandbox/User"
 UPLOAD_MANIFEST_SUFFIX = ".manifest.json"
 
 # Size limits in bytes: the largest accepted upload, and the largest upload still kept in memory
@@ -56,8 +61,8 @@ def normalize_tool_server_ids(tool_server_ids: list[str] | None) -> list[str]:
     return normalized
 
 
-# Route UI uploads to the mcp-sandbox tree. The tool server ids are accepted for the caller's
-# convenience but do not change the target: every upload goes to the sandbox.
+# Route UI uploads to the persistent upload folder that the sandbox mounts read-only. The tool
+# server ids are accepted for the caller's convenience but do not change the target.
 def resolve_upload_storage_target(tool_server_ids: list[str] | None = None) -> UploadStorageTarget:
     _ = tool_server_ids
     return UploadStorageTarget("sandbox", USER_UPLOAD_ROOT, SANDBOX_MODEL_PREFIX)
@@ -122,13 +127,20 @@ def public_upload_payload(manifest: UploadedFileManifest | dict[str, Any], *, st
         name = manifest.name
         mime = manifest.mime
         size_bytes = manifest.size_bytes
+        pasted = bool(manifest.pasted)
     else:
         file_id = str((manifest or {}).get("file_id") or "")
         name = str((manifest or {}).get("name") or "uploaded-file")
         mime = str((manifest or {}).get("mime") or "application/octet-stream")
         size_bytes = int((manifest or {}).get("size_bytes") or 0)
+        pasted = bool((manifest or {}).get("pasted"))
 
-    display_kind, type_label = display_kind_for_upload(name, mime)
+    # Pasted text artifacts keep their own card identity so the UI can tell them apart from files
+    # that merely have a similar name.
+    if pasted:
+        display_kind, type_label = "pasted", "Pasted"
+    else:
+        display_kind, type_label = display_kind_for_upload(name, mime)
     return {
         "file_id": file_id,
         "name": name,
@@ -138,6 +150,7 @@ def public_upload_payload(manifest: UploadedFileManifest | dict[str, Any], *, st
         "display_kind": display_kind,
         "type_label": type_label,
         "content_url": f"/api/uploads/{file_id}/content/" if file_id else "",
+        "pasted": pasted,
     }
 
 
@@ -193,27 +206,35 @@ def _model_sandbox_path(model_prefix: str, scope: str, stored_name: str) -> str:
     return f"{model_prefix}/{scope}/{stored_name}".replace("\\", "/")
 
 
-# Map a stored manifest sandbox_path back to a host file path.
-# Raise FileNotFoundError when the path is missing, outside the upload prefix or not a file,
-# and ValueError when it would escape the upload root.
+# Map a stored manifest sandbox_path back to a host file path. New manifests point at the read-only
+# mount of USER_UPLOAD_ROOT; legacy manifests point at the old sandbox User tree and fall back to
+# the migrated location. Raise FileNotFoundError when the path is missing, outside the upload
+# prefixes or not a file, and ValueError when it would escape the upload root.
 def resolve_uploaded_file_host_path(manifest: dict[str, Any]) -> Path:
     sandbox_path = str((manifest or {}).get("sandbox_path") or "").strip().replace("\\", "/")
     if not sandbox_path:
         raise FileNotFoundError("Uploaded file content is not available")
 
-    # Strip the model prefix and resolve under the upload root, refusing path traversal.
-    mcp_prefix = f"{SANDBOX_MODEL_PREFIX}/"
-    if not sandbox_path.startswith(mcp_prefix):
+    # Pick the allowed host roots for the model-facing prefix.
+    new_prefix = f"{SANDBOX_MODEL_PREFIX}/"
+    legacy_prefix = f"{LEGACY_SANDBOX_MODEL_PREFIX}/"
+    if sandbox_path.startswith(new_prefix):
+        relative = sandbox_path[len(new_prefix):].lstrip("/")
+        roots = (USER_UPLOAD_ROOT.resolve(),)
+    elif sandbox_path.startswith(legacy_prefix):
+        relative = sandbox_path[len(legacy_prefix):].lstrip("/")
+        roots = (LEGACY_USER_UPLOAD_ROOT.resolve(), USER_UPLOAD_ROOT.resolve())
+    else:
         raise FileNotFoundError("Uploaded file content is not available")
-    relative = sandbox_path[len(mcp_prefix):].lstrip("/")
-    root = USER_UPLOAD_ROOT.resolve()
 
-    target = (root / relative).resolve()
-    if root != target and root not in target.parents:
-        raise ValueError("Unsafe uploaded file path")
-    if not target.is_file():
-        raise FileNotFoundError("Uploaded file not found")
-    return target
+    # Resolve under each root, refusing path traversal and returning the first existing file.
+    for root in roots:
+        target = (root / relative).resolve()
+        if root != target and root not in target.parents:
+            raise ValueError("Unsafe uploaded file path")
+        if target.is_file():
+            return target
+    raise FileNotFoundError("Uploaded file not found")
 
 
 # Return the SHA-256 hex digest of the file bytes.
@@ -305,6 +326,7 @@ def _find_stored_manifest(
     size_bytes: int,
     clean_name: str,
     sandbox_path: str | None = None,
+    pasted: bool = False,
 ) -> dict[str, Any] | None:
     for manifest_path in _iter_manifest_paths_for_sha(sha256):
         manifest = _load_manifest_from_sidecar(manifest_path)
@@ -315,6 +337,8 @@ def _find_stored_manifest(
         if int(manifest.get("size_bytes") or 0) != size_bytes:
             continue
         if str(manifest.get("name") or "") != clean_name:
+            continue
+        if bool(manifest.get("pasted")) != bool(pasted):
             continue
         if sandbox_path and str(manifest.get("sandbox_path") or "") != sandbox_path:
             continue
@@ -332,6 +356,7 @@ def _find_existing_upload(
     safe_scope: str,
     clean_name: str,
     file_bytes: bytes,
+    pasted: bool = False,
 ) -> tuple[Path, dict[str, Any] | None] | None:
     expected_sha256 = _file_sha256(file_bytes)
     expected_size = len(file_bytes)
@@ -348,6 +373,7 @@ def _find_existing_upload(
             size_bytes=expected_size,
             clean_name=expected_name,
             sandbox_path=expected_sandbox_path,
+            pasted=pasted,
         )
         if manifest:
             return file_path, manifest
@@ -364,6 +390,7 @@ def _find_existing_upload(
                 manifest_sha == expected_sha256
                 and manifest_size == expected_size
                 and manifest_name == expected_name
+                and bool(manifest.get("pasted")) == bool(pasted)
             ):
                 return file_path, manifest
             continue
@@ -387,11 +414,13 @@ def _find_existing_upload_by_hash(
     sha256: str,
     size_bytes: int,
     clean_name: str,
+    pasted: bool = False,
 ) -> tuple[Path, dict[str, Any] | None] | None:
     manifest = _find_stored_manifest(
         sha256=sha256,
         size_bytes=size_bytes,
         clean_name=clean_name,
+        pasted=pasted,
     )
     if not manifest:
         return None
@@ -449,6 +478,7 @@ def _build_lightweight_upload_manifest(
     sandbox_path: str,
     model_supports_vision: bool,
     tool_server_id: str = "sandbox",
+    pasted: bool = False,
 ) -> UploadedFileManifest:
     # Only the MIME type is derived; every preview field stays empty.
     clean_mime = guess_upload_mime(clean_name, mime)
@@ -468,18 +498,21 @@ def _build_lightweight_upload_manifest(
         archive_tree=None,
         table_preview=None,
         recommended_tools=recommended_tools,
+        pasted=bool(pasted),
     )
 
 
 # Persist one Django uploaded file and return its private manifest plus public payload.
 # The file is stored in a folder named after its content hash, so a repeated upload of the same
-# file reuses the existing copy (and its manifest) instead of storing it again.
+# file reuses the existing copy (and its manifest) instead of storing it again; pasted-text
+# artifacts are kept as separate uploads so equal pastes stay distinct attachments in history.
 def save_upload_to_sandbox(
     uploaded_file: Any,
     *,
     scope: str | None = None,
     model_supports_vision: bool = False,
     tool_server_ids: list[str] | None = None,
+    pasted: bool = False,
 ) -> tuple[UploadedFileManifest, dict[str, Any]]:
     # Reject oversized files by their declared size before reading anything.
     clean_name = normalize_upload_name(getattr(uploaded_file, "name", "") or "uploaded-file")
@@ -487,35 +520,41 @@ def save_upload_to_sandbox(
     if declared_size_bytes > MAX_UPLOAD_BYTES:
         raise ValueError(f"File is too large (max {_format_upload_size(MAX_UPLOAD_BYTES)})")
 
-    # Stream the upload to a temp file and derive the destination folder from its hash.
+    # Stream the upload to a temp file under the private manifest root and derive the destination
+    # folder from its hash.
     storage_target = resolve_upload_storage_target(tool_server_ids)
     mime = str(getattr(uploaded_file, "content_type", "") or "")
     temp_path, size_bytes, file_sha256, file_bytes = _stream_upload_to_temp(
         uploaded_file,
-        incoming_root=storage_target.upload_root,
+        incoming_root=USER_FILE_MANIFEST_ROOT,
     )
     safe_scope = _safe_scope(file_sha256)
     target_dir = storage_target.upload_root / safe_scope
     target_dir.mkdir(parents=True, exist_ok=True)
 
     # Look for an existing copy: by content when the bytes are in memory, by manifest otherwise.
+    # Pasted-text artifacts always get a new identity because each paste is its own attachment.
     try:
-        existing_upload = (
-            _find_existing_upload(
-                target_dir,
-                model_prefix=storage_target.model_prefix,
-                safe_scope=safe_scope,
-                clean_name=clean_name,
-                file_bytes=file_bytes,
+        existing_upload = None
+        if not pasted:
+            existing_upload = (
+                _find_existing_upload(
+                    target_dir,
+                    model_prefix=storage_target.model_prefix,
+                    safe_scope=safe_scope,
+                    clean_name=clean_name,
+                    file_bytes=file_bytes,
+                    pasted=pasted,
+                )
+                if file_bytes is not None
+                else _find_existing_upload_by_hash(
+                    target_dir,
+                    sha256=file_sha256,
+                    size_bytes=size_bytes,
+                    clean_name=clean_name,
+                    pasted=pasted,
+                )
             )
-            if file_bytes is not None
-            else _find_existing_upload_by_hash(
-                target_dir,
-                sha256=file_sha256,
-                size_bytes=size_bytes,
-                clean_name=clean_name,
-            )
-        )
 
         # Reuse the existing copy: drop the fresh temp file and return its manifest, rebuilding the
         # manifest when it is missing or invalid.
@@ -546,6 +585,7 @@ def save_upload_to_sandbox(
                     model_supports_vision=model_supports_vision,
                     file_id=rebuilt_file_id,
                     tool_server_id=storage_target.server_id,
+                    pasted=pasted,
                 )
                 if file_bytes is not None
                 else _build_lightweight_upload_manifest(
@@ -557,6 +597,7 @@ def save_upload_to_sandbox(
                     sandbox_path=sandbox_path,
                     model_supports_vision=model_supports_vision,
                     tool_server_id=storage_target.server_id,
+                    pasted=pasted,
                 )
             )
             _write_manifest(rebuilt_manifest)
@@ -579,6 +620,7 @@ def save_upload_to_sandbox(
                 model_supports_vision=model_supports_vision,
                 file_id=file_id,
                 tool_server_id=storage_target.server_id,
+                pasted=pasted,
             )
             if file_bytes is not None
             else _build_lightweight_upload_manifest(
@@ -590,6 +632,7 @@ def save_upload_to_sandbox(
                 sandbox_path=sandbox_path,
                 model_supports_vision=model_supports_vision,
                 tool_server_id=storage_target.server_id,
+                pasted=pasted,
             )
         )
         _write_manifest(manifest)
@@ -614,11 +657,105 @@ def load_upload_manifest(file_id: str) -> dict[str, Any] | None:
         if manifest and str(manifest.get("file_id") or "") == normalized_id:
             return manifest
 
-    # Legacy fallback for uploads created before manifests were moved out of
-    # the sandbox file tree.
-    for upload_root in (USER_UPLOAD_ROOT,):
+    # Legacy fallback for uploads created before manifests were moved out of the sandbox file tree.
+    for upload_root in (LEGACY_USER_UPLOAD_ROOT, USER_UPLOAD_ROOT):
         for sidecar in upload_root.glob(f"**/*{UPLOAD_MANIFEST_SUFFIX}"):
             manifest = _load_manifest_from_sidecar(sidecar)
             if manifest and str(manifest.get("file_id") or "") == normalized_id:
                 return manifest
     return None
+
+
+# Mark old pasted-text manifests that predate the pasted flag, when their stored name identifies them.
+def _backfill_legacy_pasted_flag(manifest: dict[str, Any]) -> None:
+    if "pasted" not in manifest and str(manifest.get("name") or "") == "pasted.txt":
+        manifest["pasted"] = True
+
+
+# Write a manifest dictionary to disk without dropping fields it carries beyond the dataclass.
+def _rewrite_manifest_dict(manifest_path: Path, manifest: dict[str, Any]) -> None:
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+# Move legacy uploads out of the self-cleaning sandbox workspace into the persistent upload folder and
+# rewrite their manifests to the new model prefix. Return the counts of moved files and updated
+# manifests; unreadable or locked entries are skipped so one failure cannot block startup.
+def migrate_legacy_uploads() -> dict[str, int]:
+    moved_files = 0
+    updated_manifests = 0
+    legacy_prefix = f"{LEGACY_SANDBOX_MODEL_PREFIX}/"
+    legacy_root = LEGACY_USER_UPLOAD_ROOT.resolve()
+    upload_root = USER_UPLOAD_ROOT.resolve()
+
+    # Migrate private manifests stored by content hash; the referenced file is moved only when it
+    # still sits under the old sandbox upload folder.
+    manifest_root = USER_FILE_MANIFEST_ROOT
+    if manifest_root.is_dir():
+        for manifest_path in manifest_root.glob(f"**/*{UPLOAD_MANIFEST_SUFFIX}"):
+            manifest = _load_manifest_from_sidecar(manifest_path)
+            if not manifest:
+                continue
+            sandbox_path = str(manifest.get("sandbox_path") or "").replace("\\", "/")
+            if not sandbox_path.startswith(legacy_prefix):
+                continue
+            relative = sandbox_path[len(legacy_prefix):].lstrip("/")
+            source = (legacy_root / relative).resolve()
+            target = (upload_root / relative).resolve()
+            if legacy_root != source and legacy_root not in source.parents:
+                continue
+            if upload_root != target and upload_root not in target.parents:
+                continue
+            try:
+                if source.is_file() and not target.is_file():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(source), str(target))
+                    moved_files += 1
+                if not target.is_file():
+                    continue
+                manifest["sandbox_path"] = f"{SANDBOX_MODEL_PREFIX}/{relative}"
+                _backfill_legacy_pasted_flag(manifest)
+                _rewrite_manifest_dict(manifest_path, manifest)
+                updated_manifests += 1
+            except OSError:
+                # A locked or vanished entry is retried on the next startup; other entries continue.
+                continue
+
+    # Migrate legacy sidecar manifests stored next to the files in the old sandbox tree.
+    if legacy_root.is_dir():
+        for sidecar in legacy_root.glob(f"**/*{UPLOAD_MANIFEST_SUFFIX}"):
+            manifest = _load_manifest_from_sidecar(sidecar)
+            if not manifest:
+                continue
+            file_path = sidecar.with_name(sidecar.name[:-len(UPLOAD_MANIFEST_SUFFIX)])
+            if not file_path.is_file():
+                continue
+            try:
+                relative = file_path.resolve().relative_to(legacy_root).as_posix()
+            except (OSError, ValueError):
+                continue
+            target = (upload_root / relative).resolve()
+            if upload_root != target and upload_root not in target.parents:
+                continue
+            try:
+                if not target.is_file():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(file_path), str(target))
+                    moved_files += 1
+                manifest["sandbox_path"] = f"{SANDBOX_MODEL_PREFIX}/{relative}"
+                _backfill_legacy_pasted_flag(manifest)
+                parsed = _manifest_from_dict(manifest)
+                if parsed is not None:
+                    _write_manifest(parsed)
+                else:
+                    _rewrite_manifest_dict(_manifest_storage_path(manifest), manifest)
+                sidecar.unlink(missing_ok=True)
+                updated_manifests += 1
+            except (OSError, ValueError):
+                # A locked or vanished entry is retried on the next startup; other entries continue.
+                continue
+
+    return {"moved_files": moved_files, "updated_manifests": updated_manifests}

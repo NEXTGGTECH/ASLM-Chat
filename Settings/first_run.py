@@ -450,6 +450,17 @@ def run(
 
     ensure_skills_dir()
 
+    # Move uploads from the legacy sandbox workspace into the persistent upload folder.
+    from Services.upload_storage import migrate_legacy_uploads
+
+    migrated_uploads = migrate_legacy_uploads()
+    if log and any(migrated_uploads.values()):
+        print(
+            "[ASLM-Chat] Migrated uploads: "
+            f"{migrated_uploads['moved_files']} files, "
+            f"{migrated_uploads['updated_manifests']} manifests."
+        )
+
     # Install the bundled tool environments and their browser binaries.
     _run_tool_bootstrap(log)
 

@@ -392,7 +392,12 @@
     "pastedUploadFailed": "업로드 실패",
     "pastedTypeLabel": "붙여넣음",
     "editPastedTitle": "붙여넣은 콘텐츠 편집",
-    "editPastedPlaceholder": "붙여넣은 텍스트를 편집하세요. Ctrl/Cmd+Enter로 저장."
+    "editPastedPlaceholder": "붙여넣은 텍스트를 편집하세요. Ctrl/Cmd+Enter로 저장.",
+    "pastedName": "붙여넣은 텍스트",
+    "pasteAsText": "텍스트로 붙여넣기",
+    "viewPastedTitle": "붙여넣은 텍스트",
+    "viewPastedFailed": "붙여넣은 텍스트를 불러오지 못했습니다",
+    "close": "닫기"
   },
   "errors": {
     "generic": "문제가 발생했습니다",

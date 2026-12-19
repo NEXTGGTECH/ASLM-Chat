@@ -459,11 +459,38 @@ export function bindEventHandlers(context, dependencies) {
   // Click anywhere on a pasted file chip (except the remove X) opens the editor.
   // This makes the entire attachment widget clickable for editing the pasted content.
   $(document).on('click', '.file-preview-chip.is-pasted', function onPastedFileClick(event) {
-    if ($(event.target).closest('.img-preview-remove').length) {
+    if ($(event.target).closest('.img-preview-remove, .file-preview-insert-text').length) {
       return;
     }
     const index = $(this).closest('[data-idx]').data('idx');
     attachmentsUi.editPastedAttachment(index);
+  });
+
+  // Turn a pending pasted chip back into composer text instead of opening the editor.
+  $(document).on('click', '.file-preview-insert-text', function onInsertPastedAsText(event) {
+    event.stopPropagation();
+    const index = $(this).closest('[data-idx]').data('idx');
+    attachmentsUi.insertPastedAttachmentAsText(index);
+  });
+
+  // Open a read-only viewer for a sent pasted-text attachment card.
+  $(document).on('click', '.msg-upload-file-chip.is-pasted', function onSentPastedClick() {
+    const $card = $(this);
+    const index = Number($card.attr('data-attachment-index'));
+    const attachments = $card.closest('.msg-bubble').data('attachments') || [];
+    if (!Number.isInteger(index) || index < 0 || index >= attachments.length) {
+      return;
+    }
+    attachmentsUi.viewPastedAttachment(attachments[index]);
+  });
+
+  // Activate the sent pasted-text card from the keyboard as a button.
+  $(document).on('keydown', '.msg-upload-file-chip.is-pasted', function onSentPastedKeyDown(event) {
+    if (event.key !== 'Enter' && event.key !== ' ') {
+      return;
+    }
+    event.preventDefault();
+    $(this).trigger('click');
   });
 
 

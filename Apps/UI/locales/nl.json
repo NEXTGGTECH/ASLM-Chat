@@ -400,7 +400,12 @@
     "pastedUploadFailed": "Upload mislukt",
     "pastedTypeLabel": "Geplakt",
     "editPastedTitle": "Geplakte inhoud bewerken",
-    "editPastedPlaceholder": "Bewerk de geplakte tekst. Gebruik Ctrl/Cmd+Enter om op te slaan."
+    "editPastedPlaceholder": "Bewerk de geplakte tekst. Gebruik Ctrl/Cmd+Enter om op te slaan.",
+    "pastedName": "Geplakte tekst",
+    "pasteAsText": "Als tekst plakken",
+    "viewPastedTitle": "Geplakte tekst",
+    "viewPastedFailed": "Kan de geplakte tekst niet laden",
+    "close": "Sluiten"
   },
   "errors": {
     "generic": "Er is iets misgegaan",

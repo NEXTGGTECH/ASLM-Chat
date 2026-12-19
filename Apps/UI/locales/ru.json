@@ -408,7 +408,12 @@
     "pastedUploadFailed": "Ошибка загрузки",
     "pastedTypeLabel": "Вставлено",
     "editPastedTitle": "Редактировать вставленный текст",
-    "editPastedPlaceholder": "Отредактируйте вставленный текст. Ctrl/Cmd+Enter — сохранить."
+    "editPastedPlaceholder": "Отредактируйте вставленный текст. Ctrl/Cmd+Enter — сохранить.",
+    "pastedName": "Вставленный текст",
+    "pasteAsText": "Вставить как текст",
+    "viewPastedTitle": "Вставленный текст",
+    "viewPastedFailed": "Не удалось загрузить вставленный текст",
+    "close": "Закрыть"
   },
   "errors": {
     "generic": "Что-то пошло не так",

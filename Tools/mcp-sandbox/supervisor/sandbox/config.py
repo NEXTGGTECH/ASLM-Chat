@@ -72,6 +72,8 @@ MODEL_WORKSPACE_CONTAINER = (
     if DEFAULT_TASK_DIR not in ("", ".")
     else CONTAINER_WORKSPACE
 )
+# Read-only mount point for persistent user uploads inside the sandbox container.
+USER_FILES_CONTAINER = f"{CONTAINER_WORKSPACE.rstrip('/')}/user_files"
 
 # Unprivileged user that runs commands, and where the supervisor source and its virtualenv live
 # (inside the container, plus the host-side venv location).
@@ -92,6 +94,10 @@ HOST_WORKSPACE = os.getenv(
     "SANDBOX_HOST_WORKSPACE",
     CONTAINER_WORKSPACE if IN_CONTAINER else str(_PROJECT_ROOT),
 )
+# Host folder with persistent user uploads, mounted read-only at USER_FILES_CONTAINER. The default
+# sits next to the sandbox tool folder in Tools/user_files/uploads.
+_DEFAULT_USER_FILES_HOST = str(Path(_PROJECT_ROOT).parent / "user_files" / "uploads")
+USER_FILES_HOST = os.path.abspath(os.getenv("SANDBOX_USER_FILES_HOST", _DEFAULT_USER_FILES_HOST))
 # In production the supervisor source is baked into the image
 # (COPY supervisor /opt/sandbox-src). Bind-mounting the host source tree on top is
 # a dev-only convenience; it must be explicitly opted-in via SANDBOX_DEV_BIND=1 so

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -29,7 +30,10 @@ from sandbox.workspace import (  # noqa: E402
     write,
     edit,
     describe,
+    delete,
     get_secure_task_path,
+    mkdir,
+    move,
     validate_model_path,
 )
 
@@ -298,6 +302,31 @@ class WorkspaceBoundaryTests(unittest.TestCase):
         with patch.object(workspace_mod, "IN_CONTAINER", True):
             p = get_secure_task_path("script.py")
         self.assertEqual(p, workspace.task_root() / "script.py")
+
+    # Verify that read-only user upload paths can be listed and read but not modified.
+    def test_user_files_mount_is_read_only(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            user_files_root = Path(directory) / "user_files"
+            nested = user_files_root / "abc123"
+            nested.mkdir(parents=True)
+            note = nested / "note.txt"
+            note.write_text("uploaded content", encoding="utf-8")
+            with patch.object(workspace_mod, "USER_FILES_HOST", str(user_files_root)):
+                model_path = "/workspace/user_files/abc123/note.txt"
+                read_result = read(model_path)
+                self.assertEqual(read_result["result"]["content"], "uploaded content")
+                listed = ls("/workspace/user_files/abc123")
+                self.assertEqual([entry["name"] for entry in listed["result"]["entries"]], ["note.txt"])
+                with self.assertRaises(ValueError):
+                    write(model_path, "changed")
+                with self.assertRaises(ValueError):
+                    edit(model_path, "uploaded", "changed")
+                with self.assertRaises(ValueError):
+                    delete(model_path)
+                with self.assertRaises(ValueError):
+                    mkdir("/workspace/user_files/new-dir")
+                with self.assertRaises(ValueError):
+                    move(model_path, "note-moved.txt")
 
     # Verify that on the host the legacy upload path /mnt/data/<file> maps to the same relative path under
     # the task root.

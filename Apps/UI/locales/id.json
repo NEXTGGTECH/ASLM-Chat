@@ -392,7 +392,12 @@
     "pastedUploadFailed": "Unggah gagal",
     "pastedTypeLabel": "Ditempel",
     "editPastedTitle": "Edit konten yang ditempel",
-    "editPastedPlaceholder": "Edit teks yang ditempel. Gunakan Ctrl/Cmd+Enter untuk menyimpan."
+    "editPastedPlaceholder": "Edit teks yang ditempel. Gunakan Ctrl/Cmd+Enter untuk menyimpan.",
+    "pastedName": "Teks yang ditempel",
+    "pasteAsText": "Tempel sebagai teks",
+    "viewPastedTitle": "Teks yang ditempel",
+    "viewPastedFailed": "Tidak dapat memuat teks yang ditempel",
+    "close": "Tutup"
   },
   "errors": {
     "generic": "Terjadi kesalahan",

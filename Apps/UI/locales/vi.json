@@ -392,7 +392,12 @@
     "pastedUploadFailed": "Tải lên thất bại",
     "pastedTypeLabel": "Đã dán",
     "editPastedTitle": "Chỉnh sửa nội dung đã dán",
-    "editPastedPlaceholder": "Chỉnh sửa văn bản đã dán. Sử dụng Ctrl/Cmd+Enter để lưu."
+    "editPastedPlaceholder": "Chỉnh sửa văn bản đã dán. Sử dụng Ctrl/Cmd+Enter để lưu.",
+    "pastedName": "Văn bản đã dán",
+    "pasteAsText": "Dán dưới dạng văn bản",
+    "viewPastedTitle": "Văn bản đã dán",
+    "viewPastedFailed": "Không thể tải văn bản đã dán",
+    "close": "Đóng"
   },
   "errors": {
     "generic": "Đã xảy ra lỗi",
