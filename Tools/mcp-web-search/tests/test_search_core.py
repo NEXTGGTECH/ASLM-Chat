@@ -14,7 +14,6 @@ from core.search.health import (
 from core.search.quality import (
     extract_date,
     hub_penalty,
-    infer_query_language,
     is_skip_title,
     markdown_meta_date,
     page_date_score,
@@ -145,13 +144,6 @@ def test_markdown_meta_date_reads_normalized_head():
     future = "**Title:** X\n**Site:** ex.com\n**Date:** 2027-01-01\n\n---\n\nBody."
     assert markdown_meta_date(today, now=now) is None
     assert markdown_meta_date(future, now=now) is None
-
-
-# Verify that the query language is inferred from the script: Latin gives en, Cyrillic ru, Japanese ja.
-def test_infer_query_language_scripts():
-    assert infer_query_language("how to use asyncio") == "en"
-    assert infer_query_language("как настроить роутер") == "ru"
-    assert infer_query_language("非同期処理 チュートリアル") == "ja"
 
 
 # Triage
@@ -732,6 +724,37 @@ def test_web_search_passes_query_as_focus_to_reader(monkeypatch):
     assert captured["allow_browser"] is False
 
 
+# Verify that a Russian query is not routed to a language-specific region and that the result
+# payload carries no detected query language or region.
+def test_web_search_does_not_route_queries_by_language(monkeypatch):
+    import core.search.web_search as ws
+
+    _FakeSerpApi.events = [
+        {
+            "type": "engine", "engine": "google",
+            "payload": {"engine": "google", "provider_family": "google", "status": "success",
+                        "fetch_ms": 1.0, "sources": []},
+        },
+    ]
+    captured: dict = {}
+
+    # Capture the arguments the service passes to the SERP stream.
+    class CapturingSerpApi(_FakeSerpApi):
+        async def search_stream(self, *args, **kwargs):
+            captured.update(kwargs)
+            async for event in _FakeSerpApi.search_stream(self, *args, **kwargs):
+                yield event
+
+    monkeypatch.setattr(ws, "SerpApi", CapturingSerpApi)
+    monkeypatch.setattr(ws, "_get_transport", lambda *_: None)
+
+    service = ws.WebSearchService(tracker=EngineHealthTracker(clock=_Clock()), read_page=_fake_reader)
+    result = asyncio.run(service.search("пористость AlSi10Mg", effort="medium"))
+
+    assert "region" not in captured
+    assert "language" not in result and "region" not in result
+
+
 # Verify that high effort allows the page reader to escalate to the browser.
 def test_web_search_high_allows_browser_escalation(monkeypatch):
     import core.search.web_search as ws
@@ -1019,6 +1042,14 @@ def test_yandex_default_leg_sends_yabrowser_ua():
     req = YandexParser.build_request("q", region="us-en")
     assert "YaBrowser" in req.headers.get("User-Agent", "")
     assert req.primp_target == "chrome"
+
+
+# Verify that the legacy Yandex widget request sends no language restriction parameter.
+def test_legacy_yandex_request_does_not_restrict_language():
+    from core.engines.yandex import LegacyYandexParser
+
+    req = LegacyYandexParser.build_request("пористость", region="ru-ru")
+    assert "lang" not in req.params
 
 
 # Verify that one blocked parse keeps the YaBrowser leg, a second consecutive block flips to the plain

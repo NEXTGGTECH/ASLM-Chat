@@ -1114,26 +1114,6 @@
             ]
         },
         {
-            "key": "web-search-localization-enabled",
-            "name": "Language-aware search",
-            "type": "bool",
-            "default": true,
-            "engine": "python-runtime",
-            "getExec": "main.py get_setting --key web-search-localization-enabled",
-            "setExec": "main.py set_setting --key web-search-localization-enabled --value {value}",
-            "category": "web-search-search"
-        },
-        {
-            "key": "web-search-localization-penalty",
-            "name": "Foreign-language penalty",
-            "type": "number",
-            "default": 0.12,
-            "engine": "python-runtime",
-            "getExec": "main.py get_setting --key web-search-localization-penalty",
-            "setExec": "main.py set_setting --key web-search-localization-penalty --value {value}",
-            "category": "web-search-search"
-        },
-        {
             "key": "web-search-rich-cards-enabled",
             "name": "Rich cards",
             "description": "Wikipedia summary cards and forum discussion blocks for top results",

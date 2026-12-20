@@ -193,12 +193,11 @@ _LANG_COUNTRY = {
 }
 
 
-# Build an Accept-Language header coherent with the query's language.
+# Build an Accept-Language header for a language and country.
 #
 # A real user searching Cyrillic/CJK/etc. text has that language in Accept-Language;
-# sending "en-US" for a Russian query is an anti-signal. The query language is already
-# inferred upstream (search.quality.infer_query_language drives region routing), so the
-# engine only needs to turn its region's language into a header. English returns "" so
+# sending "en-US" for a Russian query is an anti-signal. The engine only needs to turn
+# its region's language into a header. English returns "" so
 # callers keep the profile's own family-styled default (Firefox uses q=0.5, not q=0.9).
 def accept_language_for(language: str, country: str = "") -> str:
     lang = (language or "en").lower()

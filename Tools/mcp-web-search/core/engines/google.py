@@ -99,6 +99,7 @@ class GoogleHtmlParser:
         profile = for_engine("google")
 
         # Clean param set (no num/cr): those push Google into a degraded/withheld layout.
+        # No lr: results are not restricted to one language.
         params = {
             "q": query,
             "filter": "0",
@@ -107,7 +108,6 @@ class GoogleHtmlParser:
             "ie": "utf8",
             "oe": "utf8",
             "hl": f"{language}-{country.upper()}",
-            "lr": f"lang_{language}",
         }
         if timelimit:
             params["tbs"] = f"qdr:{timelimit}"

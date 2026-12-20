@@ -67,7 +67,8 @@ def test_jsonp_decoder_ignores_callback_wrapper():
 
 
 # Verify that the async request builder fetches the bootstrap token once and builds a CSE search
-# request with the engine id, query, safe search, language, country, date sort and referer.
+# request with the engine id, query, safe search, interface language, geolocation, date sort and
+# referer, without language or country result restrictions.
 def test_async_builder_fetches_token_and_builds_search_request(monkeypatch):
     monkeypatch.setenv("GOOGLE_CSE_ID", "test-engine-id")
     _token_cache.clear()
@@ -94,6 +95,7 @@ def test_async_builder_fetches_token_and_builds_search_request(monkeypatch):
     assert request.params["safe"] == "off"
     assert request.params["hl"] == "de"
     assert request.params["gl"] == "DE"
+    assert "lr" not in request.params and "cr" not in request.params
     assert request.params["sort"].startswith("date:r:")
     assert request.headers["Referer"] == "https://cse.google.com/"
 

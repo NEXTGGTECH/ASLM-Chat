@@ -16,12 +16,6 @@ from .parsing import (
     valid_http_url,
 )
 
-# Languages Yandex's site-search widget accepts as the 'lang' argument.
-_SUPPORTED_LANGS = frozenset(
-    {"ru", "en", "be", "fr", "de", "id", "kk", "tt", "tr", "uk"}
-)
-
-
 # Adaptive User-Agent mode for the native ya.ru parser
 
 # Default leg: a Yandex Browser UA on top of the pinned chrome TLS — for ya.ru the
@@ -252,8 +246,8 @@ class LegacyYandexParser:
         _, language = split_region(region)
         profile = for_engine("yandex")
 
-        # Fixed widget parameters; the language is only sent when the widget supports it, and the page number
-        # is zero-based in the p argument. Safe search and time limit are not supported and ignored.
+        # Fixed widget parameters: no language restriction is sent, and the page number is
+        # zero-based in the p argument. Safe search and time limit are not supported and ignored.
         params = {
             "tmpl_version": "releases",
             "text": query,
@@ -261,8 +255,6 @@ class LegacyYandexParser:
             "frame": "1",
             "searchid": "3131712",
         }
-        if language in _SUPPORTED_LANGS:
-            params["lang"] = language
         if page > 1:
             params["p"] = str(page - 1)
 

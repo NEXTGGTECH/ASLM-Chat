@@ -155,7 +155,8 @@ class StartpageParser:
         sc_code = await _get_sc_code(transport)
         profile = for_engine("startpage")
 
-        # Form body: the sc token, the optional date range and, for later pages, the page number and segment.
+        # Form body: the sc token, the optional date range and, for later pages, the page number and
+        # segment. No language field: results are not restricted to one language.
         data: dict[str, str] = {
             "query": query,
             "cat": "web",
@@ -164,7 +165,6 @@ class StartpageParser:
             "abe": "1",
             "qsr": "all",
             "qadf": _SAFESEARCH.get(safesearch, "moderate"),
-            "language": language,
             "lui": language,
         }
         if sc_code:
@@ -175,8 +175,8 @@ class StartpageParser:
             data["page"] = str(page)
             data["segment"] = "startpage.udog"
 
-        # Startpage selects the region in the 'preferences' cookie and the language
-        # in the POST body, mirroring its own search form.
+        # Startpage selects the region in the 'preferences' cookie; no results-language
+        # preference is set.
         prefs = {
             "date_time": "world",
             "disable_family_filter": _SAFESEARCH.get(safesearch, "moderate"),
@@ -188,7 +188,6 @@ class StartpageParser:
             "num_of_results": "10",
             "suggestions": "1",
             "wt_unit": "celsius",
-            "language": language,
             "language_ui": language,
             "search_results_region": f"{language}-{country.upper()}",
         }

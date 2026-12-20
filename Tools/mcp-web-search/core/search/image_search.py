@@ -9,7 +9,6 @@ from core.config import load_search_config
 from core.engines.images import IMAGE_ENGINE_TYPES, BingImagesParser
 from core.fetch.transport import AdaptiveTransport
 
-from .query_locales import analyze_query
 from .serp_api import SerpApi
 from .web_search import canonicalize_url
 
@@ -75,17 +74,15 @@ def _query_relevance(query: str, source: dict[str, Any]) -> float:
 
 
 # Concurrent image search with cross-provider deduplication. Adapted to this core's SerpApi (no page
-# routing: the tool only serves first pages) and to query_locales (the query's own script picks the
-# region, so a Russian query searches Yandex-friendly ru-ru image indexes).
+# routing: the tool only serves first pages).
 class ImageSearchService:
     # Run the configured image adapters, deduplicate by image URL and interleave their ranked results.
-    # Return the query, resolved region and language, the scored sources and the per-engine payloads.
+    # Return the query, the scored sources and the per-engine payloads.
     async def search(
         self,
         query: str,
         *,
         limit: int = 12,
-        region: str = "",
         safesearch: str = "moderate",
         timelimit: str | None = None,
         timeout_seconds: float = 6.0,
@@ -95,10 +92,6 @@ class ImageSearchService:
         if not normalized_query:
             raise ValueError("query must not be empty")
 
-        # The query's own script picks the region (query_locales): image indexes
-        # are far more language-sensitive than web SERPs.
-        analysis = analyze_query(normalized_query)
-        resolved_region = region or analysis.region
         selected = enabled_image_engine_types(enabled_engines)
         per_engine_limit = min(50, max(20, int(limit) * 2))
         transport = AdaptiveTransport(timeout_seconds=timeout_seconds)
@@ -114,7 +107,6 @@ class ImageSearchService:
         try:
             async for event in api.search_stream(
                 normalized_query,
-                region=resolved_region,
                 safesearch=safesearch,
                 timelimit=timelimit,
                 # One cookieless re-roll per engine: image engines soft-block a
@@ -169,8 +161,6 @@ class ImageSearchService:
 
         return {
             "query": normalized_query,
-            "region": resolved_region,
-            "language": analysis.language,
             "sources": merged[: max(1, int(limit))],
             "engines": engine_payloads,
         }

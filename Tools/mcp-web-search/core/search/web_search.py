@@ -24,7 +24,6 @@ from core.engines.yandex import LegacyYandexParser
 from core.cache.source_cache import canonicalize_url
 from .health import EngineHealthTracker, get_health_tracker
 from .quality import markdown_meta_date
-from .query_locales import analyze_query
 from .serp_api import SerpApi, _get_transport
 from .triage import TriageAction, TriageSession
 
@@ -582,7 +581,6 @@ class WebSearchService:
         self,
         query: str,
         *,
-        region: str,
         deadline: float,
         query_text: str = "",
         operators: dict[str, Any] | None = None,
@@ -601,7 +599,6 @@ class WebSearchService:
         # Hosted results come back per provider, capped by _HOSTED_MAX_RESULTS.
         return hosted_search_stream(
             query,
-            region=region,
             max_results=_HOSTED_MAX_RESULTS,
             deadline_seconds=deadline,
             query_text=query_text,
@@ -615,7 +612,6 @@ class WebSearchService:
         query: str,
         *,
         effort: str = "low",
-        region: str = "",
         safesearch: str = "moderate",
         timelimit: str | None = None,
         shopping: bool = False,
@@ -639,22 +635,13 @@ class WebSearchService:
         if not dates_resolved:
             query, timelimit = resolve_query_dates(query, load_search_config().query, timelimit)
 
-        # Region routing (§3.2): explicit region wins; otherwise the query's own
-        # script/stop-word locale (query_locales, 20 profiles) picks the home region —
-        # Latin queries also resolve via distinctive diacritics and stop-word hints,
-        # so French/Spanish/Turkish/... search their home region instead of us-en.
-        analysis = analyze_query(query)
-        language = analysis.language
-        if not region:
-            region = analysis.region
-
         # Advanced vertical fields are routes, not boolean supplements. A dedicated
         # shopping query must return products with prices instead of spending the
         # deadline on a normal web SERP and timing out the shopping merge afterward.
         if vertical_only and shopping:
             search_id = _make_search_id()
             source_dicts = await self._shopping_sources(
-                query, profile, language, search_id, start_rank=1
+                query, profile, search_id, start_rank=1
             )
             from core.config import load_search_config
 
@@ -673,8 +660,6 @@ class WebSearchService:
                 "shopping": True,
                 "academic": False,
                 "onion": False,
-                "language": language,
-                "region": region,
                 "engines_used": ["shopping"],
                 "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
                 "model_context": model_context,
@@ -705,8 +690,8 @@ class WebSearchService:
             for engine in engines
         }
         logger.info(
-            "web_search.start effort=%s region=%s language=%s engines=%s query=%r",
-            profile.name, region, language, [e.name for e in engines], query[:160],
+            "web_search.start effort=%s engines=%s query=%r",
+            profile.name, [e.name for e in engines], query[:160],
         )
 
         # SERP client over the shared pooled transport, limited to the selected engines.
@@ -769,7 +754,7 @@ class WebSearchService:
         # as a supplement when keys exist. Hosted is gated to effort tiers that parse
         # (low stays SERP-only and pays no hosted credits).
         event_stream = api.search_stream(
-            query, region=region, safesearch=safesearch, timelimit=timelimit,
+            query, safesearch=safesearch, timelimit=timelimit,
             engine_queries={name: item.query for name, item in provider_queries.items()},
             engine_timelimits={name: item.timelimit for name, item in provider_queries.items()},
             engine_omitted_operators={
@@ -788,7 +773,6 @@ class WebSearchService:
         if profile.parse_budget:
             hosted = self._hosted_stream(
                 query,
-                region=region,
                 deadline=profile.deadline * 0.8,
                 query_text=query_text,
                 operators=operators,
@@ -993,7 +977,7 @@ class WebSearchService:
         if shopping:
             source_dicts.extend(
                 await merge_vertical("shopping", self._shopping_sources(
-                    query, profile, language, search_id, start_rank=len(source_dicts) + 1
+                    query, profile, search_id, start_rank=len(source_dicts) + 1
                 ))
             )
 
@@ -1028,8 +1012,6 @@ class WebSearchService:
             "shopping": shopping,
             "academic": academic,
             "onion": onion,
-            "language": language,
-            "region": region,
             "engines_used": [engine.name for engine in engines],
             "provider_queries": {
                 name: {
@@ -1050,13 +1032,13 @@ class WebSearchService:
     # Run the shopping engine and adapt products into citable source dicts (continuing the
     # citation-handle sequence). Soft-fails to [] so a shopping error never sinks a search.
     async def _shopping_sources(
-        self, query: str, profile: EffortProfile, language: str, search_id: str, *, start_rank: int
+        self, query: str, profile: EffortProfile, search_id: str, *, start_rank: int
     ) -> list[dict[str, Any]]:
         try:
             from core.fetch.shopping import search_shopping
 
             result = await search_shopping(
-                query, effort=profile.name, limit=profile.max_results, language=language
+                query, effort=profile.name, limit=profile.max_results
             )
         except Exception:  # noqa: BLE001 — shopping is supplemental; never fail the search
             logger.warning("shopping search failed for %r", query[:160], exc_info=True)
@@ -1174,7 +1156,6 @@ async def run_web_search(
     query: str,
     *,
     effort: str = "low",
-    region: str = "",
     safesearch: str = "moderate",
     timelimit: str | None = None,
     shopping: bool = False,
@@ -1196,7 +1177,7 @@ async def run_web_search(
     cache = get_hosted_cache()
 
     # shopping/academic are part of the cache/repeat key: vertical and plain runs differ.
-    key_args = dict(region=region, safesearch=safesearch, timelimit=timelimit,
+    key_args = dict(safesearch=safesearch, timelimit=timelimit,
                     effort=effort, shopping=shopping, academic=academic)
     qkey = tracker.query_key(query, **key_args)
 
@@ -1207,7 +1188,7 @@ async def run_web_search(
     # map. Return immediately so an onion run always runs fresh and never pollutes plain state.
     if onion:
         payload = await WebSearchService().search(
-            query, effort=effort, region=region, safesearch=safesearch,
+            query, effort=effort, safesearch=safesearch,
             timelimit=timelimit, shopping=shopping, academic=academic, onion=True,
             vertical_only=vertical_only,
             dates_resolved=dates_resolved,
@@ -1229,7 +1210,7 @@ async def run_web_search(
     else:
         # Cache miss: run the live pipeline.
         payload = await WebSearchService().search(
-            query, effort=effort, region=region, safesearch=safesearch,
+            query, effort=effort, safesearch=safesearch,
             timelimit=timelimit, shopping=shopping, academic=academic,
             vertical_only=vertical_only,
             dates_resolved=dates_resolved,
@@ -1379,12 +1360,6 @@ def _combine_search_results(
         "search_ids": [result.get("search_id") for result in results if result.get("search_id")],
         "effort": effort,
         "search_request": search_request,
-        "languages": list(dict.fromkeys(
-            str(result.get("language") or "") for result in results if result.get("language")
-        )),
-        "regions": list(dict.fromkeys(
-            str(result.get("region") or "") for result in results if result.get("region")
-        )),
         "engines_used": list(dict.fromkeys(
             engine for result in results for engine in (result.get("engines_used") or [])
         )),
@@ -1423,7 +1398,6 @@ async def run_web_search_batch(
     queries: list[str],
     *,
     effort: str = "low",
-    region: str = "",
     safesearch: str = "moderate",
     timelimit: str | None = None,
     shopping: bool = False,
@@ -1432,12 +1406,12 @@ async def run_web_search_batch(
 ) -> dict[str, Any]:
     if not queries:
         return await run_web_search(
-            "", effort=effort, region=region, safesearch=safesearch,
+            "", effort=effort, safesearch=safesearch,
             timelimit=timelimit, shopping=shopping, academic=academic, onion=onion,
         )
     if len(queries) == 1:
         return await run_web_search(
-            queries[0], effort=effort, region=region, safesearch=safesearch,
+            queries[0], effort=effort, safesearch=safesearch,
             timelimit=timelimit, shopping=shopping, academic=academic, onion=onion,
         )
 
@@ -1445,7 +1419,7 @@ async def run_web_search_batch(
     started = time.perf_counter()
     results = await asyncio.gather(*(
         run_web_search(
-            query, effort=effort, region=region, safesearch=safesearch,
+            query, effort=effort, safesearch=safesearch,
             timelimit=timelimit, shopping=shopping, academic=academic, onion=onion,
         )
         for query in queries

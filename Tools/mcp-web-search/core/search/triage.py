@@ -8,8 +8,6 @@ from enum import StrEnum
 from core.profiles import ReputationSnapshot, domain_of
 
 from core.extract.scoring import query_terms
-from core.config import load_search_config
-from .query_locales import analyze_query, detect_result_language, language_mismatch_penalty
 
 from .quality import (
     emd_penalty,
@@ -151,17 +149,13 @@ class _SourceState:
 # a millisecond. Learned domain trust enters as a point-in-time ReputationSnapshot the caller loads
 # up front (one DB read per search); per-source scoring stays a dict lookup.
 class TriageSession:
-    # Prepare the per-query context (years, terms, language weight) and the reputation lookups.
+    # Prepare the per-query context (years and terms) and the reputation lookups.
     def __init__(self, query: str, reputation: ReputationSnapshot | None = None) -> None:
         # Query-derived inputs, computed once per session: years and terms (terms feed the
-        # exact-match-domain tell) and the language-mismatch weight, which is 0 when localization
-        # is disabled.
+        # exact-match-domain tell).
         self.query = query
         self._years = query_years(query)
         self._terms = tuple(query_terms(query))
-        self._query_language = analyze_query(query).language
-        localization = load_search_config().localization
-        self._language_weight = localization.language_penalty if localization.enabled else 0.0
 
         # Per-URL scoring state, plus earned domain penalties and proven domains from the reputation snapshot.
         self._states: dict[str, _SourceState] = {}
@@ -209,15 +203,6 @@ class TriageSession:
         # gTLD costumes, hyphen/year-stamped names, exact-match-domain squatting).
         score += suspicious_url_penalty(url)
         score += emd_penalty(url, self._terms)
-
-        # Language-of-result scoring (query_locales): a page written in a script the
-        # query did not use pays a small, capped toll — never a ban, consensus can
-        # always outvote it, and English results never pay at all.
-        if self._language_weight:
-            result_language = detect_result_language(title, snippet, url)
-            score -= language_mismatch_penalty(
-                self._query_language, result_language, self._language_weight
-            )
 
         # Earned negative reputation (TLS failures, systematic empty parses). Magnitude
         # is capped at write-out; consensus votes can still outvote it — two independent
