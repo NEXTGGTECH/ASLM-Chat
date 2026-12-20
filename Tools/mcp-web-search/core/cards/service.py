@@ -11,9 +11,15 @@ import time
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from typing import Any, Awaitable, Callable
-from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import aiohttp
+
+from core.fetch.mediawiki import (
+    wiki_api_cache as _wiki_api_by_base,
+    wiki_api_candidates as _wiki_api_candidates,
+    wiki_article_target as _wiki_target,
+)
 
 # Child of "mcp.server" so card events land in logs/mcp_trace.log (logging_setup).
 logger = logging.getLogger("mcp.server.answer_cards")
@@ -577,65 +583,8 @@ async def _wikipedia_card(
 
 # Any other MediaWiki wiki (Fandom, wiki.gg…)
 
-# Article URLs in every standard MediaWiki $wgArticlePath layout. Nothing here is
-# site-specific: Fandom, wiki.gg, Miraheze, Wikimedia sister projects (Wikivoyage,
-# Wiktionary…), ArchWiki, PCGamingWiki and self-hosted mod wikis all match one of
-# them. Whether a host really runs MediaWiki is learned from its API (see below).
-# The layouts, in order: /wiki/T and /ru/wiki/T, /w/T, /title/T (ArchWiki style), /index.php/T.
-_WIKI_ARTICLE_PATHS = (
-    re.compile(r"^(?P<prefix>/[a-z]{2,3}(?:-[a-z]{2,4})?)?/wiki/(?P<title>.+)$"),
-    re.compile(r"^/w/(?!(?:index|api|load)\.php)(?P<title>[^/].*)$"),
-    re.compile(r"^/title/(?P<title>.+)$"),
-    re.compile(r"^(?P<prefix>(?:/[^/]+)*?)/index\.php/(?P<title>.+)$"),
-)
-
 # Maximum number of infobox facts in a wiki card.
 _WIKI_FACT_LIMIT = 15
-
-# base URL -> working api.php; "" marks a host that turned out not to be MediaWiki,
-# so a site that merely shares a URL shape costs one probe per process.
-_wiki_api_by_base: dict[str, str] = {}
-
-
-# Return (wiki base URL, page title) for a URL that looks like a MediaWiki article, or None.
-# Wikipedia itself is excluded because it gets the richer Wikidata card.
-def _wiki_target(url: str) -> tuple[str, str] | None:
-    parsed = urlsplit(url)
-    host = (parsed.hostname or "").lower()
-
-    # Wikipedia gets the richer Wikidata card instead.
-    if not host or host == "wikipedia.org" or host.endswith(".wikipedia.org"):
-        return None
-    root = f"{parsed.scheme or 'https'}://{host}"
-
-    # Extract the title (and any language/path prefix) from the index.php query or a known layout.
-    if parsed.path.endswith("/index.php"):
-        # /index.php?title=T (and /w/index.php?title=T): the API sits next to index.php.
-        raw_title = (parse_qs(parsed.query).get("title") or [""])[0]
-        prefix = parsed.path.removesuffix("/index.php")
-    else:
-        for pattern in _WIKI_ARTICLE_PATHS:
-            match = pattern.match(parsed.path)
-            if match:
-                raw_title = match.group("title")
-                prefix = match.groupdict().get("prefix") or ""
-                break
-        else:
-            return None
-    title = unquote(raw_title).replace("_", " ").strip()
-    if not title:
-        return None
-    return root + prefix, title
-
-
-# Return the api.php URLs to probe for a wiki base URL, in order and without duplicates.
-def _wiki_api_candidates(base: str) -> list[str]:
-    parts = urlsplit(base)
-    root = f"{parts.scheme}://{parts.hostname}"
-
-    # The two layouts MediaWiki installs use: api.php beside the article prefix
-    # (Fandom, wiki.gg, /ru/ language wikis) or under /w/ (Wikimedia, Miraheze).
-    return list(dict.fromkeys([f"{base}/api.php", f"{root}/w/api.php"]))
 
 
 # Return the text of an HTML node with whitespace collapsed and link-boundary spacing tightened.

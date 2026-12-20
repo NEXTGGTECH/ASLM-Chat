@@ -1403,6 +1403,16 @@ def _tool_cooldown_scope(context: dict[str, Any] | None) -> str:
     return f"chat:{chat_id}" if chat_id else "chat:<unknown>"
 
 
+# Return the normalized read_page find phrase for cooldown keys (empty when no find is given).
+def _normalize_read_page_find(arguments: dict[str, Any] | None) -> str:
+    if not isinstance(arguments, dict):
+        return ""
+    value = arguments.get("find")
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.split()).casefold()
+
+
 # Build cooldown keys for one search or read_page tool invocation. Each entry is a key unique per
 # chat, tool and normalized URL or arguments, paired with a label shown to the model.
 def _tool_cooldown_keys(
@@ -1415,8 +1425,13 @@ def _tool_cooldown_keys(
     scope = _tool_cooldown_scope(context)
     if tool_id == "read_page":
         urls = [_normalize_read_page_url(url) for url in _read_page_urls(arguments)]
+        find_key = _normalize_read_page_find(arguments)
+        raw_find = arguments.get("find") if isinstance(arguments, dict) else None
+        label_suffix = ""
+        if find_key and isinstance(raw_find, str):
+            label_suffix = f" (find: {' '.join(raw_find.split())[:80]})"
         return [
-            (f"{scope}:{tool_id}:url:{url}", url)
+            (f"{scope}:{tool_id}:url:{url}" + (f":find:{find_key}" if find_key else ""), f"{url}{label_suffix}")
             for url in dict.fromkeys(url for url in urls if url)
         ]
     if tool_id == "web_search":

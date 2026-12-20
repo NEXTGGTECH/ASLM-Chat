@@ -723,7 +723,7 @@ def _dataset(row, names, kind, scale, y_scale, categories):
         domain = _histogram(series, bins, domain)
     if domain is None:
         if any("expression" in entry for entry in series):
-            raise ValueError("Set x_min and x_max for formula series")
+            raise ValueError("Set x_min and x_max on the plot block for formula series")
         positions = [point["x"] for entry in series for point in entry["points"]]
         lower, upper = min(positions), max(positions)
         padding = 60_000 if scale == "time" else max(abs(lower) * 0.01, 1)

@@ -269,3 +269,16 @@ def test_custom_widget_resolves_declared_search_images():
     assert photo["thumbnail_url"] == "https://example.test/preview.jpg"
     assert photo["page_url"] == "https://example.test/source"
     assert "images[1]" in turn.create({**definition, "images": [asset, asset]}, custom=True)
+
+
+# Verify that the plot help names the plot block as the place for formula bounds and that validation
+# rejects series-level bounds with the same guidance.
+def test_formula_bounds_help_matches_validator_message():
+    help_text = widget_help({"topic": "plot"})
+    assert "set x_min and x_max on the plot block" in help_text
+    turn = WidgetTurn()
+    result = turn.validate({"definition": {"summary": "Curve", "blocks": [{
+        "type": "plot",
+        "series": [{"expression": "x", "x_min": 0, "x_max": 4}],
+    }]}})
+    assert "Set x_min and x_max on the plot block for formula series" in result

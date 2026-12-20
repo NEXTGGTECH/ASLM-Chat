@@ -38,6 +38,7 @@ from core.mcp_contract import (
     coerce_search_onion,
     coerce_search_queries,
     coerce_search_shopping,
+    decode_query_list_string,
     prepare_search_arguments,
 )
 from core.search_io_logger import write_search_io_event
@@ -275,7 +276,7 @@ async def _rewrite_search_args(args: dict[str, Any]) -> dict[str, Any]:
         # Accept a string or a non-empty list of strings; anything else is passed through.
         if not isinstance(args, dict) or "query" not in args:
             return args
-        raw = args["query"]
+        raw = decode_query_list_string(args["query"])
         if isinstance(raw, str):
             queries = [raw]
         elif isinstance(raw, list) and raw and all(isinstance(item, str) for item in raw):

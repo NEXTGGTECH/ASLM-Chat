@@ -46,9 +46,9 @@ logger = logging.getLogger("services.read_page")
 trace_logger = logging.getLogger("trace.read_page")
 
 # Tag mixed into every read cache key; changing it invalidates all cached reads of the old strategy.
-# Bumped 2026-11 when the normalizer stopped cutting pages at 50k chars: older cache entries hold
-# truncated text that `find` and the adaptive curve must not reuse.
-_READ_PAGE_STRATEGY_VERSION = "2026-11-core-v2"
+# Bumped 2026-12 for JSON documents decoded to readable text: older cache entries hold raw JSON or
+# HTML extraction output that mangled it.
+_READ_PAGE_STRATEGY_VERSION = "2026-12-core-v3"
 
 # Minimum global read deadlines in seconds for Reddit (curl plus browser render) and .onion pages (slow Tor).
 _REDDIT_READ_TIMEOUT_SEC = 60.0
@@ -74,6 +74,7 @@ class RawFetch:
     blocked: bool = False
     timed_out: bool = False
     tls_failed: bool = False
+    content_type: str = ""
 
     # Build a FetchAttempt for the runtime profile store, folding in parse-time stats.
     def attempt(self, *, parse_ms: float = 0.0, quality: int = 0, success: bool = False) -> FetchAttempt:
@@ -234,13 +235,19 @@ async def _fetch_httpx(url: str, timeout: float, tls_verify: bool = True) -> Raw
 
             # Accept HTML from a successful response; an anti-bot page is flagged as blocked and dropped.
             fetch_ms = (time.perf_counter() - t0) * 1000
+            content_type = r.headers.get("content-type", "") if r is not None else ""
             if r is not None and 200 <= r.status_code < 400:
-                if is_non_text_content_type(r.headers.get("content-type", "")):
-                    return RawFetch(None, METHOD_HTTPX, _UA, r.status_code, fetch_ms)
+                if is_non_text_content_type(content_type):
+                    return RawFetch(
+                        None, METHOD_HTTPX, _UA, r.status_code, fetch_ms, content_type=content_type
+                    )
                 text = r.text
                 blocked = bool(text) and is_antibot(text)
                 html = text if text and not blocked else None
-                return RawFetch(html, METHOD_HTTPX, _UA, r.status_code, fetch_ms, blocked=blocked)
+                return RawFetch(
+                    html, METHOD_HTTPX, _UA, r.status_code, fetch_ms,
+                    blocked=blocked, content_type=content_type,
+                )
             return RawFetch(None, METHOD_HTTPX, _UA, r.status_code if r else 0, fetch_ms)
     except UnsafeFetchUrl as exc:
         # An unsafe URL is logged and reported as an empty fetch below.
@@ -288,12 +295,18 @@ async def _fetch_curl_cffi(url: str, timeout: int) -> RawFetch:
 
             # Accept HTML from a successful response; an anti-bot page is flagged as blocked and dropped.
             fetch_ms = (time.perf_counter() - t0) * 1000
-            if is_non_text_content_type(r.headers.get("content-type", "")):
-                return RawFetch(None, METHOD_CURL_CFFI, _UA, int(r.status_code), fetch_ms)
+            content_type = r.headers.get("content-type", "")
+            if is_non_text_content_type(content_type):
+                return RawFetch(
+                    None, METHOD_CURL_CFFI, _UA, int(r.status_code), fetch_ms, content_type=content_type
+                )
             text = r.text
             blocked = bool(text) and is_antibot(text)
             html = text if text and 200 <= int(r.status_code) < 400 and not blocked else None
-            return RawFetch(html, METHOD_CURL_CFFI, _UA, int(r.status_code), fetch_ms, blocked=blocked)
+            return RawFetch(
+                html, METHOD_CURL_CFFI, _UA, int(r.status_code), fetch_ms,
+                blocked=blocked, content_type=content_type,
+            )
         except UnsafeFetchUrl as exc:
             # An unsafe URL is logged and reported as an empty fetch below.
             logger.warning("blocked unsafe read_page curl url=%r reason=%s", url, exc)
@@ -690,18 +703,26 @@ class ReadPageService:
             # Extract markdown from the HTML; parse_ms feeds the runtime profile of the host.
             parse0 = time.perf_counter()
             html_text: str = html
+            content_type = raw.content_type if raw is not None else ""
 
             # Extraction (trafilatura/lxml) is CPU-bound; run it off the event loop so a
             # pathological page can't block the loop — that would freeze sibling parses
             # AND make the asyncio deadline unenforceable (timeouts fire only at awaits).
-            # Build the markdown of the current variant: Next.js RSC text when preferred and available,
-            # otherwise the normalized DOM plus data-island prose, with retail metadata prepended.
-            def _extract() -> str:
+            # Build the markdown of the current variant: a decoded JSON document when the response is
+            # JSON, Next.js RSC text when preferred and available, otherwise the normalized DOM plus
+            # data-island prose, with retail metadata prepended. The flag reports structured JSON,
+            # whose short markdown must not be judged as a weak page extraction.
+            def _extract() -> tuple[str, bool]:
+                from core.extract.json_content import json_document_to_markdown
+
+                json_md = json_document_to_markdown(cand, html_text, content_type)
+                if json_md:
+                    return json_md, True
                 retail_meta = extract_retail_metadata(cand, html_text)
                 if prefer_rsc:
                     rsc = _nextjs_rsc_to_markdown(cand, html_text)
                     if rsc:
-                        return prepend_retail_metadata(rsc, retail_meta)
+                        return prepend_retail_metadata(rsc, retail_meta), False
                 page_md = normalize_page(cand, html_text)
 
                 # SPA fallback: when the DOM parsed sparse, recover prose from JSON data
@@ -711,11 +732,11 @@ class ReadPageService:
                 island_md = _data_island_supplement(html_text, page_md)
                 if island_md:
                     page_md = f"{page_md}\n\n{island_md}" if page_md.strip() else island_md
-                return prepend_retail_metadata(page_md, retail_meta)
+                return prepend_retail_metadata(page_md, retail_meta), False
 
-            md = await asyncio.get_running_loop().run_in_executor(_io_pool, _extract)
+            md, structured = await asyncio.get_running_loop().run_in_executor(_io_pool, _extract)
             parse_ms = (time.perf_counter() - parse0) * 1000
-            weak = _is_weak_extraction(md, min_length=min_len)
+            weak = False if structured else _is_weak_extraction(md, min_length=min_len)
 
             if raw is not None:
                 self._profiles.record(

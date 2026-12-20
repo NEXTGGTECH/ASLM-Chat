@@ -929,6 +929,26 @@ class ToolCooldownTests(SimpleTestCase):
             )
         )
 
+    # Verify that a find call on a recently read URL is allowed, while repeating the same URL and find
+    # stays blocked as a duplicate.
+    def test_read_page_cooldown_allows_a_different_find(self):
+        tool_event = {"tool_id": "read_page", "tool_name": "Read page"}
+        context = {"chat_id": "chat-a"}
+        plain = {"url": "https://example.com/page"}
+        find = {"url": "https://example.com/page", "find": "Graph"}
+
+        tool_registry.remember_tool_cooldown(tool_event, plain, context=context)
+        self.assertIsNone(tool_registry.consume_tool_cooldown(tool_event, find, context=context))
+        tool_registry.remember_tool_cooldown(tool_event, find, context=context)
+        self.assertIn(
+            "Duplicate read_page blocked",
+            tool_registry.consume_tool_cooldown(tool_event, find, context=context),
+        )
+        self.assertIn(
+            "Duplicate read_page blocked",
+            tool_registry.consume_tool_cooldown(tool_event, plain, context=context),
+        )
+
 
 # Tool preflight
 

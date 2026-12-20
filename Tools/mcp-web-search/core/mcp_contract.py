@@ -31,7 +31,8 @@ MCP_SERVER_DESCRIPTION = "Search and page-reading tools."
 # Model-facing description of the web_search tool in the legacy schema mode (vertical flags such as
 # shopping and academic are separate arguments).
 LEGACY_WEB_SEARCH_TOOL_DESCRIPTION = """Search the web for facts, sources, and documentation.
-Pass query as one focused string or up to three independent queries. Use shopping=true for
+Pass query as one focused string or up to three independent queries. For several queries pass
+a JSON array of strings, never a JSON-encoded string as one query. Use shopping=true for
 prices/offers or academic=true for papers. Effort defaults to medium. Optional search
 operators (site:, quoted phrases, after:) belong in query. Cite returned source handles
 and use read_page for full text when needed.
@@ -44,7 +45,8 @@ a variant: simpler wording, different transliteration or spelling, or translatio
 # Model-facing description of the web_search tool in the advanced schema mode (a vertical argument
 # selects web, academic, shopping or onion).
 ADVANCED_WEB_SEARCH_TOOL_DESCRIPTION = """Search the web for facts, sources, documentation, and research.
-Pass query as a focused string or up to three independent query strings. Optional vertical
+Pass query as a focused string or up to three independent query strings. For several queries pass
+a JSON array of strings, never a JSON-encoded string as one query. Optional vertical
 selects web (default), academic (papers), shopping (prices/offers), or onion when available.
 Optional description is a short UI label; effort defaults to medium. Search operators such
 as site:, quoted phrases, and after: can be included in query when needed.
@@ -113,7 +115,9 @@ Use it when you need:
 
 It works best as the second step after search, once discovery is done and you want to
 read the sources. PDFs, YouTube transcripts, Reddit threads, GitHub pages, StackExchange
-questions, and X/Twitter posts are handled automatically from their URL.
+questions, X/Twitter posts, and MediaWiki wikis (Wikipedia, Fandom, wiki.gg and other
+MediaWiki sites) are handled automatically from their URL. Pass the normal article URL for a
+wiki page; JSON API responses are also decoded into readable text.
 
 Very long pages are compressed in proportion to their size: weaker prose is shortened or
 omitted (gaps marked "[… omitted …]") while code, tables, formulas and headings stay
@@ -269,6 +273,19 @@ def _try_parse_json(value: str) -> Any:
         return json.loads(stripped)
     except Exception:  # noqa: BLE001
         return None
+
+
+# Decode a JSON-encoded query array passed as a string; other shapes stay unchanged.
+def decode_query_list_string(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    stripped = value.strip()
+    if len(stripped) < 2 or stripped[0] != "[" or not stripped.endswith("]"):
+        return value
+    parsed = _try_parse_json(stripped)
+    if isinstance(parsed, list) and parsed and all(isinstance(item, str) and item.strip() for item in parsed):
+        return list(parsed)
+    return value
 
 
 # Collapse whitespace and cap a free-text query at 220 characters.
@@ -494,7 +511,7 @@ def prepare_instant_search_arguments(arguments: Any) -> dict[str, Any]:
         issues.append({"path": "$.description", "message": "must be a non-empty string"})
 
     # Check that there is at least one query and no more than the instant batch limit.
-    raw_query = args.get("query")
+    raw_query = decode_query_list_string(args.get("query"))
     raw_queries = list(raw_query) if isinstance(raw_query, list) else [raw_query]
     if not raw_queries or raw_queries == [None]:
         issues.append({"path": "$.query", "message": "must contain at least one query"})
@@ -628,6 +645,23 @@ def prepare_search_arguments(arguments: Any, *, instant_mode: bool = False) -> d
     # Advanced schema.
     if search_schema_mode() == "advanced":
         normalized_arguments = _recover_public_query_wrappers(arguments)
+
+        # Decode a JSON-encoded query array string in the compact shape or any vertical field.
+        if isinstance(normalized_arguments, dict):
+            if "query" in normalized_arguments:
+                normalized_arguments = {
+                    **normalized_arguments,
+                    "query": decode_query_list_string(normalized_arguments.get("query")),
+                }
+            else:
+                normalized_arguments = {
+                    key: (
+                        decode_query_list_string(value)
+                        if key in {"web", "academic", "shopping", "onion"}
+                        else value
+                    )
+                    for key, value in normalized_arguments.items()
+                }
         simple_shape = isinstance(normalized_arguments, dict) and "query" in normalized_arguments
 
         # The compact shape (query, vertical, effort, description) is validated here and rewritten
