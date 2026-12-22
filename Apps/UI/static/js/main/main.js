@@ -79,7 +79,7 @@ $(function initChatApp() {
   chatController.refreshContextUsageNow();
   chatController.startContextUsagePolling();
 
-  // Reopen the last chat when the WebView is navigated back to the module root.
+  // Restore the chat requested by the URL or remembered for this module run.
   void chatController.restoreOpenChat(context.dom.$body.data('preload-chat'));
 
   // Refresh the settings snapshot independently of chat restoration.

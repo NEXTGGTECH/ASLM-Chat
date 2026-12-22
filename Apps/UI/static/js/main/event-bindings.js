@@ -843,5 +843,6 @@ export function bindEventHandlers(context, dependencies) {
     } else {
       chatController.startNewChat();
     }
+    chatController.rememberCurrentPage();
   });
 }

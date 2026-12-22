@@ -21,8 +21,6 @@ export function createChatController(context, dependencies) {
   let contextUsagePollTimer = null;
   let contextUsageRefreshPromise = null;
   let contextCompressionInFlight = false;
-  const savedChatKey = 'aslm-chat.open-chat';
-  const pendingRequestKey = 'aslm-chat.pending-first-message';
   const draftToolSelectionKey = 'aslm-chat.draft-tools';
   let draftToolSelectionLoad = null;
   const toolSelectionWrites = new Set();
@@ -46,11 +44,17 @@ export function createChatController(context, dependencies) {
   };
 
   // Chat lifecycle helpers.
+  // Remember the current page path in the UI server process memory for this module run.
+  function rememberCurrentPage() {
+    postJson('/api/ui/last-page/', { path: window.location.pathname }, { keepalive: true })
+      .catch(function ignoreRememberPageError() {
+        // Failing to remember the page only affects restoring it when the page reopens.
+      });
+  }
+
   // Reset the page into a fresh chat state.
   function startNewChat(pushState) {
     resetVisibleGenerations();
-    sessionStorage.removeItem(savedChatKey);
-    sessionStorage.removeItem(pendingRequestKey);
     dom.$chatTitle.text(t('chat.newChat', {}, 'New Chat'));
     document.title = t('meta.appTitle', {}, 'ASLM Chat');
     dom.$messagesInner.find('.msg').remove();
@@ -73,8 +77,11 @@ export function createChatController(context, dependencies) {
     refreshContextUsageNow();
 
     // Navigate to the new-chat page so the URL reflects it (mirrors loadChat's pushState).
-    if (pushState === true && window.location.pathname !== '/') {
-      history.pushState({ chatId: null }, '', '/');
+    if (pushState === true) {
+      if (window.location.pathname !== '/') {
+        history.pushState({ chatId: null }, '', '/');
+      }
+      rememberCurrentPage();
     }
   }
 
@@ -758,17 +765,11 @@ export function createChatController(context, dependencies) {
     payload.chat_id = state.currentChatId;
     payload.message = message.trim() ? message : '';
     const attachments = clonePendingAttachments(pending);
-    if (!payload.chat_id) {
-      sessionStorage.setItem(pendingRequestKey, payload.request_id);
-    }
 
     try {
       payload.attachments = await buildAttachmentPayloads(attachments);
       payload.uploaded_file_ids = collectUploadedFileIds(attachments);
       const accepted = await submitTurn('/api/chat/', payload);
-      if (sessionStorage.getItem(pendingRequestKey) === payload.request_id) {
-        sessionStorage.removeItem(pendingRequestKey);
-      }
 
       updateChatTitle(accepted.chat_id, accepted.title);
       if (version !== viewVersion) {
@@ -786,9 +787,9 @@ export function createChatController(context, dependencies) {
         }
         sessionStorage.removeItem(draftToolSelectionKey);
         historyUi.setActiveChat(accepted.chat_id);
-        sessionStorage.setItem(savedChatKey, accepted.chat_id);
         updateChatTitle(accepted.chat_id, accepted.title);
         history.pushState({ chatId: accepted.chat_id }, accepted.title, `/chat/${accepted.chat_id}/`);
+        rememberCurrentPage();
         dom.$welcomeScreen.hide();
         dom.$conversationInput.show();
       }
@@ -822,9 +823,6 @@ export function createChatController(context, dependencies) {
       syncGenerationControls();
       refreshContextUsageNow();
     } catch (error) {
-      if (error.response && sessionStorage.getItem(pendingRequestKey) === payload.request_id) {
-        sessionStorage.removeItem(pendingRequestKey);
-      }
       if (version === viewVersion) {
         await showSubmissionError(error);
       }
@@ -1381,39 +1379,16 @@ export function createChatController(context, dependencies) {
 
 
   // Chat history loading.
-  // Restore a chat on page reload or when ASLM revisits the WebView at the module root.
+  // Restore the chat requested by the URL or remembered by the UI server process.
   async function restoreOpenChat(preloadChatId) {
     const version = navigationVersion;
-    let chatId = preloadChatId ? String(preloadChatId) : sessionStorage.getItem(savedChatKey);
-    const pendingId = sessionStorage.getItem(pendingRequestKey);
-    let recoveredFirstTurn = false;
+    const chatId = preloadChatId ? String(preloadChatId) : '';
     applyDraftToolSelection();
 
-    // A reloaded document can ask about the first turn before its commit is visible.
-    if (!preloadChatId && pendingId) {
-      for (let attempt = 0; attempt < 4 && navigationVersion === version; attempt += 1) {
-        try {
-          const accepted = await getJson(`/api/chat/generations/${pendingId}/`);
-          chatId = accepted.chat_id;
-          recoveredFirstTurn = true;
-          break;
-        } catch (error) {
-          if (error.response?.status !== 404) {
-            break;
-          }
-          await new Promise(resolve => window.setTimeout(resolve, 150));
-        }
-      }
-    }
     if (chatId && navigationVersion === version && await loadChat(chatId, false)) {
-      const recoveredDraft = recoveredFirstTurn && readToolSelection(null);
-      if (recoveredDraft) {
-        parametersUi.applySelectedToolServerIds(recoveredDraft);
-        saveToolSelection(recoveredDraft, chatId);
-        sessionStorage.removeItem(draftToolSelectionKey);
-      }
       history.replaceState({ chatId }, document.title, `/chat/${chatId}/`);
     }
+    rememberCurrentPage();
   }
 
   // Load the persisted conversation and attach its unfinished turns to the visible message rows.
@@ -1434,10 +1409,8 @@ export function createChatController(context, dependencies) {
       }
 
       resetVisibleGenerations();
-      sessionStorage.removeItem(pendingRequestKey);
       const sameChat = state.currentChatId === chatId;
       state.currentChatId = chatId;
-      sessionStorage.setItem(savedChatKey, chatId);
       hideCompressedIndicator = false;
       clearCompressedIndicatorAfterNextAssistant = false;
       historyUi.setActiveChat(chatId);
@@ -1449,6 +1422,7 @@ export function createChatController(context, dependencies) {
 
       if (pushState !== false) {
         history.pushState({ chatId }, data.title, `/chat/${chatId}/`);
+        rememberCurrentPage();
       }
 
       dom.$messagesInner.find('.msg').remove();
@@ -1670,6 +1644,7 @@ export function createChatController(context, dependencies) {
     downloadActiveMenuChat,
     editUserMessage,
     loadChat,
+    rememberCurrentPage,
     restoreOpenChat,
     regenerateFromUserMessage,
     regenerateLastResponse,

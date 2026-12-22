@@ -33,6 +33,9 @@ urlpatterns = [
     path("api/chat/<uuid:chat_id>/export/", views.export_chat_api, name="export_chat_api"),
     path("api/chat/<uuid:chat_id>/delete/", views.delete_chat_api, name="delete_chat_api"),
 
+    # UI page memory API.
+    path("api/ui/last-page/", views.last_page_api, name="last_page_api"),
+
     # Tool discovery APIs.
     path("api/tools/", views.get_tools_api, name="tools_api"),
     path("api/docker_status/refresh/", views.docker_status_refresh_api, name="docker_status_refresh_api"),

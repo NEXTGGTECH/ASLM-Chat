@@ -703,9 +703,52 @@ def _store_message_attachments(message_record: Message, attachments: list[dict[s
         )
 
 
+# Last page memory
+
+# Path of the last page shown in the WebView during this server process, guarded by a lock.
+_last_page_lock = threading.RLock()
+_last_page_path = ""
+
+
+# Normalize a supported UI page path ("/" or "/chat/<uuid>/") and return it, or None for other paths.
+def _normalize_last_page_path(value: Any) -> str | None:
+    path = str(value or "").strip()
+    if path == "/":
+        return "/"
+
+    match = re.fullmatch(r"/chat/([^/]+)/", path)
+    if not match:
+        return None
+
+    try:
+        chat_id = uuid.UUID(match.group(1))
+    except ValueError:
+        return None
+    return f"/chat/{chat_id}/"
+
+
+# Return the page path remembered for this server process.
+def _get_last_page_path() -> str:
+    with _last_page_lock:
+        return _last_page_path
+
+
+# Store the page path shown in the WebView for this server process.
+def _set_last_page_path(path: str) -> None:
+    global _last_page_path
+    with _last_page_lock:
+        _last_page_path = path
+
+
+# Return the chat id encoded in a remembered chat page path, or an empty string for other values.
+def _last_page_chat_id(path: str) -> str:
+    match = re.fullmatch(r"/chat/([^/]+)/", path)
+    return match.group(1) if match else ""
+
+
 # Chat page views
 
-# Render the main chat page.
+# Render the main chat page, preloading the chat remembered for this server process.
 class MainView(TemplateView):
     template_name = "main/main.html"
 
@@ -713,7 +756,30 @@ class MainView(TemplateView):
     def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
         context = super().get_context_data(**kwargs)
         context.update(_build_base_context())
+
+        # Only chat pages are stored, so the remembered path identifies the chat to reopen.
+        chat_id = _last_page_chat_id(_get_last_page_path())
+        if chat_id:
+            context["preload_chat_id"] = chat_id
         return context
+
+
+# Remember the page path shown by the WebView for this server process.
+def last_page_api(request):
+    if request.method != "POST":
+        return JsonResponse({"error": "Invalid request method"}, status=405)
+
+    try:
+        data = _read_json_request_body(request)
+    except ValueError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+
+    path = _normalize_last_page_path(data.get("path"))
+    if path is None:
+        return JsonResponse({"error": "Unsupported page path"}, status=400)
+
+    _set_last_page_path(path)
+    return JsonResponse({"ok": True})
 
 
 # Chat session APIs
@@ -1002,6 +1068,9 @@ def _submit_chat_generation(data: dict[str, Any], engine: str, *, regenerate_cha
         if existing is not None:
             if chat_id and chat_id != str(existing.user_message.chat_id):
                 return JsonResponse({"error": "Request belongs to another chat"}, status=409)
+            transaction.on_commit(
+                lambda: _set_last_page_path(f"/chat/{existing.user_message.chat_id}/")
+            )
             return JsonResponse(_generation_ack(existing), status=202)
 
         if not regenerate and not message and not attachments and not upload_ids:
@@ -1057,6 +1126,7 @@ def _submit_chat_generation(data: dict[str, Any], engine: str, *, regenerate_cha
             return _prepare_chat_response(options, engine, job=job, regenerate=regenerate)
 
         transaction.on_commit(lambda: chat_generation.enqueue(record, engine, run))
+        transaction.on_commit(lambda: _set_last_page_path(f"/chat/{chat.pk}/"))
         return JsonResponse(_generation_ack(record), status=202)
 
 
