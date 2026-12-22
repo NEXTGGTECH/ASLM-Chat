@@ -41,6 +41,7 @@ class ModelInfoCacheTests(TestCase):
 
         self.assertEqual(second_payload["defaults"]["temperature"], 0.7)
         self.assertEqual(second_payload["context_length"], 32768)
+        self.assertEqual(second_payload["engine_label"], "OpenAI-Compatible")
         mock_get_model_settings.assert_called_once_with("openai", "gpt-test")
 
     # Verify that a provisional capability response cannot delay discovery after the engine recovers.

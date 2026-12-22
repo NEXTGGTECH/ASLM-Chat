@@ -687,5 +687,19 @@
       "required": "Renseignez ce champ",
       "wrongTransport": "Ce champ appartient à l’autre type de connexion"
     }
+  },
+  "modelMetadata": {
+    "title": "Éditeur des métadonnées du modèle",
+    "intro": "Ajustez les limites, les capacités et les paramètres de raisonnement du modèle lorsque le moteur ne les indique pas ou les indique mal. Chaque champ affiche la valeur actuellement appliquée. Les modifications ne concernent que ce modèle sur le moteur actuel. Le bouton de réinitialisation situé à côté d'un champ modifié rétablit la valeur du moteur",
+    "limits": "Limites",
+    "capabilities": "Capacités",
+    "thinkParamName": "Paramètre de bascule",
+    "thinkLevelParamName": "Paramètre de niveau",
+    "thinkLevelOptions": "Valeurs de niveau",
+    "optionsHint": "Valeurs séparées par des virgules",
+    "on": "Activé",
+    "reset": "Réinitialiser",
+    "resetField": "Rétablir la valeur du moteur",
+    "invalidNumber": "Les limites doivent être des nombres entiers positifs"
   }
 }

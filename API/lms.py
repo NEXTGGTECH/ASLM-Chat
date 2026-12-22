@@ -770,7 +770,9 @@ def _detect_reasoning_custom_fields(raw_info: dict[str, Any]) -> tuple[str | Non
 
         if field_type in {"string", "select"} and level_param_name is None:
             normalized_default = str(default_value or "").strip().lower()
-            if normalized_default in REASONING_LEVEL_VALUES:
+            raw_options = field_definition.get("options")
+            has_declared_options = isinstance(raw_options, list) and bool(raw_options)
+            if normalized_default in REASONING_LEVEL_VALUES or (has_declared_options and normalized_default):
                 level_param_name = field_key
                 level_default = normalized_default
 
@@ -810,6 +812,31 @@ def _extract_reasoning_level_options(raw_info: dict[str, Any]) -> list[str]:
             return normalized_options
 
     return []
+
+
+# Return the reasoning toggle default, level default and level options published by the native model
+# catalog. Options that are only on/off words describe a toggle, so they are not reported as levels.
+def _extract_catalog_reasoning(catalog_capabilities: dict[str, Any]) -> tuple[Any | None, Any | None, list[str]]:
+    reasoning = catalog_capabilities.get("reasoning")
+    if not isinstance(reasoning, dict):
+        return None, None, []
+
+    # Collect the declared option values, which are plain strings or {"value": ...} entries.
+    raw_options = reasoning.get("allowed_options") or reasoning.get("options") or []
+    options: list[str] = []
+    if isinstance(raw_options, list):
+        for option in raw_options:
+            raw_value = option.get("value") if isinstance(option, dict) else option
+            value = str(raw_value or "").strip().lower()
+            if value and value not in options:
+                options.append(value)
+
+    default_value = str(reasoning.get("default") or "").strip().lower()
+    if options and set(options).issubset({"on", "off", "true", "false"}):
+        toggle_default = default_value in {"on", "true"} if default_value else None
+        return toggle_default, None, []
+
+    return None, default_value or None, options
 
 
 # Local hardware and text cleanup
@@ -1870,6 +1897,52 @@ def download_model(model_name: str, **kwargs: Any) -> Any:
     raise NotImplementedError("LM Studio model downloads are managed by LM Studio.")
 
 
+# Serialize normalized messages into plain text for native tokenization; return None when the
+# messages carry binary media that the text tokenizer cannot count.
+def _messages_to_tokenizer_text(messages: list[dict[str, Any]]) -> str | None:
+    parts: list[str] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        if message.get("images") or message.get("media"):
+            return None
+        role = str(message.get("role", "user") or "user")
+        content = str(message.get("content", "") or "")
+        thinking = str(message.get("thinking", "") or "")
+        if content:
+            parts.append(f"{role}: {content}")
+        if thinking:
+            parts.append(f"{role} thinking: {thinking}")
+        if isinstance(message.get("tool_calls"), list):
+            parts.append(f"{role} tool calls: {json.dumps(message['tool_calls'], ensure_ascii=False)}")
+    return "\n".join(parts)
+
+
+# Count prompt tokens with the native LM Studio tokenizer for a loaded model; return None when
+# the model is not loaded or the native call fails.
+def count_tokens(model_name: str, messages: list[dict[str, Any]]) -> int | None:
+    text = _messages_to_tokenizer_text(messages)
+    if not text:
+        return 0 if messages else None
+
+    _lms, client = _get_client()
+    try:
+        loaded_models = list(client.list_loaded_models())
+        if not any(
+            _model_identifiers_match(model_name, _coerce_model_name(entry))
+            for entry in loaded_models
+        ):
+            return None
+        model = _get_model_handle(client, model_name)
+        count = model.count_tokens(text)
+        return int(count) if isinstance(count, int) and count > 0 else None
+    except Exception as exc:
+        logger.debug("[LM Studio API] Native token counting failed for %s: %s", model_name, exc)
+        return None
+    finally:
+        _close_client(client)
+
+
 # Generate a streamed or non-streamed response through LM Studio and yield its chunks. Conversations that
 # use tools go through the OpenAI-compatible endpoint (tool loop); plain chats use the native SDK.
 # Recognized keyword arguments: stream, options, think, think_level, think_param_name,
@@ -2015,6 +2088,14 @@ def get_model_settings(model_name: str) -> dict[str, Any]:
     )
     think_level_options = _extract_reasoning_level_options({"customFields": custom_fields})
 
+    # The native catalog publishes reasoning support even for models without custom fields; its options
+    # are used only when the model itself declares none.
+    catalog_toggle_default, catalog_level_default, catalog_level_options = _extract_catalog_reasoning(
+        catalog_capabilities,
+    )
+    if not think_level_options:
+        think_level_options = catalog_level_options
+
     if custom_toggle_name and custom_toggle_name not in operation_defaults and custom_toggle_default is not None:
         operation_defaults[custom_toggle_name] = custom_toggle_default
     if custom_level_name and custom_level_name not in operation_defaults and custom_level_default is not None:
@@ -2032,9 +2113,9 @@ def get_model_settings(model_name: str) -> dict[str, Any]:
     if think_level_value is not None and "reasoning_effort" not in operation_defaults:
         operation_defaults["reasoning_effort"] = think_level_value
 
-    # Resolve the context length (falling back to 8192) and the vision, tool and thinking capabilities.
-    # The context length prefers loaded-instance info and metadata overrides over the catalog; vision and
-    # tool support prefer the catalog.
+    # Resolve the context length and the vision, tool and thinking capabilities. The context length
+    # prefers loaded-instance info and metadata overrides over the catalog; vision and tool support
+    # prefer the catalog. Unknown context length stays 0 instead of a guessed value.
     context_length = (
         raw_info.get("contextLength")
         or raw_info.get("maxContextLength")
@@ -2043,7 +2124,7 @@ def get_model_settings(model_name: str) -> dict[str, Any]:
         or getattr(info, "context_length", None)
         or getattr(info, "max_context_length", None)
         or catalog_info.get("max_context_length")
-        or 8192
+        or 0
     )
     supports_vision = _bool_from_value(
         catalog_capabilities.get(
@@ -2074,17 +2155,22 @@ def get_model_settings(model_name: str) -> dict[str, Any]:
         or think_value is not None
         or think_level_value is not None
     )
-    supports_think_level = think_level_value is not None or custom_level_name is not None
-    supports_think_toggle = custom_toggle_name is not None or isinstance(think_value, bool)
+    supports_think_level = (
+        think_level_value is not None
+        or custom_level_name is not None
+        or bool(catalog_level_options)
+        or catalog_level_default is not None
+    )
+    supports_think_toggle = (
+        custom_toggle_name is not None
+        or isinstance(think_value, bool)
+        or catalog_toggle_default is not None
+    )
 
-    # Choose the request parameter names for thinking and a default level list when none was declared.
+    # Choose the request parameter names for thinking; level options come from the model's own fields
+    # first and from the native catalog second.
     think_param_name = custom_toggle_name or "think"
     think_level_param_name = custom_level_name or "reasoning_effort"
-    if not think_level_options and supports_think_level:
-        if custom_level_name or think_level_param_name == "reasoning_effort":
-            think_level_options = ["low", "medium", "high"]
-        elif think_level_param_name in {"think_level", "thinking_level"}:
-            think_level_options = ["low", "medium", "high"]
 
     # Probe local hardware and list the capability labels shown in the UI.
     gpu_devices = _get_local_gpu_devices()
@@ -2099,9 +2185,14 @@ def get_model_settings(model_name: str) -> dict[str, Any]:
         capabilities.append("thinking")
     capabilities.append("files")
 
+    # LM Studio publishes no generated-token ceiling: the catalog and the SDK carry the context window
+    # and capabilities only, so the output limit stays unknown rather than guessed. Metadata counts as
+    # complete when the context window or the published capabilities describe the model.
     return {
         "model": model_name,
         "context_length": int(context_length),
+        "output_token_limit": None,
+        "metadata_complete": bool(context_length) or bool(catalog_capabilities),
         "capabilities_source": "lms-catalog" if catalog_capabilities else "lms-sdk",
         "metadata_fallback": not catalog_capabilities and not any(
             key in raw_info or key in metadata_overrides for key in ("vision", "trainedForToolUse")

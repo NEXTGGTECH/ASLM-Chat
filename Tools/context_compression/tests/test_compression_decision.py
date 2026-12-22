@@ -47,13 +47,13 @@ def test_resolve_context_window_tokens_from_runtime_metadata(tmp_path: Path) -> 
 
 # Compression decision
 
-# Verify that compression is enabled once used history reaches the trigger ratio (800 of 1000 chars at 0.80),
+# Verify that compression is enabled once used history reaches the trigger ratio (800 of 1000 tokens at 0.80),
 # and that the decision carries the budget, the context window and a reason string.
 @pytest.mark.unit
 def test_decide_compression_enables_at_trigger_ratio() -> None:
     decision = decide_compression(
-        used_history_chars=800,
-        history_budget_chars=1000,
+        used_history_tokens=800,
+        history_budget_tokens=1000,
         model_info_payload={"defaults": {"num_ctx": 4096}},
         runtime_metadata_path=None,
         active_engine="",
@@ -61,7 +61,7 @@ def test_decide_compression_enables_at_trigger_ratio() -> None:
         trigger_ratio=0.80,
     )
     assert decision.enabled
-    assert decision.history_budget_chars == 1000
+    assert decision.history_budget_tokens == 1000
     assert decision.context_window_tokens == 4096
     assert "used=800" in decision.reason
 
@@ -70,8 +70,8 @@ def test_decide_compression_enables_at_trigger_ratio() -> None:
 @pytest.mark.unit
 def test_decide_compression_disabled_below_threshold() -> None:
     decision = decide_compression(
-        used_history_chars=100,
-        history_budget_chars=1000,
+        used_history_tokens=100,
+        history_budget_tokens=1000,
         model_info_payload=None,
         runtime_metadata_path=None,
         active_engine="",
@@ -84,8 +84,8 @@ def test_decide_compression_disabled_below_threshold() -> None:
 @pytest.mark.unit
 def test_decide_compression_debug_force_4k_overrides_context_window() -> None:
     decision = decide_compression(
-        used_history_chars=10_000,
-        history_budget_chars=1000,
+        used_history_tokens=10_000,
+        history_budget_tokens=1000,
         model_info_payload={"defaults": {"num_ctx": 128_000}},
         runtime_metadata_path=None,
         active_engine="",

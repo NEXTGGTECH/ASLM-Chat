@@ -20,6 +20,9 @@ export function createEngineManager(context, dependencies) {
   let settingsRead = null;
   let settingsRetryTimer = null;
   let modelInfoRetryTimer = null;
+  let modelInfoRefreshTimer = null;
+  let modelInfoRefreshedAt = 0;
+  const MODEL_INFO_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
   let ollamaListRetryStartedAt = null;
   const ollamaStartupGraceMs = 15000;
 
@@ -262,12 +265,22 @@ export function createEngineManager(context, dependencies) {
     }
   }
 
+  // Show the metadata editor button only while a model is selected.
+  function updateModelMetadataButton() {
+    const hasModel = Boolean(getSelectedModelName());
+    dom.$modelMetadataBtn.toggle(hasModel);
+    dom.$modelMetadataBtn.parent('.preset-actions').toggle(hasModel);
+  }
+
   // Reset all model-dependent UI state to a neutral placeholder.
   function resetModelUiState(message) {
     window.clearTimeout(modelInfoRetryTimer);
+    clearModelInfoRefreshTimer();
+    modelInfoRefreshedAt = 0;
     state.modelInfoRequestVersion += 1;
     dom.$ollamaModelsHint.detach();
     parametersUi.showModelPlaceholder(message || 'Models load on demand');
+    updateModelMetadataButton();
     clearModelDetails();
   }
 
@@ -419,6 +432,7 @@ export function createEngineManager(context, dependencies) {
     const message = warmingUp ? 'Loading models...' : modelListErrorMessage('ollama-service');
     if (dom.$modelSelector.children('option').text() !== message) {
       parametersUi.showModelPlaceholder(message);
+      updateModelMetadataButton();
     }
   }
 
@@ -442,6 +456,7 @@ export function createEngineManager(context, dependencies) {
       parametersUi.showModelPlaceholder(showHint
         ? t('settings.ollamaNoModels', null, 'No Ollama models found')
         : 'No models available');
+      updateModelMetadataButton();
       return '';
     }
 
@@ -453,6 +468,8 @@ export function createEngineManager(context, dependencies) {
       }
       dom.$modelSelector.append($option);
     });
+    dom.$modelSelector.val(selectedModel);
+    updateModelMetadataButton();
 
     return selectedModel;
   }
@@ -767,9 +784,42 @@ export function createEngineManager(context, dependencies) {
 
 
   // Model info loading.
+  // Clear the scheduled daily metadata re-check.
+  function clearModelInfoRefreshTimer() {
+    if (modelInfoRefreshTimer !== null) {
+      window.clearTimeout(modelInfoRefreshTimer);
+      modelInfoRefreshTimer = null;
+    }
+  }
+
+  // Schedule one metadata re-check a day after the last successful model info load.
+  function scheduleModelInfoRefresh() {
+    clearModelInfoRefreshTimer();
+    modelInfoRefreshedAt = Date.now();
+    modelInfoRefreshTimer = window.setTimeout(function refreshModelInfo() {
+      modelInfoRefreshTimer = null;
+      const modelName = getSelectedModelName();
+      if (modelName) {
+        void loadModelInfo(modelName);
+      }
+    }, MODEL_INFO_REFRESH_INTERVAL_MS);
+  }
+
+  // Re-check the selected model metadata when a daily interval passed while the page was hidden.
+  function refreshModelInfoIfStale() {
+    if (!modelInfoRefreshedAt || Date.now() - modelInfoRefreshedAt < MODEL_INFO_REFRESH_INTERVAL_MS) {
+      return;
+    }
+    const modelName = getSelectedModelName();
+    if (modelName) {
+      void loadModelInfo(modelName);
+    }
+  }
+
   // Load capabilities and defaults for the selected model.
   async function loadModelInfo(model, retryDelay = 1000) {
     window.clearTimeout(modelInfoRetryTimer);
+    clearModelInfoRefreshTimer();
     const requestedEngine = getActiveEngine();
     const requestedEndpoint = getModelEndpoint(requestedEngine, state.runtimeSettings);
     const selectionVersion = state.engineSelectionVersion;
@@ -819,6 +869,7 @@ export function createEngineManager(context, dependencies) {
       // Rebuild all capability-dependent panels from the latest payload.
       state.currentModelInfo = data;
       state.currentModelInfoEndpoint = requestedEndpoint;
+      scheduleModelInfoRefresh();
       rememberLastModel(requestedEngine, model);
       parametersUi.resetDynamicPanels();
       applyPresetState(
@@ -1138,6 +1189,7 @@ export function createEngineManager(context, dependencies) {
     persistApiKey,
     persistEngineAddress,
     refreshActiveEngineModels,
+    refreshModelInfoIfStale,
     rememberLastModel,
     renamePreset,
     resetModelUiState,

@@ -92,7 +92,12 @@ def is_fresh(record: dict[str, Any]) -> bool:
 # metadata fallback. A failed write is logged and still returns the record.
 def store(engine: str, model: str, endpoint: str, payload: dict[str, Any]) -> dict[str, Any] | None:
     engine = settings.normalize_engine_name(engine)
-    if engine not in settings.ENGINE_IDS or not model or payload.get("metadata_fallback"):
+    if (
+        engine not in settings.ENGINE_IDS
+        or not model
+        or payload.get("metadata_fallback")
+        or payload.get("metadata_complete") is False
+    ):
         return None
 
     # Build the record from the payload: boolean flags plus the optional think parameter details.
@@ -112,17 +117,23 @@ def store(engine: str, model: str, endpoint: str, payload: dict[str, Any]) -> di
         # Ollama records are not scoped by endpoint.
         endpoint = ""
 
-    # Rewrite the engine file under the lock: drop the old record of this model and endpoint, append the new
-    # one and replace the file through a temporary file so readers never see a partial write.
+    # Drop the old record of this model and endpoint and append the new one.
+    with _cache_lock:
+        records = [
+            row for row in _read_records(engine)
+            if (row["model"], row.get("endpoint", "")) != (model, endpoint)
+        ]
+        records.append(record)
+        _write_records(engine, records)
+    return record
+
+
+# Replace one engine's snapshot file through a temporary file so readers never see a partial write.
+# Return whether the write succeeded; a read-only cache must not prevent model selection or generation.
+def _write_records(engine: str, records: list[dict[str, Any]]) -> bool:
     with _cache_lock:
         temporary_path = None
         try:
-            records = _read_records(engine)
-            records = [
-                row for row in records
-                if (row["model"], row.get("endpoint", "")) != (model, endpoint)
-            ]
-            records.append(record)
             CACHE_DIR.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=CACHE_DIR, suffix=".tmp", delete=False) as stream:
                 temporary_path = stream.name
@@ -132,8 +143,8 @@ def store(engine: str, model: str, endpoint: str, payload: dict[str, Any]) -> di
                 os.fsync(stream.fileno())
             os.replace(temporary_path, CACHE_DIR / f"{engine}.json")
         except OSError:
-            # A read-only cache must not prevent model selection or generation.
             logger.warning("Could not save model capabilities for %s", engine, exc_info=True)
+            return False
         finally:
             if temporary_path:
                 try:
@@ -141,4 +152,21 @@ def store(engine: str, model: str, endpoint: str, payload: dict[str, Any]) -> di
                 except OSError:
                     # The temporary file is already gone after a successful replace; nothing left to clean up.
                     pass
-    return record
+    return True
+
+
+# Remove the cached snapshots of one model on one endpoint, so changed user metadata is not served from
+# a stale capability record. Return whether a record was removed.
+def discard(engine: str, model: str, endpoint: str) -> bool:
+    engine = settings.normalize_engine_name(engine)
+    if engine not in settings.ENGINE_IDS or not model:
+        return False
+    if settings.is_ollama_engine(engine):
+        endpoint = ""
+
+    with _cache_lock:
+        records = _read_records(engine)
+        kept = [row for row in records if (row["model"], row.get("endpoint", "")) != (model, endpoint)]
+        if len(kept) == len(records):
+            return False
+        return _write_records(engine, kept)

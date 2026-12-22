@@ -687,5 +687,19 @@
       "required": "Wypełnij to pole",
       "wrongTransport": "To pole dotyczy innego typu połączenia"
     }
+  },
+  "modelMetadata": {
+    "title": "Edytor metadanych modelu",
+    "intro": "Dostosuj limity modelu, możliwości i parametry rozumowania, gdy silnik ich nie podaje lub podaje błędnie. Każde pole pokazuje wartość aktualnie obowiązującą. Zmiany dotyczą tylko tego modelu na bieżącym silniku. Użyj przycisku resetowania obok zmienionego pola, aby przywrócić wartość silnika",
+    "limits": "Limity",
+    "capabilities": "Możliwości",
+    "thinkParamName": "Parametr przełącznika",
+    "thinkLevelParamName": "Parametr poziomu",
+    "thinkLevelOptions": "Wartości poziomów",
+    "optionsHint": "Wartości oddzielone przecinkami",
+    "on": "Wł.",
+    "reset": "Resetuj",
+    "resetField": "Przywróć wartość silnika",
+    "invalidNumber": "Limity muszą być dodatnimi liczbami całkowitymi"
   }
 }

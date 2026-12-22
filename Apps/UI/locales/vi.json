@@ -671,5 +671,19 @@
       "required": "Điền vào trường này",
       "wrongTransport": "Trường này dành cho loại kết nối còn lại"
     }
+  },
+  "modelMetadata": {
+    "title": "Trình chỉnh sửa siêu dữ liệu mô hình",
+    "intro": "Điều chỉnh giới hạn, khả năng và tham số suy luận của mô hình khi engine không báo cáo hoặc báo cáo sai. Mỗi trường hiển thị giá trị đang được áp dụng. Thay đổi chỉ áp dụng cho mô hình này trên engine hiện tại. Nhấn nút đặt lại bên cạnh trường đã thay đổi để trở về giá trị của engine",
+    "limits": "Giới hạn",
+    "capabilities": "Khả năng",
+    "thinkParamName": "Tham số công tắc",
+    "thinkLevelParamName": "Tham số mức",
+    "thinkLevelOptions": "Giá trị mức",
+    "optionsHint": "Các giá trị cách nhau bằng dấu phẩy",
+    "on": "Bật",
+    "reset": "Đặt lại",
+    "resetField": "Đặt lại về giá trị của engine",
+    "invalidNumber": "Giới hạn phải là số nguyên dương"
   }
 }

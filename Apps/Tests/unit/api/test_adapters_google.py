@@ -306,7 +306,8 @@ class GoogleGenAiAdapterTests(SimpleTestCase):
         # Act: read the model settings.
         payload = get_google_genai_model_settings("gemini-2.5-flash")
 
-        # Assert: thinking toggle, media inputs, defaults and limits come from the metadata.
+        # Assert: thinking toggle, media inputs and defaults come from the metadata, and the published
+        # output ceiling is reported as a limit instead of being preset as the generation length.
         self.assertTrue(payload["supports_thinking"])
         self.assertTrue(payload["supports_think_toggle"])
         self.assertFalse(payload["supports_think_level"])
@@ -315,7 +316,8 @@ class GoogleGenAiAdapterTests(SimpleTestCase):
         self.assertTrue(payload["supports_video_input"])
         self.assertEqual(payload["think_level_options"], [])
         self.assertTrue(payload["defaults"]["include_thoughts"])
-        self.assertEqual(payload["defaults"]["max_output_tokens"], 8192)
+        self.assertNotIn("max_output_tokens", payload["defaults"])
+        self.assertEqual(payload["output_token_limit"], 65536)
         self.assertEqual(payload["runtime_limits"]["output_token_limit"], 65536)
         self.assertNotIn("thinking_level", payload["supported_parameters"])
         client.models.generate_content.assert_not_called()
@@ -425,3 +427,18 @@ class GoogleGenAiAdapterTests(SimpleTestCase):
         self.assertEqual([entry["model"] for entry in models], ["gemini-3.1-pro"])
         self.assertEqual(client_blocked.models.generate_content.call_count, 1)
         client_allowed.models.generate_content.assert_not_called()
+
+    # Verify that native token counting asks the Google countTokens API for the prompt tokens and closes
+    # the client.
+    @patch("API.google_genai._close_client")
+    @patch("API.google_genai._get_client")
+    def test_count_tokens_uses_google_count_tokens_api(self, mock_get_client, mock_close_client):
+        client = Mock()
+        client.models.count_tokens.return_value = {"total_tokens": 23}
+        mock_get_client.return_value = client
+
+        count = google_genai_api.count_tokens("gemini-test", [{"role": "user", "content": "Hi"}])
+
+        self.assertEqual(count, 23)
+        self.assertEqual(client.models.count_tokens.call_args.kwargs["model"], "gemini-test")
+        mock_close_client.assert_called_once_with(client)

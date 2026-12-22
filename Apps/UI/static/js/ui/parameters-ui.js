@@ -18,6 +18,10 @@ import { t } from '../main/i18n.js';
 import { messageDialog } from './dialogs.js';
 import { mcpConnectionStatus, openMcpEditor } from './mcp-editor.js';
 
+// Parameter keys that cap generated tokens. Their ceiling may only come from a limit the engine
+// published for the model; without one the control keeps its own range and claims no model limit.
+const OUTPUT_TOKEN_PARAMETER_KEYS = ['num_predict', 'maxTokens', 'max_output_tokens', 'max_completion_tokens'];
+
 // Parameters UI.
 // Create helpers for model controls, tool selection, and option payloads.
 export function createParametersUi(context, settingsSelectUi) {
@@ -464,6 +468,21 @@ export function createParametersUi(context, settingsSelectUi) {
 
 
   // Parameter definition helpers.
+  // Normalize one parameter name to lower-case underscore form for metadata comparisons.
+  function normalizeParameterName(value) {
+    return String(value || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  }
+
+  // Return whether the model metadata declares a parameter name; an empty list means unknown.
+  function isParameterDeclared(supportedNames, candidates) {
+    if (!supportedNames.length) {
+      return true;
+    }
+    return candidates.some(function isDeclared(candidate) {
+      return supportedNames.indexOf(normalizeParameterName(candidate)) >= 0;
+    });
+  }
+
   // Return parameter definitions supported by the current engine.
   function getSupportedParameterDefinitions(engine) {
     const canonicalEngine = normalizeEngineValue(engine);
@@ -920,6 +939,23 @@ export function createParametersUi(context, settingsSelectUi) {
 
     $content.append(html);
     $group.show();
+    if (config.omitFallback) {
+      // Sliders also render a number input that is never collected, so the marker belongs on the
+      // collected control. Its shown value is recorded because a stepped slider clamps the fallback
+      // into its allowed steps, and that clamped value is the one the user has not changed.
+      const $control = $content.find(`.${paramClass}[data-param="${key}"]`).first();
+      let renderedValue = $control.is(':checkbox')
+        ? ($control.is(':checked') ? 'true' : 'false')
+        : String($control.val());
+      if ($control.attr('data-scale') === 'token-range') {
+        const allowedValues = JSON.parse($control.attr('data-allowed-values') || '[]');
+        const resolvedValue = allowedValues[parseInt(renderedValue, 10)];
+        renderedValue = String(resolvedValue === undefined ? renderedValue : resolvedValue);
+      }
+      $control
+        .attr('data-omit-fallback', 'true')
+        .attr('data-fallback-value', renderedValue);
+    }
   }
 
   // Render an unknown parameter using a best-effort generic editor.
@@ -1183,6 +1219,10 @@ export function createParametersUi(context, settingsSelectUi) {
     const data = modelInfo || {};
     const engine = normalizeEngineValue(state.activeEngine);
     const remainingDefaults = { ...(defaults || {}) };
+    const supportedNames = Array.isArray(data.supported_parameters)
+      ? data.supported_parameters.map(normalizeParameterName).filter(Boolean)
+      : [];
+    const metadataIncomplete = data.metadata_complete === false;
     // The caller clears dynamic panels before rebuilding model-dependent UI.
     // Repeating that reset here would also hide already-rendered non-dynamic
     // sections such as Tools.
@@ -1193,6 +1233,9 @@ export function createParametersUi(context, settingsSelectUi) {
     // derive which parameters to drop from each definition's own group instead
     // of a hardcoded list of option names.
     const hideLocalRuntimeParams = Boolean(data.is_cloud);
+    const openAiParameterCandidates = {
+      max_completion_tokens: ['max_completion_tokens', 'max_tokens'],
+    };
 
     getSupportedParameterDefinitions(engine).forEach(function renderDefinition([key, config]) {
       if ((hideLocalRuntimeParams && config.group === 'load')
@@ -1203,31 +1246,49 @@ export function createParametersUi(context, settingsSelectUi) {
 
       const renderedConfig = { ...config };
       const runtimeLimits = data.runtime_limits || {};
+      const fromMetadata = remainingDefaults[key] !== undefined;
+      const parameterCandidates = openAiParameterCandidates[key] || [key];
+      if (engine === 'openai' && supportedNames.length && !fromMetadata
+        && !isParameterDeclared(supportedNames, parameterCandidates)) {
+        delete remainingDefaults[key];
+        return;
+      }
 
       if (key === 'num_ctx' && data.context_length) {
         renderedConfig.max = data.context_length;
         renderedConfig.note = `Context window. Model limit: ${data.context_length}`;
       }
-      if (key === 'num_predict') {
-        renderedConfig.max = Math.max(1024, Math.min(32768, data.context_length || renderedConfig.max || 32768));
-        renderedConfig.note = `Maximum generated tokens. Limit: ${renderedConfig.max}`;
-      }
-      // OpenAI max completion tokens: same stepped token-range UI as num_predict,
-      // with max capped by provider output limit or context window when known.
-      if (key === 'max_completion_tokens') {
-        if (runtimeLimits.output_token_limit) {
-          renderedConfig.max = runtimeLimits.output_token_limit;
+      // An output cap is sent only when the model metadata or the user supplied it; a control left at
+      // its own fallback must not impose a limit the engine never published.
+      if (OUTPUT_TOKEN_PARAMETER_KEYS.indexOf(key) >= 0) {
+        const outputLimit = Number(runtimeLimits.output_token_limit);
+        if (Number.isFinite(outputLimit) && outputLimit > 0) {
+          renderedConfig.max = outputLimit;
+          if (Number(renderedConfig.fallback) > outputLimit) {
+            renderedConfig.fallback = outputLimit;
+          }
+          renderedConfig.note = `Maximum generated tokens. Model limit: ${outputLimit}`;
         } else {
-          renderedConfig.max = Math.max(
-            1024,
-            Math.min(32768, data.context_length || renderedConfig.max || 32768)
-          );
+          renderedConfig.note = 'Maximum generated tokens';
         }
-        renderedConfig.note = `Maximum generated tokens. Limit: ${renderedConfig.max}`;
+        if (!fromMetadata) {
+          renderedConfig.omitFallback = true;
+        }
       }
-      if (key === 'max_output_tokens' && runtimeLimits.output_token_limit) {
-        renderedConfig.max = runtimeLimits.output_token_limit;
-        renderedConfig.note = `Maximum generated tokens. Model limit: ${runtimeLimits.output_token_limit}`;
+      if (engine === 'openai' && metadataIncomplete && !fromMetadata) {
+        renderedConfig.omitFallback = true;
+      }
+      if (key === 'cpuThreads' && runtimeLimits.cpu_threads) {
+        renderedConfig.max = runtimeLimits.cpu_threads;
+        renderedConfig.note = `CPU threads. Detected: ${runtimeLimits.cpu_threads}`;
+      }
+      // Reasoning levels declared by the model replace the generic option list of the select.
+      if (key === 'reasoning_effort'
+        && Array.isArray(data.think_level_options) && data.think_level_options.length) {
+        renderedConfig.options = data.think_level_options.map(function mapLevel(level) {
+          const value = String(level);
+          return { value, label: formatExperimentalParameterLabel(value) };
+        });
       }
       if (key === 'num_gpu' && runtimeLimits.model_layers) {
         renderedConfig.max = runtimeLimits.model_layers;
@@ -1253,8 +1314,14 @@ export function createParametersUi(context, settingsSelectUi) {
         renderedConfig.note = `CPU threads. Detected: ${runtimeLimits.cpu_threads}`;
       }
 
+      const renderOptions = {};
+      if (engine === 'openai' && key === 'max_completion_tokens' && supportedNames.length
+        && supportedNames.indexOf('max_tokens') >= 0
+        && supportedNames.indexOf('max_completion_tokens') < 0) {
+        renderOptions.paramPath = 'max_tokens';
+      }
       const value = remainingDefaults[key] !== undefined ? remainingDefaults[key] : renderedConfig.fallback;
-      renderKnownParameter(key, renderedConfig, value);
+      renderKnownParameter(key, renderedConfig, value, renderOptions);
       delete remainingDefaults[key];
     });
 
@@ -1286,6 +1353,18 @@ export function createParametersUi(context, settingsSelectUi) {
         const allowedValues = JSON.parse($(this).attr('data-allowed-values') || '[]');
         const resolvedValue = allowedValues[parseInt(rawValue, 10)] || allowedValues[0] || 0;
         rawValue = String(resolvedValue);
+      }
+
+      const fallbackValue = $(this).attr('data-fallback-value');
+      if ($(this).attr('data-omit-fallback') === 'true' && fallbackValue !== undefined) {
+        const numericRaw = Number(rawValue);
+        const numericFallback = Number(fallbackValue);
+        const sameValue = String(rawValue) === String(fallbackValue)
+          || (Number.isFinite(numericRaw) && Number.isFinite(numericFallback)
+            && numericRaw === numericFallback);
+        if (sameValue) {
+          return;
+        }
       }
 
       // Normalize each control according to the value type metadata stored on

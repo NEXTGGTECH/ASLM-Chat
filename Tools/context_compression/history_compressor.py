@@ -41,7 +41,7 @@ RAW_TOOL_NOISE_MARKERS = (
 class CompressionDecision:
     enabled: bool
     context_window_tokens: int
-    history_budget_chars: int
+    history_budget_tokens: int
     reason: str
 
 
@@ -87,8 +87,11 @@ def resolve_context_window_tokens(
 
         payload_model_limit = _positive_int(model_info_payload.get("context_length"))
 
-    if runtime_metadata_path is None:
+    # The selected model's own payload limit wins over the on-disk registry of earlier runs.
+    if payload_model_limit:
         return payload_model_limit
+    if runtime_metadata_path is None:
+        return 0
 
     # Fall back to the on-disk runtime metadata registry.
     try:
@@ -140,11 +143,11 @@ def resolve_context_window_tokens(
     return payload_model_limit
 
 
-# Decide whether history compression should run for the current character budget.
+# Decide whether history compression should run for the current token budget.
 def decide_compression(
     *,
-    used_history_chars: int,
-    history_budget_chars: int,
+    used_history_tokens: int,
+    history_budget_tokens: int,
     model_info_payload: dict[str, Any] | None,
     runtime_metadata_path: Path | None,
     active_engine: str,
@@ -163,13 +166,16 @@ def decide_compression(
         context_window_tokens = 4096
 
     # Compression is enabled once the used history reaches trigger_ratio (clamped to 0..1) of the budget.
-    threshold = int(max(0, history_budget_chars) * max(0.0, min(1.0, trigger_ratio)))
-    enabled = history_budget_chars > 0 and used_history_chars >= threshold
-    reason = f"used={used_history_chars}, threshold={threshold}, budget={history_budget_chars}, ctx={context_window_tokens}"
+    threshold = int(max(0, history_budget_tokens) * max(0.0, min(1.0, trigger_ratio)))
+    enabled = history_budget_tokens > 0 and used_history_tokens >= threshold
+    reason = (
+        f"used={used_history_tokens}, threshold={threshold}, "
+        f"budget={history_budget_tokens}, ctx={context_window_tokens}"
+    )
     return CompressionDecision(
         enabled=enabled,
         context_window_tokens=context_window_tokens,
-        history_budget_chars=history_budget_chars,
+        history_budget_tokens=history_budget_tokens,
         reason=reason,
     )
 

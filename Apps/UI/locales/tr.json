@@ -679,5 +679,19 @@
       "required": "Bu alanı doldurun",
       "wrongTransport": "Bu alan diğer bağlantı türüne ait"
     }
+  },
+  "modelMetadata": {
+    "title": "Model meta verileri düzenleyicisi",
+    "intro": "Motor sınırları, yetenekler ve akıl yürütme parametrelerini motor bunları bildirmediğinde veya yanlış bildirdiğinde ayarlayın. Her alan şu anda geçerli olan değeri gösterir. Değişiklikler yalnızca geçerli motordaki bu model için geçerlidir. Değiştirilen bir alanın yanındaki sıfırlama düğmesiyle motor değerine dönebilirsiniz",
+    "limits": "Sınırlar",
+    "capabilities": "Yetenekler",
+    "thinkParamName": "Anahtar parametresi",
+    "thinkLevelParamName": "Düzey parametresi",
+    "thinkLevelOptions": "Düzey değerleri",
+    "optionsHint": "Virgülle ayrılmış değerler",
+    "on": "Açık",
+    "reset": "Sıfırla",
+    "resetField": "Motor değerine sıfırla",
+    "invalidNumber": "Sınırlar pozitif tam sayı olmalıdır"
   }
 }

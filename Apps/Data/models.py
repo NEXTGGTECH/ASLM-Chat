@@ -281,3 +281,30 @@ class GoogleGenAiPreset(models.Model):
     # Return a readable preset label made of the model name and the preset name.
     def __str__(self) -> str:
         return f"{self.model_name} :: {self.name}"
+
+
+# Store user-supplied model metadata for one engine, endpoint and model, used where the engine itself
+# publishes no value. The endpoint is part of the identity so one model name served by different
+# providers keeps independent metadata; locally managed engines store an empty endpoint.
+class ModelMetadata(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    engine = models.CharField(max_length=40, db_index=True)
+    endpoint_url = models.CharField(max_length=500, blank=True, default="")
+    model_name = models.CharField(max_length=255, db_index=True)
+    config = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    # Configure ordering and uniqueness for model metadata records.
+    class Meta:
+        ordering = ["engine", "endpoint_url", "model_name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["engine", "endpoint_url", "model_name"],
+                name="unique_model_metadata_per_engine_endpoint_model",
+            ),
+        ]
+
+    # Return a readable label made of the engine, the endpoint and the model name.
+    def __str__(self) -> str:
+        return f"{self.engine} :: {self.endpoint_url} :: {self.model_name}"

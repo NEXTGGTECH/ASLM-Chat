@@ -200,9 +200,8 @@ Settings/host_locale.json
 MCP/mcp.json
 Data/
 !Apps/Data/
+!Apps/Tests/unit/data/
 !Docs/ASLM/content/docs/ASLM-Chat/Apps/Data/
-# Hugo landing-page data (collides with the case-insensitive `Data/` rule above).
-!Docs/ASLM/data/
 
 # Tools (shared)
 pytest-cache-files-*/

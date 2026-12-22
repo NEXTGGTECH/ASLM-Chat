@@ -274,45 +274,129 @@ class OpenAiAdapterTests(SimpleTestCase):
         self.assertEqual([chunk["message"]["content"] for chunk in chunks], ["Hello", " world"])
         self.assertTrue(all("thinking" not in chunk["message"] for chunk in chunks))
 
-    # Verify that get_model_settings takes capabilities from the companion model payload when the model list has
-    # none, without sending a generation request.
-    @patch("API.openai._get_companion_model_payload")
+    # Verify that get_model_settings marks a minimal OpenAI-style model listing as incomplete instead of
+    # inventing capabilities, context length or output limits, and does not send a generation request.
     @patch("API.openai._get_client")
-    def test_get_model_settings_reads_companion_metadata_without_generation(
-        self,
-        mock_get_client,
-        mock_get_companion_payload,
-    ):
-        # Arrange: the provider payloads carry no capabilities; only the companion payload describes the model.
+    def test_get_model_settings_marks_minimal_listing_as_incomplete(self, mock_get_client):
+        # Arrange: a standard /models entry with only identity fields, like minimal provider catalogs.
         client = Mock()
-        client.models.list.return_value = Mock(data=[{"id": "gpt-probe", "object": "model", "owned_by": "org"}])
-        client.models.retrieve.return_value = {"id": "gpt-probe", "object": "model", "owned_by": "org"}
-        mock_get_companion_payload.return_value = {
-            "key": "gpt-probe",
-            "type": "llm",
-            "max_context_length": 131072,
-            "capabilities": {
-                "vision": True,
-                "trained_for_tool_use": True,
-                "reasoning": {
-                    "allowed_options": ["off", "on"],
-                    "default": "on",
-                },
-            },
-        }
+        client.models.list.return_value = Mock(
+            data=[{"id": "minimal-model", "object": "model", "created": 1, "owned_by": "system"}]
+        )
+        client.models.retrieve.side_effect = Exception("404 Model not exist")
         mock_get_client.return_value = client
 
         # Act: read the model settings.
-        payload = get_openai_model_settings("gpt-probe")
+        payload = get_openai_model_settings("minimal-model")
 
-        # Assert: the companion capabilities are used and no generation request was sent.
-        self.assertTrue(payload["supports_tool_calling"])
-        self.assertTrue(payload["supports_thinking"])
-        self.assertTrue(payload["supports_vision"])
+        # Assert: no capability or limit is guessed and the metadata is marked incomplete.
+        self.assertFalse(payload["metadata_complete"])
+        self.assertEqual(payload["context_length"], 0)
+        self.assertIsNone(payload["output_token_limit"])
+        self.assertEqual(payload["runtime_limits"], {})
+        self.assertFalse(payload["supports_tool_calling"])
+        self.assertFalse(payload["supports_vision"])
+        self.assertFalse(payload["supports_thinking"])
         self.assertFalse(payload["supports_think_level"])
-        self.assertTrue(payload["supports_think_toggle"])
-        self.assertEqual(payload["think_level_options"], [])
-        self.assertEqual(payload["defaults"]["think"], True)
-        self.assertIn("tool_choice", payload["supported_parameters"])
-        self.assertIn("tools", payload["supported_parameters"])
         client.chat.completions.create.assert_not_called()
+
+    # Verify that a vendor-neutral model payload exposes output limits, modalities, reasoning options and
+    # metadata-driven object style for a parameter named reasoning.
+    @patch("API.openai._get_client")
+    def test_get_model_settings_reads_limits_modalities_and_object_reasoning(self, mock_get_client):
+        client = Mock()
+        client.models.list.return_value = Mock(
+            data=[{
+                "id": "vendor/model",
+                "context_length": 1000000,
+                "top_provider": {"max_completion_tokens": 262144},
+                "architecture": {"modality": "text+image->text"},
+                "supported_parameters": ["temperature", "reasoning", "max_tokens"],
+            }]
+        )
+        client.models.retrieve.side_effect = Exception("404")
+        mock_get_client.return_value = client
+
+        payload = get_openai_model_settings("vendor/model")
+
+        self.assertTrue(payload["metadata_complete"])
+        self.assertEqual(payload["context_length"], 1000000)
+        self.assertEqual(payload["output_token_limit"], 262144)
+        self.assertEqual(payload["runtime_limits"]["output_token_limit"], 262144)
+        self.assertTrue(payload["supports_vision"])
+        self.assertTrue(payload["supports_thinking"])
+        self.assertEqual(payload["think_param_name"], "reasoning")
+        self.assertEqual(payload["think_request_style"], "object")
+
+    # Verify that reasoning options for a flat provider stay flat while object style packages them into the
+    # reasoning object expected by object-style providers.
+    def test_reasoning_request_options_follow_detected_style(self):
+        flat = _build_openai_request_options(
+            {"max_completion_tokens": 1024},
+            think_level="high",
+            think_level_param_name="reasoning_effort",
+            reasoning_style="flat",
+        )
+        self.assertEqual(flat["reasoning_effort"], "high")
+        self.assertNotIn("extra_body", flat)
+
+        obj = _build_openai_request_options(
+            {"max_completion_tokens": 1024},
+            think=True,
+            think_param_name="reasoning",
+            reasoning_style="object",
+        )
+        self.assertEqual(obj["max_completion_tokens"], 1024)
+        self.assertEqual(obj["extra_body"]["reasoning"], {"enabled": True})
+
+    # Verify that native token counting uses the OpenAI Responses input token count endpoint and closes
+    # the client.
+    @patch("API.openai._close_client")
+    @patch("API.openai._get_client")
+    def test_count_tokens_uses_responses_input_token_count(self, mock_get_client, mock_close_client):
+        client = Mock()
+        client.responses.input_tokens.count.return_value = {"input_tokens": 17}
+        mock_get_client.return_value = client
+
+        count = openai_api.count_tokens(
+            "count-model",
+            [{"role": "system", "content": "Rules"}, {"role": "user", "content": "Hello"}],
+        )
+
+        self.assertEqual(count, 17)
+        mock_close_client.assert_called_once_with(client)
+
+    # Verify that a transient counting failure leaves the native endpoint enabled for the next request.
+    @patch("API.openai._close_client")
+    @patch("API.openai._get_client")
+    def test_count_tokens_keeps_probing_after_transient_failure(self, mock_get_client, _mock_close_client):
+        client = Mock()
+        client.responses.input_tokens.count.side_effect = [RuntimeError("timeout"), {"input_tokens": 21}]
+        mock_get_client.return_value = client
+        messages = [{"role": "user", "content": "Hello"}]
+
+        self.assertIsNone(openai_api.count_tokens("retry-count-model", messages))
+        self.assertEqual(openai_api.count_tokens("retry-count-model", messages), 21)
+
+    # Verify that a payload declaring several thinking parameter names resolves them in the declared
+    # priority order, so the result never depends on set iteration order.
+    @patch("API.openai._get_client")
+    def test_get_model_settings_resolves_thinking_names_by_priority(self, mock_get_client):
+        client = Mock()
+        client.models.list.return_value = Mock(
+            data=[{
+                "id": "priority-model",
+                "context_length": 32768,
+                "supported_parameters": [
+                    "think", "reasoning", "enable_thinking", "think_level", "reasoning_effort",
+                ],
+            }]
+        )
+        client.models.retrieve.side_effect = Exception("404")
+        mock_get_client.return_value = client
+
+        payload = get_openai_model_settings("priority-model")
+
+        self.assertEqual(payload["think_param_name"], "enable_thinking")
+        self.assertEqual(payload["think_level_param_name"], "reasoning_effort")
+        self.assertEqual(payload["think_request_style"], "flat")

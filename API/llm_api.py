@@ -293,6 +293,17 @@ def abort_generation(engine: str | None = None, *, generation_id: str | None = N
         abort()
 
 
+# Count prompt tokens through the selected adapter's native counter, or return None when the
+# adapter has no native token counter.
+def count_tokens(engine: str | None, model_name: str, messages: list[dict[str, Any]]) -> int | None:
+    module = _get_engine_module(engine)
+    counter = getattr(module, "count_tokens", None)
+    if not callable(counter):
+        return None
+    result = counter(model_name, messages)
+    return result if isinstance(result, int) and result > 0 else None
+
+
 # Return the model metadata (capabilities, defaults, limits) exposed by the selected engine.
 def get_model_settings(engine: str | None, model_name: str) -> Any:
     _prepare_model_read(engine)

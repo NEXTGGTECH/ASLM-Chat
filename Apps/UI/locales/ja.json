@@ -671,5 +671,19 @@
       "required": "この項目を入力してください",
       "wrongTransport": "この項目は別の接続方法で使用します"
     }
+  },
+  "modelMetadata": {
+    "title": "モデルメタデータエディター",
+    "intro": "エンジンがモデルの上限、機能、推論パラメーターを報告しない場合や正しく報告しない場合は、ここで調整します。各項目には現在有効な値が表示されます。変更は現在のエンジン上のこのモデルにのみ適用されます。変更した項目の横にあるリセットボタンでエンジンの値に戻せます",
+    "limits": "上限",
+    "capabilities": "機能",
+    "thinkParamName": "トグルパラメーター",
+    "thinkLevelParamName": "レベルパラメーター",
+    "thinkLevelOptions": "レベルの値",
+    "optionsHint": "カンマ区切りの値",
+    "on": "オン",
+    "reset": "リセット",
+    "resetField": "エンジンの値に戻す",
+    "invalidNumber": "上限は正の整数にしてください"
   }
 }

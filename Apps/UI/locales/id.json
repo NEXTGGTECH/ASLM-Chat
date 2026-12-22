@@ -671,5 +671,19 @@
       "required": "Isi kolom ini",
       "wrongTransport": "Kolom ini untuk jenis koneksi yang lain"
     }
+  },
+  "modelMetadata": {
+    "title": "Editor metadata model",
+    "intro": "Sesuaikan batas, kemampuan, dan parameter penalaran model saat mesin tidak melaporkannya atau melaporkannya dengan keliru. Setiap kolom menampilkan nilai yang berlaku saat ini. Perubahan hanya berlaku untuk model ini pada mesin saat ini. Gunakan tombol atur ulang di samping kolom yang diubah untuk kembali ke nilai mesin",
+    "limits": "Batas",
+    "capabilities": "Kemampuan",
+    "thinkParamName": "Parameter sakelar",
+    "thinkLevelParamName": "Parameter tingkat",
+    "thinkLevelOptions": "Nilai tingkat",
+    "optionsHint": "Nilai dipisahkan koma",
+    "on": "Aktif",
+    "reset": "Atur ulang",
+    "resetField": "Atur ulang ke nilai mesin",
+    "invalidNumber": "Batas harus berupa bilangan bulat positif"
   }
 }

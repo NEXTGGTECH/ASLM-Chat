@@ -39,6 +39,9 @@ OLLAMA_TOP_LEVEL_CHAT_KEYS = {"format", "keep_alive", "logprobs", "top_logprobs"
 # ASLM Chat preset option translated into native Ollama options at dispatch.
 CPU_ONLY_OPTION = "load_only_on_cpu"
 
+# Thinking level strings accepted by the Ollama think parameter.
+OLLAMA_THINK_LEVELS = {"low", "medium", "high"}
+
 # ASLM-Chat request keys that only drive the adapter and must never be forwarded to client.chat.
 OLLAMA_INTERNAL_CHAT_KEYS = {
     "system",
@@ -363,11 +366,11 @@ def _prepare_chat_kwargs_with_metadata(kwargs: dict[str, Any]) -> tuple[dict[str
     if think is not None:
         # Ollama accepts either a boolean-like think flag or a coarse level,
         # so map the pair into the most expressive single value available.
-        if bool(think) and think_level in {"low", "medium", "high"}:
+        if bool(think) and think_level in OLLAMA_THINK_LEVELS:
             call_kwargs["think"] = think_level
         else:
             call_kwargs["think"] = think
-    elif think_level in {"low", "medium", "high"}:
+    elif think_level in OLLAMA_THINK_LEVELS:
         call_kwargs["think"] = think_level
 
     return call_kwargs, dropped_options
@@ -933,6 +936,60 @@ def _iter_with_abort(iterator, round_metrics: InferenceRound):
             if type(duration_ns) is int and duration_ns > 0:
                 round_metrics.record_timings(decode_seconds=duration_ns / 1_000_000_000)
         yield chunk
+
+
+# Runtime addresses whose Ollama server does not expose the optional native tokenize endpoint.
+_tokenize_unavailable_hosts: set[str] = set()
+
+
+# Serialize normalized messages into plain text for Ollama tokenization; return None when the
+# messages carry binary media that the text tokenizer cannot count.
+def _messages_to_tokenizer_text(messages: list[dict[str, Any]]) -> str | None:
+    parts: list[str] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        if message.get("images") or message.get("media"):
+            return None
+        role = str(message.get("role", "user") or "user")
+        content = str(message.get("content", "") or "")
+        thinking = str(message.get("thinking", "") or "")
+        if content:
+            parts.append(f"{role}: {content}")
+        if thinking:
+            parts.append(f"{role} thinking: {thinking}")
+    return "\n".join(parts)
+
+
+# Count prompt tokens through the optional Ollama /api/tokenize endpoint when the installed
+# server provides it; return None when the endpoint is unavailable or fails.
+def count_tokens(model_name: str, messages: list[dict[str, Any]]) -> int | None:
+    text = _messages_to_tokenizer_text(messages)
+    if not text:
+        return None
+
+    runtime_address = _runtime_address()
+    if runtime_address in _tokenize_unavailable_hosts:
+        return None
+    try:
+        timeout = httpx.Timeout(2.0, connect=0.35)
+        with httpx.Client(base_url=runtime_address, trust_env=False, timeout=timeout) as client:
+            response = client.post("/api/tokenize", json={"model": model_name, "content": text})
+            if response.status_code in {404, 405}:
+                _tokenize_unavailable_hosts.add(runtime_address)
+                return None
+            response.raise_for_status()
+            payload = response.json()
+    except Exception as exc:
+        logger.debug("[Ollama API] Native token counting failed for %s: %s", model_name, exc)
+        return None
+
+    if not isinstance(payload, dict):
+        return None
+    tokens = payload.get("tokens")
+    if isinstance(tokens, list):
+        return len(tokens) if tokens else None
+    return None
 
 
 # Generate a chat response through Ollama and return a chunk iterator. Legacy tool_id/tool_server_id

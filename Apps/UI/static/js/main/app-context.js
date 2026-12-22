@@ -53,6 +53,7 @@ export function createAppContext() {
     $engineApiKeyHint: $modelFields.find('#engineApiKeyHint'),
     $modelSettingsGroup: $('#modelSettingsGroup'),
     $modelSelector: $('#modelSelector'),
+    $modelMetadataBtn: $('#modelMetadataBtn'),
     $ollamaModelsHint: $modelFields.find('#ollamaModelsHint'),
     $presetGroup: $modelFields.find('#ollamaPresetGroup'),
     $presetSelector: $modelFields.find('#ollamaPresetSelector'),

@@ -671,5 +671,19 @@
       "required": "이 필드를 입력하세요",
       "wrongTransport": "이 필드는 다른 연결 방식에서 사용합니다"
     }
+  },
+  "modelMetadata": {
+    "title": "모델 메타데이터 편집기",
+    "intro": "엔진이 모델의 한도, 기능, 추론 매개변수를 보고하지 않거나 잘못 보고할 때 여기서 조정하세요. 각 항목에는 현재 적용 중인 값이 표시됩니다. 변경 사항은 현재 엔진의 이 모델에만 적용됩니다. 변경한 항목 옆의 초기화 버튼을 누르면 엔진 값으로 되돌아갑니다",
+    "limits": "한도",
+    "capabilities": "기능",
+    "thinkParamName": "토글 매개변수",
+    "thinkLevelParamName": "수준 매개변수",
+    "thinkLevelOptions": "수준 값",
+    "optionsHint": "쉼표로 구분한 값",
+    "on": "켜짐",
+    "reset": "초기화",
+    "resetField": "엔진 값으로 되돌리기",
+    "invalidNumber": "한도는 양의 정수여야 합니다"
   }
 }

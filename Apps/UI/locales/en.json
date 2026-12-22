@@ -679,5 +679,19 @@
     "logit_bias": {
       "label": "Logit Bias"
     }
+  },
+  "modelMetadata": {
+    "title": "Model metadata editor",
+    "intro": "Adjust model limits, capabilities, and reasoning parameters when the engine does not report them or reports them incorrectly. Every field shows the value currently in effect. Changes apply only to this model on the current engine. Use the reset button next to a changed field to return to the engine value",
+    "limits": "Limits",
+    "capabilities": "Capabilities",
+    "thinkParamName": "Toggle parameter",
+    "thinkLevelParamName": "Level parameter",
+    "thinkLevelOptions": "Level options",
+    "optionsHint": "Comma-separated values",
+    "on": "On",
+    "reset": "Reset",
+    "resetField": "Reset to engine value",
+    "invalidNumber": "Limits must be positive whole numbers"
   }
 }

@@ -1622,6 +1622,7 @@ def _prepare_chat_response(
         generation_tools,
         think_param_name=str(model_info_payload.get("think_param_name", "think") or "think"),
         think_level_param_name=str(model_info_payload.get("think_level_param_name", "think_level") or "think_level"),
+        think_request_style=str(model_info_payload.get("think_request_style", "") or ""),
         sync_operation_defaults=_build_lms_sync_operation_defaults(
             engine,
             model_info_payload,
@@ -2504,6 +2505,7 @@ def regenerate_chat_api(request, chat_id):
             selected_tool_servers,
             think_param_name=str(model_info_payload.get("think_param_name", "think") or "think"),
             think_level_param_name=str(model_info_payload.get("think_level_param_name", "think_level") or "think_level"),
+            think_request_style=str(model_info_payload.get("think_request_style", "") or ""),
             sync_operation_defaults=_build_lms_sync_operation_defaults(
                 engine,
                 model_info_payload,

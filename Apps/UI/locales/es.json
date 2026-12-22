@@ -687,5 +687,19 @@
       "required": "Rellena este campo",
       "wrongTransport": "Este campo pertenece al otro tipo de conexión"
     }
+  },
+  "modelMetadata": {
+    "title": "Editor de metadatos del modelo",
+    "intro": "Ajusta los límites, las capacidades y los parámetros de razonamiento del modelo cuando el motor no los informa o los informa de forma incorrecta. Cada campo muestra el valor que está en uso. Los cambios se aplican solo a este modelo en el motor actual. Usa el botón de restablecimiento junto a un campo modificado para volver al valor del motor",
+    "limits": "Límites",
+    "capabilities": "Capacidades",
+    "thinkParamName": "Parámetro del interruptor",
+    "thinkLevelParamName": "Parámetro de nivel",
+    "thinkLevelOptions": "Valores de nivel",
+    "optionsHint": "Valores separados por comas",
+    "on": "Activado",
+    "reset": "Restablecer",
+    "resetField": "Restablecer al valor del motor",
+    "invalidNumber": "Los límites deben ser números enteros positivos"
   }
 }

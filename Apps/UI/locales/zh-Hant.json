@@ -671,5 +671,19 @@
       "required": "請填寫此欄位",
       "wrongTransport": "此欄位適用於另一種連線方式"
     }
+  },
+  "modelMetadata": {
+    "title": "模型中繼資料編輯器",
+    "intro": "當引擎未回報或錯誤回報模型的限制、能力和推理參數時，可在此調整。每個欄位都會顯示目前生效的值。變更僅適用於目前引擎上的此模型。使用已變更欄位旁的重設按鈕可恢復為引擎值",
+    "limits": "上限",
+    "capabilities": "能力",
+    "thinkParamName": "開關參數",
+    "thinkLevelParamName": "層級參數",
+    "thinkLevelOptions": "層級值",
+    "optionsHint": "以逗號分隔的值",
+    "on": "開",
+    "reset": "重設",
+    "resetField": "重設為引擎值",
+    "invalidNumber": "上限必須為正整數"
   }
 }

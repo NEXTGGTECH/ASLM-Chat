@@ -679,5 +679,19 @@
       "required": "Vul dit veld in",
       "wrongTransport": "Dit veld hoort bij het andere verbindingstype"
     }
+  },
+  "modelMetadata": {
+    "title": "Editor voor modelmetagegevens",
+    "intro": "Pas modelgrenzen, mogelijkheden en redeneerparameters aan wanneer de engine ze niet of onjuist meldt. Elk veld toont de waarde die nu geldt. Wijzigingen gelden alleen voor dit model op de huidige engine. Gebruik de knop voor herstellen naast een gewijzigd veld om de enginewaarde terug te zetten",
+    "limits": "Limieten",
+    "capabilities": "Mogelijkheden",
+    "thinkParamName": "Schakelaarparameter",
+    "thinkLevelParamName": "Niveauparameter",
+    "thinkLevelOptions": "Niveaawaarden",
+    "optionsHint": "Waarden gescheiden door komma's",
+    "on": "Aan",
+    "reset": "Herstellen",
+    "resetField": "Terugzetten naar enginewaarde",
+    "invalidNumber": "Limieten moeten positieve gehele getallen zijn"
   }
 }

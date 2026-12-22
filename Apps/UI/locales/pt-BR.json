@@ -687,5 +687,19 @@
       "required": "Preencha este campo",
       "wrongTransport": "Este campo pertence ao outro tipo de conexão"
     }
+  },
+  "modelMetadata": {
+    "title": "Editor de metadados do modelo",
+    "intro": "Ajuste os limites, as capacidades e os parâmetros de raciocínio do modelo quando o motor não os informa ou os informa de forma incorreta. Cada campo mostra o valor atualmente em vigor. As alterações valem apenas para este modelo no motor atual. Use o botão de redefinição ao lado de um campo alterado para voltar ao valor do motor",
+    "limits": "Limites",
+    "capabilities": "Capacidades",
+    "thinkParamName": "Parâmetro do alternador",
+    "thinkLevelParamName": "Parâmetro de nível",
+    "thinkLevelOptions": "Valores de nível",
+    "optionsHint": "Valores separados por vírgulas",
+    "on": "Ativado",
+    "reset": "Redefinir",
+    "resetField": "Redefinir para o valor do motor",
+    "invalidNumber": "Os limites devem ser números inteiros positivos"
   }
 }

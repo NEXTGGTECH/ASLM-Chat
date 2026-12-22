@@ -671,5 +671,19 @@
       "required": "请填写此字段",
       "wrongTransport": "此字段适用于另一种连接方式"
     }
+  },
+  "modelMetadata": {
+    "title": "模型元数据编辑器",
+    "intro": "当引擎未报告或错误报告模型的限制、能力和推理参数时，可在此调整。每个字段都会显示当前生效的值。更改仅适用于当前引擎上的此模型。使用已更改字段旁的重置按钮可恢复为引擎值",
+    "limits": "上限",
+    "capabilities": "能力",
+    "thinkParamName": "开关参数",
+    "thinkLevelParamName": "级别参数",
+    "thinkLevelOptions": "级别取值",
+    "optionsHint": "以逗号分隔的值",
+    "on": "开",
+    "reset": "重置",
+    "resetField": "重置为引擎值",
+    "invalidNumber": "上限必须为正整数"
   }
 }

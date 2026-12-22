@@ -10,11 +10,12 @@ from django.db import IntegrityError, transaction
 from API import ollama as ollama_api
 from Apps.Data.models import OllamaPreset
 
-# Name and config of the built-in preset that every model gets on first use.
+# Name and config of the built-in preset that every model gets on first use. The context window is an
+# explicit ASLM setting because the runtime default is much smaller; no output cap is preset, so the
+# model's own num_predict (or the runtime default) applies until the user chooses one.
 DEFAULT_OLLAMA_PRESET_NAME = "Default"
 DEFAULT_OLLAMA_PRESET_CONFIG: dict[str, Any] = {
     "num_ctx": 32768,
-    "num_predict": 8192,
     "think": True,
     "think_level": "medium",
 }

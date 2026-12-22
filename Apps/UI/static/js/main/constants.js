@@ -16,6 +16,9 @@ export const OLLAMA_UNSUPPORTED_RUNTIME_PARAMS = new Set([
   'vocab_only'
 ]);
 
+// Default max output tokens used for every engine when the model reports no own output limit.
+const DEFAULT_OUTPUT_TOKEN_LIMIT = 32768;
+
 // Thinking-related keys handled by dedicated controls.
 export const THINK_PARAMETER_KEYS = new Set([
   'think',
@@ -61,7 +64,7 @@ export const PARAMETER_DEFINITIONS = {
     max: 32768,
     step: 128,
     decimals: 0,
-    fallback: 8192,
+    fallback: DEFAULT_OUTPUT_TOKEN_LIMIT,
     note: 'Maximum generated tokens'
   },
   numa: {
@@ -404,10 +407,10 @@ export const PARAMETER_DEFINITIONS = {
     group: 'settings',
     engines: ['lms'],
     min: 1,
-    max: 32768,
+    max: 131072,
     step: 32,
     decimals: 0,
-    fallback: 4096
+    fallback: DEFAULT_OUTPUT_TOKEN_LIMIT
   },
   topPSampling: {
     label: 'Top P',
@@ -532,10 +535,10 @@ export const PARAMETER_DEFINITIONS = {
     group: 'settings',
     engines: ['google-genai'],
     min: 1,
-    max: 32768,
+    max: 131072,
     step: 32,
     decimals: 0,
-    fallback: 8192
+    fallback: DEFAULT_OUTPUT_TOKEN_LIMIT
   },
   candidate_count: {
     label: 'Candidates',
@@ -583,10 +586,10 @@ export const PARAMETER_DEFINITIONS = {
     group: 'settings',
     engines: ['openai'],
     min: 128,
-    max: 32768,
+    max: 131072,
     step: 128,
     decimals: 0,
-    fallback: 4096,
+    fallback: DEFAULT_OUTPUT_TOKEN_LIMIT,
     note: 'Maximum generated tokens'
   },
   n: {

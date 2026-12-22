@@ -679,5 +679,19 @@
       "required": "Das Feld darf nicht leer sein",
       "wrongTransport": "Dieses Feld gehört zur anderen Verbindungsart"
     }
+  },
+  "modelMetadata": {
+    "title": "Editor für Modellmetadaten",
+    "intro": "Legen Sie Modellgrenzwerte, Fähigkeiten und Reasoning-Parameter fest, wenn die Engine sie nicht oder falsch meldet. Jedes Feld zeigt den aktuell wirksamen Wert. Änderungen gelten nur für dieses Modell auf der aktuellen Engine. Über die Schaltfläche zum Zurücksetzen neben einem geänderten Feld stellen Sie den Engine-Wert wieder her",
+    "limits": "Grenzwerte",
+    "capabilities": "Fähigkeiten",
+    "thinkParamName": "Schalterparameter",
+    "thinkLevelParamName": "Stufenparameter",
+    "thinkLevelOptions": "Stufenwerte",
+    "optionsHint": "Durch Kommas getrennte Werte",
+    "on": "Ein",
+    "reset": "Zurücksetzen",
+    "resetField": "Auf Engine-Wert zurücksetzen",
+    "invalidNumber": "Grenzwerte müssen positive ganze Zahlen sein"
   }
 }

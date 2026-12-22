@@ -1,5 +1,7 @@
 // Copyright NEXTGGTECH. Elastic License 2.0.
 
+import { openModelMetadataEditor } from '../ui/model-metadata-editor.js';
+
 // Event bindings.
 // Wire all DOM events used by the chat page.
 export function bindEventHandlers(context, dependencies) {
@@ -10,7 +12,8 @@ export function bindEventHandlers(context, dependencies) {
     engineManager,
     historyUi,
     messagesUi,
-    parametersUi
+    parametersUi,
+    settingsSelectUi
   } = dependencies;
   const { dom, state } = context;
   const rightSidebarStorageKey = 'aslm.settingsSidebarCollapsed';
@@ -809,6 +812,25 @@ export function bindEventHandlers(context, dependencies) {
     const modelName = $(this).val();
     engineManager.rememberLastModel(engineManager.getActiveEngine(), modelName);
     engineManager.loadModelInfo(modelName);
+  });
+
+  dom.$modelMetadataBtn.on('click', function onModelMetadataClick() {
+    const modelName = engineManager.getSelectedModelName();
+    if (!modelName) {
+      return;
+    }
+    const engine = engineManager.getActiveEngine();
+    const engineLabel = String(dom.$engineSelector.find('option:selected').text() || '').trim();
+    void openModelMetadataEditor({
+      engine,
+      engineLabel,
+      model: modelName,
+      modelInfo: state.currentModelInfo,
+      selectUi: settingsSelectUi,
+      onSaved: function reloadModelInfo() {
+        engineManager.loadModelInfo(modelName);
+      }
+    });
   });
 
   dom.$presetSelector.on('change', function onPresetChange() {

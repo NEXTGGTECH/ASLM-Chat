@@ -687,5 +687,19 @@
       "required": "Preencha este campo",
       "wrongTransport": "Este campo pertence ao outro tipo de ligação"
     }
+  },
+  "modelMetadata": {
+    "title": "Editor de metadados do modelo",
+    "intro": "Ajuste os limites, as capacidades e os parâmetros de raciocínio do modelo quando o motor não os indica ou os indica de forma incorreta. Cada campo mostra o valor atualmente em vigor. As alterações aplicam-se apenas a este modelo no motor atual. Use o botão de reposição junto a um campo alterado para voltar ao valor do motor",
+    "limits": "Limites",
+    "capabilities": "Capacidades",
+    "thinkParamName": "Parâmetro do interruptor",
+    "thinkLevelParamName": "Parâmetro de nível",
+    "thinkLevelOptions": "Valores de nível",
+    "optionsHint": "Valores separados por vírgulas",
+    "on": "Ativado",
+    "reset": "Repor",
+    "resetField": "Repor o valor do motor",
+    "invalidNumber": "Os limites têm de ser números inteiros positivos"
   }
 }

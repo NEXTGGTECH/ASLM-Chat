@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import pytest
+from django.apps import apps
+from django.contrib import admin
 from django.test import TestCase
 from Apps.Data.models import Chat, Message, MessageAttachment, MessageAttachmentKind, MessageImage, MessageRole
 
@@ -100,3 +102,12 @@ class MessageAttachmentTests(TestCase):
 
         self.assertEqual(list(self.message.attachments.all()), [first, second, last])
         self.assertEqual(str(first), f"first.txt for message {self.message.id}")
+
+
+# Cover the Django admin registration of the Data application models.
+class DataAdminRegistrationTests(TestCase):
+    # Verify that every current Data model is registered in the Django admin for data debugging.
+    def test_all_data_models_are_registered_in_admin(self):
+        registered = admin.site._registry
+        for model in apps.get_app_config("Data").get_models():
+            self.assertIn(model, registered)

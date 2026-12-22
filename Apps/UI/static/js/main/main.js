@@ -87,11 +87,13 @@ $(function initChatApp() {
   document.addEventListener('visibilitychange', function refreshVisibleSettings() {
     if (!document.hidden) {
       void engineManager.syncRuntimeSettings();
+      engineManager.refreshModelInfoIfStale();
     }
   });
   window.addEventListener('pageshow', function refreshRestoredSettings(event) {
     if (event.persisted) {
       void engineManager.syncRuntimeSettings();
+      engineManager.refreshModelInfoIfStale();
     }
   });
 });
