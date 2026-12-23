@@ -300,6 +300,11 @@ LLM_SUMMARY_OUTPUT_TOKEN_LIMIT = 8192
 STREAMING_ASSISTANT_SNAPSHOT_INTERVAL_SECONDS = 1.0
 STREAMING_ASSISTANT_SNAPSHOT_MIN_CHAR_DELTA = 256
 
+# Throttle for checking context compression while reasoning streams; checks use a local token
+# estimate so they never pause the stream for a provider request.
+STREAM_CONTEXT_COMPRESSION_CHECK_INTERVAL_SECONDS = 1.0
+STREAM_CONTEXT_COMPRESSION_CHECK_MIN_CHAR_DELTA = 256
+
 # Model metadata caching: the schema version is part of the cache key so a payload format change
 # invalidates old entries; the TTLs are in seconds. The runtime metadata file is a JSON file that
 # mirrors the active model's capabilities and limits for local tools.
@@ -3252,8 +3257,10 @@ def _count_entries_tokens(
     engine: str,
     model_name: str,
     entries: list[dict[str, Any]],
+    *,
+    allow_native: bool = True,
 ) -> token_counting.TokenCount:
-    return token_counting.count_prompt_tokens(engine, model_name, entries)
+    return token_counting.count_prompt_tokens(engine, model_name, entries, allow_native=allow_native)
 
 
 # Resolve the history token budget from the model context window minus a reserved output budget.
@@ -3293,12 +3300,14 @@ def _measure_history_groups_tokens(
     group_count: int,
     system_entries: list[dict[str, Any]],
     tail_entries: list[dict[str, Any]],
+    *,
+    allow_native: bool = True,
 ) -> token_counting.TokenCount:
     entries: list[dict[str, Any]] = list(system_entries)
     for group in reversed(groups_newest_first[:group_count]):
         entries.extend(group)
     entries.extend(tail_entries)
-    return _count_entries_tokens(engine, model_name, entries)
+    return _count_entries_tokens(engine, model_name, entries, allow_native=allow_native)
 
 
 # Select the newest history groups that fit the token budget, keeping at least minimum_groups and
@@ -3312,22 +3321,26 @@ def _select_history_groups_with_token_budget(
     groups_newest_first: list[list[dict[str, Any]]],
     history_budget: int,
     minimum_groups: int = LLM_HISTORY_MIN_MESSAGES,
+    allow_native: bool = True,
 ) -> tuple[list[list[dict[str, Any]]], list[dict[str, Any]], int]:
     total_groups = len(groups_newest_first)
     budget = max(1, int(history_budget or 0))
     if total_groups == 0:
-        measured = _measure_history_groups_tokens(engine, model_name, [], 0, system_entries, tail_entries)
+        measured = _measure_history_groups_tokens(
+            engine, model_name, [], 0, system_entries, tail_entries, allow_native=allow_native,
+        )
         return [], [], measured.tokens
 
     all_measured = _measure_history_groups_tokens(
         engine, model_name, groups_newest_first, total_groups, system_entries, tail_entries,
+        allow_native=allow_native,
     )
     if all_measured.tokens <= budget:
         return list(groups_newest_first), [], all_measured.tokens
 
     low = min(max(1, minimum_groups), total_groups)
     low_measured = _measure_history_groups_tokens(
-        engine, model_name, groups_newest_first, low, system_entries, tail_entries,
+        engine, model_name, groups_newest_first, low, system_entries, tail_entries, allow_native=allow_native,
     )
     if low_measured.tokens > budget:
         selected = list(groups_newest_first[:low])
@@ -3340,6 +3353,7 @@ def _select_history_groups_with_token_budget(
         middle = (low + high) // 2
         middle_measured = _measure_history_groups_tokens(
             engine, model_name, groups_newest_first, middle, system_entries, tail_entries,
+            allow_native=allow_native,
         )
         if middle_measured.tokens <= budget:
             low = middle
@@ -3434,7 +3448,7 @@ def _estimate_context_usage(
     if draft_text:
         prompt_entries.append({"role": "user", "content": str(draft_text)})
 
-    token_count = _count_entries_tokens(active_engine, active_model, prompt_entries)
+    token_count = _count_entries_tokens(active_engine, active_model, prompt_entries, allow_native=False)
     estimated_used_tokens = token_count.tokens
     ratio = min(1.0, (estimated_used_tokens / max(1, context_window_tokens)))
 
@@ -3461,6 +3475,7 @@ def _build_manual_compression_event(
     exclude_message_ids: set[int | str] | None = None,
     summarize_with_model_enabled: bool = True,
     history_end: Message | None = None,
+    allow_native_token_count: bool = True,
 ) -> dict[str, Any] | None:
     # History budget in tokens, capped by the runtime context window when that is known.
     runtime_context_tokens = resolve_context_window_tokens(
@@ -3506,6 +3521,7 @@ def _build_manual_compression_event(
         tail_entries=tail_entries,
         groups_newest_first=history_groups_newest_first,
         history_budget=history_budget,
+        allow_native=allow_native_token_count,
     )
 
     # A forced compression with no overflow still summarizes everything except the most recent
@@ -4617,6 +4633,8 @@ def _stream_chat_response(
     # this request (a compression event passed in counts as applied).
     last_snapshot_at = 0.0
     last_snapshot_chars = 0
+    last_compression_check_at = 0.0
+    last_compression_check_chars = 0
     stream_compression_applied = isinstance(compression_event, dict)
 
     # Keep chunks from the unfinished model round alongside the canonical transcripts of earlier rounds.
@@ -4703,9 +4721,24 @@ def _stream_chat_response(
     # was compressed; after a compression the running generation is aborted so it can restart.
     def maybe_apply_stream_context_compression(trigger: str, extra_context_text: str = "") -> str:
         nonlocal restart_after_stream_compression, stream_compression_applied
+        nonlocal last_compression_check_at, last_compression_check_chars
 
         if not persist_messages or stream_compression_applied:
             return ""
+
+        # Reasoning checks are throttled and use a local token estimate so stream consumption never
+        # waits for a provider request; tool and transcript boundaries are always checked.
+        if trigger == "reasoning":
+            now = time.perf_counter()
+            stream_chars = sum(len(part) for part in thinking_parts) + sum(len(part) for part in visible_parts)
+            if (
+                last_compression_check_at > 0.0
+                and now - last_compression_check_at < STREAM_CONTEXT_COMPRESSION_CHECK_INTERVAL_SECONDS
+                and stream_chars - last_compression_check_chars < STREAM_CONTEXT_COMPRESSION_CHECK_MIN_CHAR_DELTA
+            ):
+                return ""
+            last_compression_check_at = now
+            last_compression_check_chars = stream_chars
 
         # The text produced so far counts as draft context; the in-flight assistant message and
         # the current user message are excluded from the stored history.
@@ -4734,6 +4767,7 @@ def _stream_chat_response(
             exclude_message_ids=excluded_message_ids,
             summarize_with_model_enabled=False,
             history_end=job.record.user_message if job is not None else None,
+            allow_native_token_count=False,
         )
         if not event:
             return ""

@@ -464,6 +464,7 @@ class ChatApiTests(ToolRegistryTestMixin, TestCase):
         self.assertEqual(kwargs["draft_text"], "Live reasoning buffer.")
         self.assertEqual(kwargs["exclude_message_ids"], {assistant_message.id})
         self.assertFalse(kwargs["summarize_with_model_enabled"])
+        self.assertFalse(kwargs["allow_native_token_count"])
         compression_message = (
             Message.objects
             .filter(role="assistant", llm_transcript__0__alias="context_compression_summary")

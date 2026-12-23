@@ -61,3 +61,21 @@ class TokenCountingTests(SimpleTestCase):
         self.assertEqual(result.tokens, 0)
         self.assertTrue(result.exact)
         mock_count.assert_not_called()
+
+    # Verify that disabling native counting returns the local estimate without calling the engine.
+    @patch("API.llm_api.count_tokens")
+    @patch("API.token_counting.settings.is_engine_enabled", return_value=True)
+    def test_allow_native_false_uses_local_estimate(self, _enabled, mock_count):
+        messages = [{"role": "user", "content": "x" * 300}]
+
+        result = token_counting.count_prompt_tokens(
+            "openai",
+            "test-model",
+            messages,
+            allow_native=False,
+        )
+
+        self.assertEqual(result.tokens, 100)
+        self.assertEqual(result.source, "estimated")
+        self.assertFalse(result.exact)
+        mock_count.assert_not_called()

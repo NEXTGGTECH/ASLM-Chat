@@ -118,6 +118,7 @@ class OpenAiOptionMappingTests(SimpleTestCase):
         _get_client()
 
         self.assertEqual(mock_openai_client.call_args.kwargs["api_key"], "not-needed")
+        self.assertEqual(mock_openai_client.call_args.kwargs["default_headers"], {"Accept-Encoding": "identity"})
 
 
 # Cover extended OpenAI-compatible capability parsing and reasoning output.
@@ -377,6 +378,26 @@ class OpenAiAdapterTests(SimpleTestCase):
 
         self.assertIsNone(openai_api.count_tokens("retry-count-model", messages))
         self.assertEqual(openai_api.count_tokens("retry-count-model", messages), 21)
+
+    # Verify that an unsupported counting request disables further probes for the endpoint and model.
+    @patch("API.openai.settings.get_engine_url", return_value="http://127.0.0.1:65500/v1")
+    @patch("API.openai._close_client")
+    @patch("API.openai._get_client")
+    def test_count_tokens_disables_probe_after_rejected_request(
+        self, mock_get_client, _mock_close_client, _mock_engine_url,
+    ):
+        error = RuntimeError("unsupported endpoint")
+        error.status_code = 400
+        client = Mock()
+        client.responses.input_tokens.count.side_effect = error
+        mock_get_client.return_value = client
+        probe_key = ("http://127.0.0.1:65500/v1", "rejected-count-model")
+        self.addCleanup(openai_api._input_token_count_unavailable.discard, probe_key)
+        messages = [{"role": "user", "content": "Hello"}]
+
+        self.assertIsNone(openai_api.count_tokens("rejected-count-model", messages))
+        self.assertIsNone(openai_api.count_tokens("rejected-count-model", messages))
+        mock_get_client.assert_called_once()
 
     # Verify that a payload declaring several thinking parameter names resolves them in the declared
     # priority order, so the result never depends on set iteration order.

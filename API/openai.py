@@ -1007,6 +1007,7 @@ def _get_client():
     return OpenAI(
         base_url=settings.get_engine_url("openai"),
         api_key=settings.get_openai_api_key() or "not-needed",
+        default_headers={"Accept-Encoding": "identity"},
     )
 
 
@@ -1587,10 +1588,13 @@ def create_chat_completion(
         stream and metrics is not None and metrics.request_stream_usage
         and (stream_options is None or isinstance(stream_options, dict) and "include_usage" not in stream_options)
     )
+    extra_headers = {"Accept": "text/event-stream"} if stream else None
     if request_usage:
         with_usage = {**request_kwargs, "stream_options": {**(stream_options or {}), "include_usage": True}}
         try:
-            return client.chat.completions.create(model=model_name, messages=conversation, stream=True, **with_usage)
+            return client.chat.completions.create(
+                model=model_name, messages=conversation, stream=True, extra_headers=extra_headers, **with_usage,
+            )
         except Exception as exc:
             error = str(exc).casefold().replace("_", "")
             rejected = "streamoptions" in error or "includeusage" in error
@@ -1598,7 +1602,9 @@ def create_chat_completion(
                 raise
             metrics.request_stream_usage = False
 
-    return client.chat.completions.create(model=model_name, messages=conversation, stream=stream, **request_kwargs)
+    return client.chat.completions.create(
+        model=model_name, messages=conversation, stream=stream, extra_headers=extra_headers, **request_kwargs,
+    )
 
 
 # Run one model request and yield {"message": ...} chunks as text arrives (streamed or not). The
@@ -2129,9 +2135,9 @@ def count_tokens(model_name: str, messages: list[dict[str, Any]]) -> int | None:
             input_tokens = getattr(response, "input_tokens", None)
         return _coerce_positive_int(input_tokens)
     except Exception as exc:
-        # Only a missing endpoint disables further probes; a transient failure must not stop counting
+        # Endpoint rejection disables further probes; a transient failure must not stop counting
         # for the rest of the process lifetime.
-        if getattr(exc, "status_code", None) in {404, 405, 501}:
+        if getattr(exc, "status_code", None) in {400, 404, 405, 422, 501}:
             _input_token_count_unavailable.add(probe_key)
         logger.debug("[OpenAI API] Native token counting unavailable for %s: %s", model_name, exc)
         return None

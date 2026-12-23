@@ -94,15 +94,20 @@ def clear_token_count_cache() -> None:
 
 
 # Count the prompt tokens of normalized messages, preferring the engine's native counter and
-# falling back to the neutral estimate only when no native counter is available.
+# falling back to the neutral estimate when no native counter is available. With allow_native false,
+# return the neutral estimate without contacting the engine.
 def count_prompt_tokens(
     engine: str,
     model_name: str,
     messages: list[dict[str, Any]],
+    *,
+    allow_native: bool = True,
 ) -> TokenCount:
     normalized_messages = [message for message in (messages or []) if isinstance(message, dict)]
     if not normalized_messages:
         return TokenCount(0, "empty", True)
+    if not allow_native:
+        return TokenCount(estimate_messages_tokens(normalized_messages), "estimated", False)
 
     digest = _messages_digest(normalized_messages)
     cache_key = (
