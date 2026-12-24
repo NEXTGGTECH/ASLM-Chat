@@ -727,7 +727,7 @@ export function createParametersUi(context, settingsSelectUi) {
 
   // Build the label lead (parameter name + help affordance) shared by all controls.
   function buildLabelLead(key, config) {
-    return `<span class="setting-label-lead"><span class="setting-label-text">${localizedParamLabel(key, config)}</span>${buildParamHelpHtml(key, config)}</span>`;
+    return `<span class="setting-label-lead"><span class="setting-label-text" id="label_${key}">${localizedParamLabel(key, config)}</span>${buildParamHelpHtml(key, config)}</span>`;
   }
 
   // Inline width for the numeric value field. The minimum is fixed (in CSS) while
@@ -760,12 +760,13 @@ export function createParametersUi(context, settingsSelectUi) {
       const normalizedValue = value === undefined || value === null ? config.fallback : value;
       html = `
         <div class="setting-group">
-          <label class="setting-label" for="dyn_${key}">
+          <div class="setting-label">
             ${labelLead}
-          </label>
+          </div>
           <select
             class="model-selector setting-select${compactClass} ${paramClass}"
             id="dyn_${key}"
+            aria-labelledby="label_${key}"
             data-param="${key}"
             data-param-path="${paramPath}"
             data-value-type="${valueType}">
@@ -780,20 +781,22 @@ export function createParametersUi(context, settingsSelectUi) {
       const normalizedValue = value === undefined || value === null ? !!config.fallback : !!value;
       html = `
         <div class="setting-group">
-          <label class="setting-label setting-label-switch" for="dyn_${key}">
+          <div class="setting-label setting-label-switch">
             ${labelLead}
             <span class="setting-switch-control">
               <input
                 class="setting-switch-input ${paramClass}"
                 id="dyn_${key}"
                 type="checkbox"
+                aria-labelledby="label_${key}"
                 data-param="${key}"
                 data-param-path="${paramPath}"
                 data-value-type="boolean-switch"
                 ${normalizedValue ? 'checked' : ''}>
               <span class="setting-switch-slider" aria-hidden="true"></span>
             </span>
-          </label>        </div>
+          </div>
+        </div>
       `;
     } else if (config.type === 'optional-number') {
       const isEnabled = value !== undefined && value !== null && value !== '';
@@ -801,23 +804,25 @@ export function createParametersUi(context, settingsSelectUi) {
       const optionalValueType = config.decimals === 0 ? 'optional-integer' : 'optional-number';
       html = `
         <div class="setting-group">
-          <label class="setting-label setting-label-switch" for="toggle_${key}">
+          <div class="setting-label setting-label-switch">
             ${labelLead}
             <span class="setting-switch-control">
               <input
                 class="setting-switch-input optional-param-toggle"
                 id="toggle_${key}"
                 type="checkbox"
+                aria-labelledby="label_${key}"
                 data-target="dyn_${key}"
                 ${isEnabled ? 'checked' : ''}>
               <span class="setting-switch-slider" aria-hidden="true"></span>
             </span>
-          </label>
+          </div>
           <div class="setting-dependent-field${isEnabled ? '' : ' is-hidden'}" id="dyn_${key}_container">
             <input
               type="number"
               class="setting-input${compactClass} ${paramClass}"
               id="dyn_${key}"
+              aria-labelledby="label_${key}"
               data-param="${key}"
               data-param-path="${paramPath}"
               data-value-type="${optionalValueType}"
@@ -829,41 +834,46 @@ export function createParametersUi(context, settingsSelectUi) {
               title="${escapeAttributeValue(noteText || '')}"
               value="${isEnabled ? escapeAttributeValue(String(normalizedValue)) : ''}"
               ${isEnabled ? '' : 'disabled'}>
-          </div>        </div>
+          </div>
+        </div>
       `;
     } else if (config.type === 'json') {
       const normalizedValue = value === undefined || value === null ? config.fallback : value;
       html = `
         <div class="setting-group">
-          <label class="setting-label" for="dyn_${key}">
+          <div class="setting-label">
             ${labelLead}
-          </label>
+          </div>
           <textarea
             class="setting-textarea${compactClass} ${paramClass}"
             id="dyn_${key}"
+            aria-labelledby="label_${key}"
             data-param="${key}"
             data-param-path="${paramPath}"
             data-value-type="json"
             placeholder="${escapeAttributeValue(getInputPlaceholder(config))}"
-            rows="4">${normalizedValue === null ? '' : escapeTextareaValue(JSON.stringify(normalizedValue, null, 2))}</textarea>        </div>
+            rows="4">${normalizedValue === null ? '' : escapeTextareaValue(JSON.stringify(normalizedValue, null, 2))}</textarea>
+        </div>
       `;
     } else if (config.type === 'string') {
       const normalizedValue = value === undefined || value === null ? config.fallback : value;
       html = `
         <div class="setting-group">
-          <label class="setting-label" for="dyn_${key}">
+          <div class="setting-label">
             ${labelLead}
-          </label>
+          </div>
           <input
             type="text"
             class="setting-input${compactClass} ${paramClass}"
             id="dyn_${key}"
+            aria-labelledby="label_${key}"
             data-param="${key}"
             data-param-path="${paramPath}"
             data-value-type="string"
             placeholder="${escapeAttributeValue(getInputPlaceholder(config))}"
             title="${escapeAttributeValue(noteText || '')}"
-            value="${escapeAttributeValue(String(normalizedValue || ''))}">        </div>
+            value="${escapeAttributeValue(String(normalizedValue || ''))}">
+        </div>
       `;
     } else if (config.type === 'token-range') {
       const allowedValues = buildTokenStepValues(config.min, config.max);
@@ -874,13 +884,14 @@ export function createParametersUi(context, settingsSelectUi) {
       const sliderIndex = Math.max(allowedValues.indexOf(resolvedValue), 0);
       html = `
         <div class="setting-group">
-          <label class="setting-label" for="dyn_${key}">
+          <div class="setting-label">
             ${labelLead}
             <input
               type="number"
               class="setting-number"
               style="${numberStyle}"
               id="val_${key}"
+              aria-labelledby="label_${key}"
               data-param="${key}"
               data-decimals="${config.decimals}"
               data-scale="token-range"
@@ -888,11 +899,12 @@ export function createParametersUi(context, settingsSelectUi) {
               min="${config.min}"
               max="${config.max}"
               step="128">
-          </label>
+          </div>
           <input
             type="range"
             class="setting-range ${paramClass}"
             id="dyn_${key}"
+            aria-labelledby="label_${key}"
             data-param="${key}"
             data-param-path="${paramPath}"
             data-value-type="integer"
@@ -902,30 +914,33 @@ export function createParametersUi(context, settingsSelectUi) {
             min="0"
             max="${Math.max(allowedValues.length - 1, 0)}"
             step="1"
-            value="${sliderIndex}">        </div>
+            value="${sliderIndex}">
+        </div>
       `;
     } else {
       const numericValue = Number(value === undefined || value === null ? config.fallback : value);
       html = `
         <div class="setting-group">
-          <label class="setting-label" for="dyn_${key}">
+          <div class="setting-label">
             ${labelLead}
             <input
               type="number"
               class="setting-number"
               style="${numberStyle}"
               id="val_${key}"
+              aria-labelledby="label_${key}"
               data-param="${key}"
               data-decimals="${config.decimals}"
               value="${numericValue.toFixed(config.decimals)}"
               min="${config.min}"
               max="${config.max}"
               step="${config.step}">
-          </label>
+          </div>
           <input
             type="range"
             class="setting-range ${paramClass}"
             id="dyn_${key}"
+            aria-labelledby="label_${key}"
             data-param="${key}"
             data-param-path="${paramPath}"
             data-value-type="${config.decimals === 0 ? 'integer' : 'number'}"
@@ -933,7 +948,8 @@ export function createParametersUi(context, settingsSelectUi) {
             min="${config.min}"
             max="${config.max}"
             step="${config.step}"
-            value="${numericValue}">        </div>
+            value="${numericValue}">
+        </div>
       `;
     }
 
@@ -972,6 +988,7 @@ export function createParametersUi(context, settingsSelectUi) {
         <select
           class="model-selector setting-select dyn-param"
           id="dyn_${key}"
+          aria-labelledby="label_${key}"
           data-param="${key}"
           data-value-type="boolean">
           <option value="true"${value ? ' selected' : ''}>True</option>
@@ -984,6 +1001,7 @@ export function createParametersUi(context, settingsSelectUi) {
         <select
           class="model-selector setting-select dyn-param"
           id="dyn_${key}"
+          aria-labelledby="label_${key}"
           data-param="${key}"
           data-value-type="string">
           ${options.map(function renderExperimentalOption(optionValue) {
@@ -996,6 +1014,7 @@ export function createParametersUi(context, settingsSelectUi) {
         <textarea
           class="setting-textarea dyn-param"
           id="dyn_${key}"
+          aria-labelledby="label_${key}"
           data-param="${key}"
           data-value-type="json"
           rows="4">${escapeTextareaValue(JSON.stringify(value, null, 2))}</textarea>
@@ -1007,6 +1026,7 @@ export function createParametersUi(context, settingsSelectUi) {
           type="${inputType}"
           class="setting-input dyn-param"
           id="dyn_${key}"
+          aria-labelledby="label_${key}"
           data-param="${key}"
           data-value-type="${valueType}"
           value="${escapeAttributeValue(String(value ?? ''))}">
@@ -1015,9 +1035,11 @@ export function createParametersUi(context, settingsSelectUi) {
 
     const html = `
       <div class="setting-group">
-        <label class="setting-label" for="dyn_${key}">
-          ${label}
-        </label>
+        <div class="setting-label">
+          <span class="setting-label-lead">
+            <span class="setting-label-text" id="label_${key}">${label}</span>
+          </span>
+        </div>
         ${controlHtml}
       </div>
     `;

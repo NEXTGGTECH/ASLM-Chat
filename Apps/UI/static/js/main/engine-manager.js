@@ -250,7 +250,6 @@ export function createEngineManager(context, dependencies) {
     } else if (!dom.$engineApiKeyToggleRow.parent().length) {
       dom.$engineApiKeyLabel.after(dom.$engineApiKeyToggleRow);
     }
-    dom.$engineApiKeyLabel.attr('for', adapter.apiKeyRequired ? 'engineApiKeyInput' : 'engineApiKeyEnabled');
     const keyFieldActive = adapter.apiKeyRequired || hasStoredApiKey;
     dom.$engineApiKeyEnabled.prop('checked', keyFieldActive);
     dom.$engineApiKeyInput.val('');

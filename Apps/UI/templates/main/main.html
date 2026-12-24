@@ -181,17 +181,17 @@
         <div class="settings-panel">
             <div class="settings-section-content">
                 <div class="setting-group" id="engineSettingsGroup">
-                    <label class="setting-label" for="engineSelector">{% t "settings.engine" %}</label>
-                    <select class="model-selector" id="engineSelector">
+                    <span class="setting-label" id="engineSelectorLabel">{% t "settings.engine" %}</span>
+                    <select class="model-selector" id="engineSelector" aria-labelledby="engineSelectorLabel">
                         {% for engine in engine_options %}
                             <option value="{{ engine.id }}" {% if llm_engine == engine.id %}selected{% endif %}>{{ engine.label }}</option>
                         {% endfor %}
                     </select>
                 </div>
                 <div class="setting-group" id="modelSettingsGroup">
-                    <label class="setting-label" for="modelSelector">{% t "settings.model" %}</label>
+                    <span class="setting-label" id="modelSelectorLabel">{% t "settings.model" %}</span>
                     <div class="model-selector-wrap">
-                        <select class="model-selector" id="modelSelector">
+                        <select class="model-selector" id="modelSelector" aria-labelledby="modelSelectorLabel">
                             {% if models %}
                                 {% for model in models %}
                                     <option value="{{ model }}">{{ model }}</option>
@@ -342,26 +342,26 @@
 {% block extra_js %}
 <template id="modelSettingsFieldsTemplate">
     <div class="setting-group" id="engineAddressGroup">
-        <label class="setting-label" for="engineAddressInput">
+        <span class="setting-label" id="engineAddressLabel">
             {% t "settings.address" %}
             <span class="setting-value" id="engineAddressStatus">{% t "settings.saved" %}</span>
-        </label>
-        <input class="setting-input" id="engineAddressInput" type="text" placeholder="{% t "settings.engineAddressPlaceholder" %}">
+        </span>
+        <input class="setting-input" id="engineAddressInput" type="text" aria-labelledby="engineAddressLabel" placeholder="{% t "settings.engineAddressPlaceholder" %}">
         <p class="setting-note" id="engineAddressHint">{% t "settings.engineAddressHint" %}</p>
     </div>
     <div class="setting-group" id="engineApiKeyGroup">
-        <label class="setting-label" id="engineApiKeyLabel" for="engineApiKeyEnabled">
+        <span class="setting-label" id="engineApiKeyLabel">
             {% t "settings.apiKey" %}
             <span class="setting-value" id="engineApiKeyStatus">{% t "settings.off" %}</span>
-        </label>
-        <label class="setting-switch-row" id="engineApiKeyToggleRow" for="engineApiKeyEnabled">
-            <span class="setting-switch-text">{% t "settings.useSavedKey" %}</span>
+        </span>
+        <div class="setting-switch-row" id="engineApiKeyToggleRow">
+            <span class="setting-switch-text" id="engineApiKeyToggleText">{% t "settings.useSavedKey" %}</span>
             <span class="setting-switch-control">
-                <input class="setting-switch-input" id="engineApiKeyEnabled" type="checkbox">
+                <input class="setting-switch-input" id="engineApiKeyEnabled" type="checkbox" aria-labelledby="engineApiKeyToggleText">
                 <span class="setting-switch-slider" aria-hidden="true"></span>
             </span>
-        </label>
-        <input class="setting-input" id="engineApiKeyInput" type="password" placeholder="{% t "settings.pasteApiKey" %}" autocomplete="off">
+        </div>
+        <input class="setting-input" id="engineApiKeyInput" type="password" aria-labelledby="engineApiKeyLabel" placeholder="{% t "settings.pasteApiKey" %}" autocomplete="off">
         <p class="setting-note" id="engineApiKeyHint">{% t "settings.apiKeyHint" %}</p>
     </div>
     <div class="ollama-models-hint" id="ollamaModelsHint">
@@ -369,8 +369,8 @@
         <p>{% t "settings.ollamaModelsPathHint" %}</p>
     </div>
     <div class="setting-group" id="ollamaPresetGroup">
-        <label class="setting-label" for="ollamaPresetSelector">{% t "settings.preset" %}</label>
-        <select class="model-selector" id="ollamaPresetSelector">
+        <span class="setting-label" id="ollamaPresetLabel">{% t "settings.preset" %}</span>
+        <select class="model-selector" id="ollamaPresetSelector" aria-labelledby="ollamaPresetLabel">
             <option value="">{% t "settings.default" %}</option>
         </select>
         <div class="preset-actions">

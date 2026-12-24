@@ -140,6 +140,9 @@ export function createSettingsSelectUi(context) {
       if ($select.attr('aria-label')) {
         $button.attr('aria-label', $select.attr('aria-label'));
       }
+      if ($select.attr('aria-labelledby')) {
+        $button.attr('aria-labelledby', $select.attr('aria-labelledby'));
+      }
     }
 
     // Render option buttons into the popover list.

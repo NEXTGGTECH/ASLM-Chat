@@ -851,7 +851,6 @@
   min-height: 28px;
   color: var(--c-text);
   font-size: var(--font-size-caption-2);
-  cursor: pointer;
   -webkit-user-select: none;
   -moz-user-select: none;
   -ms-user-select: none;
@@ -900,6 +899,7 @@
   border-radius: 999px;
   background: var(--surface-tertiary);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.02);
+  pointer-events: none;
   transition: background var(--t-fast), border-color var(--t-fast), box-shadow var(--t-fast);
 }
 
@@ -991,7 +991,6 @@
 /* Inline label + switch (boolean params and optional-value toggles). */
 .setting-label-switch {
   gap: 10px;
-  cursor: pointer;
 }
 
 .setting-label-text {
