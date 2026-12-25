@@ -408,12 +408,12 @@ flowchart LR
 
         # Assert: read the text, links and a pixel sample of the first page from the PDF.
         self.assertEqual(response.status_code, 200)
-        import fitz
-        document = fitz.open(stream=response.content, filetype="pdf")
+        import pymupdf
+        document = pymupdf.open(stream=response.content, filetype="pdf")
         try:
             rendered_text = "\n".join(page.get_text() for page in document)
             links = [link for page in document for link in page.get_links()]
-            sample = document[0].get_pixmap(colorspace=fitz.csRGB, alpha=False)
+            sample = document[0].get_pixmap(colorspace=pymupdf.csRGB, alpha=False)
         finally:
             document.close()
         self.assertIn("Component", rendered_text)

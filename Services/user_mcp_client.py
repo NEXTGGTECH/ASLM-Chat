@@ -13,11 +13,10 @@ from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 
-import httpx
-from mcp import ClientSession
+import httpx2
+from mcp import ClientSession, MCPError
 from mcp.client.stdio import StdioServerParameters, stdio_client
-from mcp.client.streamable_http import streamablehttp_client
-from mcp.shared.exceptions import McpError
+from mcp.client.streamable_http import streamable_http_client
 
 from Settings.mcp_json import UserMcpServerEntry, _slugify
 from Settings.proxy_policy import build_proxy_environment_overlay
@@ -93,7 +92,7 @@ def _tool_definitions_from_mcp_tools(
         seen_slugs.add(slug)
 
         description = str(getattr(tool, "description", "") or "").strip()
-        input_schema = getattr(tool, "inputSchema", None)
+        input_schema = getattr(tool, "input_schema", None)
 
         definitions.append(
             {
@@ -112,7 +111,7 @@ def _tool_definitions_from_mcp_tools(
 # Format one MCP call_tool result as plain text for the chat layer.
 def _format_call_tool_result(result: Any) -> str:
     # An error result is reduced to the text of its content blocks.
-    if getattr(result, "isError", False):
+    if getattr(result, "is_error", False):
         parts: list[str] = []
         for block in getattr(result, "content", []) or []:
             text = getattr(block, "text", None)
@@ -123,7 +122,7 @@ def _format_call_tool_result(result: Any) -> str:
 
     # A successful result is the structured content (as JSON) followed by the text blocks.
     chunks: list[str] = []
-    structured = getattr(result, "structuredContent", None)
+    structured = getattr(result, "structured_content", None)
     if isinstance(structured, dict) and structured:
         chunks.append(json.dumps(structured, ensure_ascii=False, indent=2))
 
@@ -144,16 +143,15 @@ async def _connect_session(entry: UserMcpServerEntry):
     if entry.transport == "http":
         assert entry.url
         headers = dict(entry.headers) if entry.headers else None
-        async with streamablehttp_client(
-            entry.url,
-            headers=headers,
-            timeout=30.0,
-            sse_read_timeout=300.0,
-        ) as streams:
-            read_stream, write_stream, _ = streams
-            async with ClientSession(read_stream, write_stream) as session:
-                await asyncio.wait_for(session.initialize(), timeout=LIST_TOOLS_TIMEOUT)
-                yield session
+        client_kwargs: dict[str, Any] = {"timeout": httpx2.Timeout(30.0, read=300.0)}
+        if headers:
+            client_kwargs["headers"] = headers
+        async with httpx2.AsyncClient(**client_kwargs) as http_client:
+            async with streamable_http_client(entry.url, http_client=http_client) as streams:
+                read_stream, write_stream = streams
+                async with ClientSession(read_stream, write_stream) as session:
+                    await asyncio.wait_for(session.initialize(), timeout=LIST_TOOLS_TIMEOUT)
+                    yield session
         return
 
     # Stdio transport: launch the configured command with the proxy environment overlay, sending
@@ -445,22 +443,22 @@ def _tool_discovery_error(exc: Exception) -> str:
             code = _tool_discovery_error(error)
             if code != "failed":
                 return code
-    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+    if isinstance(exc, (TimeoutError, httpx2.TimeoutException)):
         return "timeout"
     if isinstance(exc, FileNotFoundError):
         return "pathMissing"
     if isinstance(exc, PermissionError):
         return "permission"
-    if isinstance(exc, httpx.HTTPStatusError):
+    if isinstance(exc, httpx2.HTTPStatusError):
         status = exc.response.status_code
         if status in {401, 403}:
             return "auth"
         if status in {404, 405}:
             return "endpoint"
         return "httpError"
-    if isinstance(exc, httpx.NetworkError):
+    if isinstance(exc, httpx2.NetworkError):
         return "unreachable"
-    if isinstance(exc, McpError):
+    if isinstance(exc, MCPError):
         return "protocol"
     return "failed"
 

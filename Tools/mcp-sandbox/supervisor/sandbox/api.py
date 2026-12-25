@@ -272,7 +272,7 @@ CORE_TOOLS = [
     },
 ]
 
-# The tools registered with FastMCP (a copy of the core definitions).
+# The tools registered with MCPServer (a copy of the core definitions).
 TOOLS = list(CORE_TOOLS)
 
 

@@ -60,8 +60,8 @@ def call_tool(
     return handle_tool(tool_id, arguments or {}, context or {})
 
 
-# Register sandbox tools on a FastMCP instance.
+# Register sandbox tools on an MCP server instance.
 def register_tools(mcp) -> None:
-    from sandbox.tools import register_tools as register_fastmcp_tools
+    from sandbox.tools import register_tools as register_sandbox_tools
 
-    register_fastmcp_tools(mcp)
+    register_sandbox_tools(mcp)

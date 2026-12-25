@@ -192,9 +192,9 @@ class UploadedFileManifestTests(SimpleTestCase):
 
     # Verify that a PDF with a text layer gets a text preview extracted from that layer.
     def test_pdf_manifest_extracts_text_layer(self):
-        import fitz
+        import pymupdf
 
-        document = fitz.open()
+        document = pymupdf.open()
         page = document.new_page()
         page.insert_text((72, 72), "PDF upload text layer")
         payload = document.tobytes()

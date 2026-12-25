@@ -1208,9 +1208,9 @@ def _extract_attachment_text(attachment: dict[str, Any]) -> str:
     suffix = Path(attachment_name).suffix.lower()
     if mime_type == "application/pdf" or suffix == ".pdf":
         try:
-            import fitz
+            import pymupdf
 
-            with fitz.open(stream=file_bytes, filetype="pdf") as document:
+            with pymupdf.open(stream=file_bytes, filetype="pdf") as document:
                 pages = [page.get_text("text") for page in document]
             return _cache_attachment_text(attachment, _truncate_attachment_text("\n".join(pages)))
         except Exception:

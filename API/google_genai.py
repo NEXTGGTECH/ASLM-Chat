@@ -109,10 +109,8 @@ GOOGLE_OPTION_ALIASES = {
 # Request options that are passed through to the generate-content config.
 GOOGLE_CONFIG_KEYS = {
     "audio_timestamp",
-    "cached_content",
     "candidate_count",
     "frequency_penalty",
-    "labels",
     "logprobs",
     "max_output_tokens",
     "media_resolution",
@@ -126,7 +124,6 @@ GOOGLE_CONFIG_KEYS = {
     "safety_settings",
     "seed",
     "service_tier",
-    "speech_config",
     "stop_sequences",
     "temperature",
     "top_k",
@@ -302,23 +299,23 @@ def _close_client(client: Any) -> None:
 
 
 # Create a fresh Google GenAI client for the configured Gemini API endpoint. The configured ASLM
-# endpoint stays authoritative, and the API key is passed only when one is set.
+# endpoint stays authoritative, the stable v1 API is used unless the endpoint pins a version, and
+# the API key is passed only when one is set.
 def _get_client():
     genai = _get_sdk()
     api_key = settings.get_google_genai_api_key()
     configured_base_url = settings.get_engine_url("google-genai")
     base_url, api_version = _normalize_google_base_url(configured_base_url)
 
-    client_kwargs: dict[str, Any] = {}
+    # Use the stable v1 API for unversioned endpoints and preserve an explicit version from the
+    # configured endpoint so gateways can expose either a root host or a versioned path.
+    http_options: dict[str, Any] = {"api_version": api_version or "v1"}
+    if base_url:
+        http_options["base_url"] = base_url
+
+    client_kwargs: dict[str, Any] = {"http_options": http_options}
     if api_key:
         client_kwargs["api_key"] = api_key
-    if base_url:
-        # Keep the configured ASLM endpoint authoritative so gateways can
-        # expose either a root host or a versioned path without double-prefixes.
-        http_options: dict[str, Any] = {"base_url": base_url}
-        if api_version:
-            http_options["api_version"] = api_version
-        client_kwargs["http_options"] = http_options
 
     return genai.Client(**client_kwargs)
 

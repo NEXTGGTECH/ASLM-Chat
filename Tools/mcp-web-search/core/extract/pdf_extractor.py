@@ -127,10 +127,10 @@ def pdf_file_to_markdown(
         if len(body) > max_chars:
             body = body[:max_chars].rsplit("\n", 1)[0].rstrip() + "\n\n[...truncated]"
     except Exception:
-        # Fallback: plain text per page via PyMuPDF (fitz), stopping once max_chars is reached.
-        import fitz
+        # Fallback: plain text per page via PyMuPDF (pymupdf), stopping once max_chars is reached.
+        import pymupdf
         text_parts: list[str] = []
-        doc = fitz.open(str(path))
+        doc = pymupdf.open(str(path))
         try:
             meta = doc.metadata or {}
             title = (title or str(meta.get("title") or "")).strip() or "PDF Document"
@@ -151,8 +151,8 @@ def pdf_file_to_markdown(
     # Fill a missing title from the PDF metadata, with a generic name as the last resort.
     if not title:
         try:
-            import fitz
-            doc = fitz.open(str(path))
+            import pymupdf
+            doc = pymupdf.open(str(path))
             meta = doc.metadata or {}
             doc.close()
             title = str(meta.get("title") or "").strip() or "PDF Document"

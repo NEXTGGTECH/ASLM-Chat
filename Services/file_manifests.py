@@ -254,9 +254,9 @@ def _extract_xml_text(xml_bytes: bytes) -> str:
 # collected. Return an empty string when PyMuPDF is missing or the document cannot be read.
 def _extract_pdf_text(file_bytes: bytes) -> str:
     try:
-        import fitz
+        import pymupdf
 
-        with fitz.open(stream=file_bytes, filetype="pdf") as document:
+        with pymupdf.open(stream=file_bytes, filetype="pdf") as document:
             pages = []
             for page in document:
                 pages.append(page.get_text("text"))
