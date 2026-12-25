@@ -49,7 +49,8 @@
     "requiresDocker": "このツールには Docker が必要です",
     "refreshDocker": "Docker を再確認",
     "unsupportedByModel": "モデルはツールに対応していません",
-    "dockerRequiredShort": "Docker が必要"
+    "dockerRequiredShort": "Docker が必要",
+    "webSearchApiHint": "検索結果を最適化するには、設定 -> ASLM-Chat -> WebSearch API で検索プロバイダーの API キーを入力してください"
   },
   "common": {
     "download": "ダウンロード",
@@ -684,6 +685,7 @@
     "on": "オン",
     "reset": "リセット",
     "resetField": "エンジンの値に戻す",
-    "invalidNumber": "上限は正の整数にしてください"
+    "invalidNumber": "上限は正の整数にしてください",
+    "missingNotice": "エンジンはこのモデルの完全なメタデータを提供していません。コンテキスト長を含む不足値をモデルメタデータエディターで入力してください"
   }
 }

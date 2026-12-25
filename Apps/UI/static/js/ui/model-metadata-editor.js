@@ -650,7 +650,7 @@ export async function openModelMetadataEditor(options) {
       });
       refreshState();
       if (typeof settings.onSaved === 'function') {
-        settings.onSaved();
+        settings.onSaved(stored);
       }
     });
   }

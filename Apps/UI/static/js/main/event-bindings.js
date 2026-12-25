@@ -827,7 +827,8 @@ export function bindEventHandlers(context, dependencies) {
       model: modelName,
       modelInfo: state.currentModelInfo,
       selectUi: settingsSelectUi,
-      onSaved: function reloadModelInfo() {
+      onSaved: function reloadModelInfo(savedMetadata) {
+        engineManager.applyLocalModelMetadata(savedMetadata);
         engineManager.loadModelInfo(modelName);
       }
     });

@@ -65,7 +65,8 @@
     "requiresDocker": "Esta ferramenta requer o Docker",
     "refreshDocker": "Verificar o Docker novamente",
     "unsupportedByModel": "O modelo não suporta ferramentas",
-    "dockerRequiredShort": "Docker necessário"
+    "dockerRequiredShort": "Docker necessário",
+    "webSearchApiHint": "Para obter melhores resultados de pesquisa, adicione as chaves de API dos provedores de pesquisa em Configurações -> ASLM-Chat -> WebSearch API"
   },
   "common": {
     "download": "Transferir",
@@ -700,6 +701,7 @@
     "on": "Ativado",
     "reset": "Repor",
     "resetField": "Repor o valor do motor",
-    "invalidNumber": "Os limites têm de ser números inteiros positivos"
+    "invalidNumber": "Os limites têm de ser números inteiros positivos",
+    "missingNotice": "O motor não forneceu metadados completos para este modelo. Preencha os valores em falta, incluindo o comprimento do contexto, no editor de metadados do modelo"
   }
 }

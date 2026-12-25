@@ -57,7 +57,8 @@
     "requiresDocker": "This tool requires Docker",
     "refreshDocker": "Re-check Docker",
     "unsupportedByModel": "Model does not support tools",
-    "dockerRequiredShort": "Docker required"
+    "dockerRequiredShort": "Docker required",
+    "webSearchApiHint": "For the best search results, add search provider API keys in Settings -> ASLM-Chat -> WebSearch API"
   },
   "common": {
     "download": "Download",
@@ -692,6 +693,7 @@
     "on": "On",
     "reset": "Reset",
     "resetField": "Reset to engine value",
-    "invalidNumber": "Limits must be positive whole numbers"
+    "invalidNumber": "Limits must be positive whole numbers",
+    "missingNotice": "The engine did not provide complete metadata for this model. Enter the missing values, including the context length, in the model metadata editor"
   }
 }

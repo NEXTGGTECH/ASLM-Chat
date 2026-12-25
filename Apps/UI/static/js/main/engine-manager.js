@@ -23,6 +23,19 @@ export function createEngineManager(context, dependencies) {
   let modelInfoRefreshTimer = null;
   let modelInfoRefreshedAt = 0;
   const MODEL_INFO_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
+  const LOCAL_MODEL_METADATA_KEYS = [
+    'context_length',
+    'output_token_limit',
+    'supports_vision',
+    'supports_audio_input',
+    'supports_video_input',
+    'supports_tool_calling',
+    'supports_thinking',
+    'supports_think_level',
+    'think_param_name',
+    'think_level_param_name',
+    'think_level_options'
+  ];
   let ollamaListRetryStartedAt = null;
   const ollamaStartupGraceMs = 15000;
 
@@ -264,26 +277,57 @@ export function createEngineManager(context, dependencies) {
     }
   }
 
-  // Show the metadata editor button only while a model is selected.
+  // Show the metadata editor button and manual-entry notice for the selected model.
   function updateModelMetadataButton() {
     const hasModel = Boolean(getSelectedModelName());
+    const info = state.currentModelInfo;
+    const contextLength = Number(info && info.context_length);
+    const missingMetadata = Boolean(info) && (
+      info.metadata_complete === false
+      || !Number.isFinite(contextLength)
+      || contextLength <= 0
+    );
     dom.$modelMetadataBtn.toggle(hasModel);
     dom.$modelMetadataBtn.parent('.preset-actions').toggle(hasModel);
+    dom.$modelMetadataNotice.toggle(hasModel && missingMetadata);
   }
 
-  // Reset all model-dependent UI state to a neutral placeholder.
-  function resetModelUiState(message) {
-    window.clearTimeout(modelInfoRetryTimer);
-    clearModelInfoRefreshTimer();
-    modelInfoRefreshedAt = 0;
-    state.modelInfoRequestVersion += 1;
-    dom.$ollamaModelsHint.detach();
-    parametersUi.showModelPlaceholder(message || 'Models load on demand');
+  // Apply saved metadata overrides locally so the notice reacts before the model info reloads.
+  function applyLocalModelMetadata(metadata) {
+    const info = state.currentModelInfo;
+    if (!info) {
+      return;
+    }
+    const overrides = metadata && typeof metadata === 'object' ? metadata : {};
+    const hasOverrides = Object.keys(overrides).length > 0;
+    const baseline = info.engine_metadata && typeof info.engine_metadata === 'object'
+      ? info.engine_metadata
+      : {
+          ...LOCAL_MODEL_METADATA_KEYS.reduce(function captureValue(result, key) {
+            if (Object.prototype.hasOwnProperty.call(info, key)) {
+              result[key] = info[key];
+            }
+            return result;
+          }, {}),
+          metadata_complete: info.metadata_complete,
+          metadata_fallback: info.metadata_fallback
+        };
+    if (hasOverrides && !info.engine_metadata) {
+      info.engine_metadata = baseline;
+    }
+    LOCAL_MODEL_METADATA_KEYS.forEach(function applyMetadataValue(key) {
+      info[key] = Object.prototype.hasOwnProperty.call(overrides, key) ? overrides[key] : baseline[key];
+    });
+    if (!info.supports_thinking) {
+      info.supports_think_level = false;
+    }
+    info.metadata_complete = hasOverrides ? true : baseline.metadata_complete !== false;
+    info.metadata_fallback = hasOverrides ? false : baseline.metadata_fallback === true;
+    info.metadata_override = hasOverrides;
     updateModelMetadataButton();
-    clearModelDetails();
   }
 
-  // Remove settings and capabilities that belong to an unavailable or previous model.
+  // Clear the selected model's details and hide the manual-metadata notice.
   function clearModelDetails() {
     state.currentModelInfo = null;
     state.currentModelInfoEndpoint = null;
@@ -297,8 +341,20 @@ export function createEngineManager(context, dependencies) {
     parametersUi.clearToolCatalog();
     attachmentsUi.updateAttachmentControls();
     parametersUi.updateThinkControls();
+    updateModelMetadataButton();
   }
 
+  // Reset all model-dependent UI state to a neutral placeholder.
+  function resetModelUiState(message) {
+    window.clearTimeout(modelInfoRetryTimer);
+    clearModelInfoRefreshTimer();
+    modelInfoRefreshedAt = 0;
+    state.modelInfoRequestVersion += 1;
+    dom.$ollamaModelsHint.detach();
+    parametersUi.showModelPlaceholder(message || 'Models load on demand');
+    updateModelMetadataButton();
+    clearModelDetails();
+  }
 
   // Model cache helpers.
   // Drop the cached model list for one engine.
@@ -868,6 +924,7 @@ export function createEngineManager(context, dependencies) {
       // Rebuild all capability-dependent panels from the latest payload.
       state.currentModelInfo = data;
       state.currentModelInfoEndpoint = requestedEndpoint;
+      updateModelMetadataButton();
       scheduleModelInfoRefresh();
       rememberLastModel(requestedEngine, model);
       parametersUi.resetDynamicPanels();
@@ -1174,6 +1231,7 @@ export function createEngineManager(context, dependencies) {
 
   return {
     applyEngineSelection,
+    applyLocalModelMetadata,
     createPreset,
     deletePreset,
     fetchModelsForEngine,

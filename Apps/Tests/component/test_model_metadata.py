@@ -145,6 +145,19 @@ class ModelMetadataTests(TestCase):
 
         self.assertIs(_apply_model_metadata_overrides("openai", "no-override", payload), payload)
 
+    # Verify that saved overrides still complete a fallback payload when the engine metadata request fails.
+    @patch("Apps.API.views.llm_api.get_model_settings", side_effect=RuntimeError("metadata unavailable"))
+    def test_fallback_payload_keeps_saved_metadata_overrides(self, _mock_settings):
+        save_metadata("openai", "offline-model", {"context_length": 131072, "supports_vision": True})
+
+        payload = _build_model_info_payload("openai", "offline-model", allow_fallback=True)
+
+        self.assertTrue(payload["metadata_fallback"])
+        self.assertTrue(payload["metadata_complete"])
+        self.assertEqual(payload["context_length"], 131072)
+        self.assertTrue(payload["supports_vision"])
+        self.assertEqual(payload["engine_metadata"]["context_length"], 0)
+
 
 # Cover the model metadata API used by the editor.
 class ModelMetadataApiTests(TestCase):

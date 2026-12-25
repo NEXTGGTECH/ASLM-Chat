@@ -104,9 +104,8 @@ export function createParametersUi(context, settingsSelectUi) {
     return 'is-generic-tool';
   }
 
-  // Build the "requires Docker" info affordance, mirroring the settings help icon.
-  function buildDockerHelp() {
-    const text = t('tools.requiresDocker', null, 'This tool requires Docker');
+  // Build a hoverable info affordance with a short description for a tool row.
+  function buildToolHelp(text) {
     const $help = $('<span class="setting-help composer-tool-help" tabindex="0" role="button">').attr('aria-label', text);
     $help.append('<span class="setting-help-icon" aria-hidden="true"></span>');
     $('<span class="setting-help-popover" role="tooltip">')
@@ -117,6 +116,20 @@ export function createParametersUi(context, settingsSelectUi) {
       ev.stopPropagation();
     });
     return $help;
+  }
+
+  // Build the "requires Docker" info affordance, mirroring the settings help icon.
+  function buildDockerHelp() {
+    return buildToolHelp(t('tools.requiresDocker', null, 'This tool requires Docker'));
+  }
+
+  // Build the web search API key recommendation help affordance.
+  function buildWebSearchHelp() {
+    return buildToolHelp(t(
+      'tools.webSearchApiHint',
+      null,
+      'For the best search results, add search provider API keys in Settings -> ASLM-Chat -> WebSearch API'
+    ));
   }
 
   // Build the refresh control that re-probes the host for Docker and reloads tools.
@@ -175,6 +188,7 @@ export function createParametersUi(context, settingsSelectUi) {
     state.availableToolServers.forEach(function renderServer(server) {
       const serverId = normalizeToolServerId(server.id);
       const label = server.name || serverId;
+      const iconClass = toolServerIconClass(server);
       const requiresDocker = Boolean(server.requires_docker);
       const unavailable = requiresDocker && server.docker_available === false;
       const checked = state.selectedToolServerIds.has(serverId) && !unavailable;
@@ -183,7 +197,7 @@ export function createParametersUi(context, settingsSelectUi) {
       if (unavailable) {
         $row.addClass('is-unavailable');
       }
-      const $icon = $('<span class="composer-tool-icon">').addClass(toolServerIconClass(server)).attr('aria-hidden', 'true');
+      const $icon = $('<span class="composer-tool-icon">').addClass(iconClass).attr('aria-hidden', 'true');
       const $checkbox = $('<input type="checkbox" class="tool-server-checkbox">').val(serverId).prop('checked', checked);
       const $name = $('<span class="tool-server-name">').text(label);
 
@@ -195,6 +209,9 @@ export function createParametersUi(context, settingsSelectUi) {
       const $lead = $('<span class="composer-tool-label">').append($name);
       if (requiresDocker) {
         $lead.append(buildDockerHelp());
+      }
+      if (iconClass === 'is-web-search') {
+        $lead.append(buildWebSearchHelp());
       }
       $row.append($icon).append($lead);
       if (unavailable) {

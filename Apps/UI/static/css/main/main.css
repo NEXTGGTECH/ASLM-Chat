@@ -449,13 +449,15 @@
   position: relative;
 }
 
-.ollama-models-hint {
+.ollama-models-hint,
+.settings-notice {
   padding: 8px;
   border-radius: var(--r-sm);
   background: var(--surface-tertiary);
   color: var(--c-text);
   font-size: var(--font-size-caption-1);
   line-height: var(--leading-ui);
+  overflow-wrap: anywhere;
 }
 
 .ollama-models-hint p {
@@ -1812,7 +1814,6 @@
   bottom: calc(100% + 8px);
   z-index: 60;
   width: min(268px, calc(100vw - 36px));
-  max-height: min(380px, 52vh);
   overflow: visible;
   padding: 8px;
   border: 1px solid var(--c-border-strong);

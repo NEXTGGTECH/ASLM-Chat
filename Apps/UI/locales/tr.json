@@ -57,7 +57,8 @@
     "requiresDocker": "Bu araç Docker gerektirir",
     "refreshDocker": "Docker'ı yeniden denetle",
     "unsupportedByModel": "Model araçları desteklemiyor",
-    "dockerRequiredShort": "Docker gerekli"
+    "dockerRequiredShort": "Docker gerekli",
+    "webSearchApiHint": "Daha iyi arama sonuçları için Ayarlar -> ASLM-Chat -> WebSearch API bölümünde arama sağlayıcı API anahtarlarını ekleyin"
   },
   "common": {
     "download": "İndir",
@@ -692,6 +693,7 @@
     "on": "Açık",
     "reset": "Sıfırla",
     "resetField": "Motor değerine sıfırla",
-    "invalidNumber": "Sınırlar pozitif tam sayı olmalıdır"
+    "invalidNumber": "Sınırlar pozitif tam sayı olmalıdır",
+    "missingNotice": "Motor bu model için eksiksiz meta veriler sağlamadı. Bağlam uzunluğu dahil eksik değerleri model meta veri düzenleyicisinde girin"
   }
 }

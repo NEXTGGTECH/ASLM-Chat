@@ -89,7 +89,8 @@
     "requiresDocker": "تتطلب هذه الأداة Docker",
     "refreshDocker": "إعادة فحص Docker",
     "unsupportedByModel": "النموذج لا يدعم الأدوات",
-    "dockerRequiredShort": "Docker مطلوب"
+    "dockerRequiredShort": "Docker مطلوب",
+    "webSearchApiHint": "للحصول على أفضل نتائج البحث، أضف مفاتيح API لمحركات البحث في صفحة الإعدادات ضمن ASLM-Chat -> WebSearch API"
   },
   "common": {
     "download": "تنزيل",
@@ -724,6 +725,7 @@
     "on": "تشغيل",
     "reset": "إعادة تعيين",
     "resetField": "إعادة التعيين إلى قيمة المحرك",
-    "invalidNumber": "يجب أن تكون الحدود أعدادًا صحيحة موجبة"
+    "invalidNumber": "يجب أن تكون الحدود أعدادًا صحيحة موجبة",
+    "missingNotice": "لم يوفّر المحرّك بيانات وصفية كاملة لهذا النموذج. أدخل القيم الناقصة، بما في ذلك طول السياق، في محرّر بيانات النموذج الوصفية"
   }
 }

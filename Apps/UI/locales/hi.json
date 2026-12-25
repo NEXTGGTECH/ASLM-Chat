@@ -57,7 +57,8 @@
     "requiresDocker": "इस टूल के लिए Docker आवश्यक है",
     "refreshDocker": "Docker फिर से जाँचें",
     "unsupportedByModel": "यह मॉडल टूल का समर्थन नहीं करता",
-    "dockerRequiredShort": "Docker आवश्यक"
+    "dockerRequiredShort": "Docker आवश्यक",
+    "webSearchApiHint": "बेहतर खोज परिणामों के लिए सेटिंग्स -> ASLM-Chat -> WebSearch API में खोज प्रदाताओं की API कुंजियाँ जोड़ें"
   },
   "common": {
     "download": "डाउनलोड",
@@ -692,6 +693,7 @@
     "on": "चालू",
     "reset": "रीसेट",
     "resetField": "इंजन मान पर रीसेट करें",
-    "invalidNumber": "सीमाएँ धनात्मक पूर्ण संख्याएँ होनी चाहिए"
+    "invalidNumber": "सीमाएँ धनात्मक पूर्ण संख्याएँ होनी चाहिए",
+    "missingNotice": "इंजन ने इस मॉडल के लिए पूरा मेटाडेटा नहीं दिया। कॉन्टेक्स्ट लंबाई सहित शेष मान मॉडल मेटाडेटा संपादक में भरें"
   }
 }

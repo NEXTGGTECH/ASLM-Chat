@@ -49,7 +49,8 @@
     "requiresDocker": "此工具需要 Docker",
     "refreshDocker": "重新檢查 Docker",
     "unsupportedByModel": "此模型不支援工具",
-    "dockerRequiredShort": "需要 Docker"
+    "dockerRequiredShort": "需要 Docker",
+    "webSearchApiHint": "為獲得最佳搜尋結果，請在 設定 -> ASLM-Chat -> WebSearch API 中填寫搜尋引擎 API 金鑰"
   },
   "common": {
     "download": "下載",
@@ -684,6 +685,7 @@
     "on": "開",
     "reset": "重設",
     "resetField": "重設為引擎值",
-    "invalidNumber": "上限必須為正整數"
+    "invalidNumber": "上限必須為正整數",
+    "missingNotice": "引擎未提供此模型的完整中繼資料。請在模型中繼資料編輯器中填寫缺少的值，包括上下文長度"
   }
 }

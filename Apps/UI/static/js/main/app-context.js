@@ -54,6 +54,7 @@ export function createAppContext() {
     $modelSettingsGroup: $('#modelSettingsGroup'),
     $modelSelector: $('#modelSelector'),
     $modelMetadataBtn: $('#modelMetadataBtn'),
+    $modelMetadataNotice: $('#modelMetadataNotice'),
     $ollamaModelsHint: $modelFields.find('#ollamaModelsHint'),
     $presetGroup: $modelFields.find('#ollamaPresetGroup'),
     $presetSelector: $modelFields.find('#ollamaPresetSelector'),

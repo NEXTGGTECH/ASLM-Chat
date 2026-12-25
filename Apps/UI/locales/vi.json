@@ -49,7 +49,8 @@
     "requiresDocker": "Công cụ này yêu cầu Docker",
     "refreshDocker": "Kiểm tra lại Docker",
     "unsupportedByModel": "Mô hình không hỗ trợ công cụ",
-    "dockerRequiredShort": "Cần có Docker"
+    "dockerRequiredShort": "Cần có Docker",
+    "webSearchApiHint": "Để có kết quả tìm kiếm tốt nhất, hãy thêm khóa API nhà cung cấp tìm kiếm trong Cài đặt -> ASLM-Chat -> WebSearch API"
   },
   "common": {
     "download": "Tải xuống",
@@ -684,6 +685,7 @@
     "on": "Bật",
     "reset": "Đặt lại",
     "resetField": "Đặt lại về giá trị của engine",
-    "invalidNumber": "Giới hạn phải là số nguyên dương"
+    "invalidNumber": "Giới hạn phải là số nguyên dương",
+    "missingNotice": "Engine không cung cấp siêu dữ liệu đầy đủ cho mô hình này. Nhập các giá trị còn thiếu, bao gồm độ dài ngữ cảnh, trong trình chỉnh sửa siêu dữ liệu mô hình"
   }
 }

@@ -2781,7 +2781,8 @@ def _build_model_info_payload(
     except Exception:
         if not allow_fallback:
             raise
-        return _build_fallback_model_info_payload(engine, model_name)
+        fallback_payload = _build_fallback_model_info_payload(engine, model_name)
+        return _apply_model_metadata_overrides(engine, model_name, fallback_payload)
     payload = _extract_model_info(engine, model_name, settings_data)
     payload = _apply_model_metadata_overrides(engine, model_name, payload)
 

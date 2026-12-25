@@ -57,7 +57,8 @@
     "requiresDocker": "Voor deze tool is Docker vereist",
     "refreshDocker": "Docker opnieuw controleren",
     "unsupportedByModel": "Het model ondersteunt geen tools",
-    "dockerRequiredShort": "Docker vereist"
+    "dockerRequiredShort": "Docker vereist",
+    "webSearchApiHint": "Voor betere zoekresultaten voeg je API-sleutels van zoekproviders toe in Instellingen -> ASLM-Chat -> WebSearch API"
   },
   "common": {
     "download": "Downloaden",
@@ -692,6 +693,7 @@
     "on": "Aan",
     "reset": "Herstellen",
     "resetField": "Terugzetten naar enginewaarde",
-    "invalidNumber": "Limieten moeten positieve gehele getallen zijn"
+    "invalidNumber": "Limieten moeten positieve gehele getallen zijn",
+    "missingNotice": "De engine heeft geen volledige metadata voor dit model geleverd. Vul de ontbrekende waarden, inclusief de contextlengte, in bij de modelmetadata-editor"
   }
 }

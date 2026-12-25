@@ -49,7 +49,8 @@
     "requiresDocker": "이 도구에는 Docker가 필요합니다",
     "refreshDocker": "Docker 다시 확인",
     "unsupportedByModel": "이 모델은 도구를 지원하지 않습니다",
-    "dockerRequiredShort": "Docker 필요"
+    "dockerRequiredShort": "Docker 필요",
+    "webSearchApiHint": "더 나은 검색 결과를 위해 설정 -> ASLM-Chat -> WebSearch API에서 검색 제공자 API 키를 입력하세요"
   },
   "common": {
     "download": "다운로드",
@@ -684,6 +685,7 @@
     "on": "켜짐",
     "reset": "초기화",
     "resetField": "엔진 값으로 되돌리기",
-    "invalidNumber": "한도는 양의 정수여야 합니다"
+    "invalidNumber": "한도는 양의 정수여야 합니다",
+    "missingNotice": "엔진이 이 모델의 전체 메타데이터를 제공하지 않았습니다. 컨텍스트 길이를 포함한 누락된 값을 모델 메타데이터 편집기에서 입력하세요"
   }
 }
