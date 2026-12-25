@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
+import socket
 import sys
 import urllib.request
 from collections.abc import Mapping, MutableMapping
@@ -15,6 +17,27 @@ LOOPBACK_PROXY_BYPASS_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 # Proxy environment families (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY) handled when merging proxy settings.
 PROXY_SCHEMES = ("http", "https", "all")
+
+# Hostnames and suffixes that denote internal targets and are rejected before any DNS lookup.
+_INTERNAL_HOSTS = frozenset({
+    "localhost",
+    "localhost.localdomain",
+    "metadata",
+    "metadata.google.internal",
+})
+_INTERNAL_SUFFIXES = (
+    ".localhost",
+    ".local",
+    ".internal",
+    ".lan",
+    ".home",
+    ".corp",
+    ".intranet",
+)
+
+# Reserved ranges that proxy fake-IP DNS responders use for synthetic hostname answers.
+_PROXY_FAKE_IPV4_NETWORK = ipaddress.ip_network("198.18.0.0/15")
+_PROXY_FAKE_IPV6_NETWORK = ipaddress.ip_network("fc00::/18")
 
 
 # Return every non-empty value for one case-insensitive environment key.
@@ -178,6 +201,136 @@ def build_proxy_environment_overlay(
         system_bypass=parent_bypass,
     )
     return overlay
+
+
+# Return whether the configured environment or platform proxy routes requests to scheme://host.
+def url_uses_proxy(scheme: str, host: str) -> bool:
+    normalized_scheme = str(scheme or "").strip().lower()
+    if normalized_scheme not in {"http", "https"}:
+        return False
+    try:
+        proxies = urllib.request.getproxies()
+        if not (proxies.get(normalized_scheme) or proxies.get("all")):
+            return False
+        return not urllib.request.proxy_bypass(str(host or ""))
+    except Exception:
+        # Proxy discovery is platform state; a failure falls back to a direct connection check.
+        return False
+
+
+# Error raised when a host fails the public-target SSRF policy.
+class NonPublicHostError(ValueError):
+    pass
+
+
+# Normalize one host string for policy checks: lower-case, without brackets or trailing dot.
+def _normalize_host(host: str) -> str:
+    return str(host or "").strip().strip("[]").lower().rstrip(".")
+
+
+# Return the parsed IP address of a literal host, or None when the host is a name.
+def _parse_ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        return None
+
+
+# Return True when the IP address is globally routable.
+def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return ip.is_global
+
+
+# Resolve host to policy-checkable IP addresses, excluding proxy fake-IP placeholders.
+# Return an empty set when every answer is a placeholder, or None when local resolution fails
+# and a configured proxy resolves the host instead.
+def _resolve_policy_ips(
+    host: str,
+    scheme: str,
+) -> set[ipaddress.IPv4Address | ipaddress.IPv6Address] | None:
+    proxied = url_uses_proxy(scheme, host)
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        if proxied:
+            return None
+        raise NonPublicHostError(f"could not resolve host {host!r}: {exc}") from exc
+
+    # Parse every returned address; unparsable answers fail closed.
+    raw_ips: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+    for info in infos:
+        if not info or not info[4]:
+            continue
+        try:
+            raw_ips.append(ipaddress.ip_address(str(info[4][0])))
+        except ValueError as exc:
+            raise NonPublicHostError(
+                f"invalid address for host {host!r}: {info[4][0]!r}"
+            ) from exc
+
+    if not raw_ips:
+        if proxied:
+            return None
+        raise NonPublicHostError(f"could not resolve host {host!r}: no addresses returned")
+
+    # IPv4 fake-IP placeholders are always proxy routing answers. IPv6 fake-IP ranges live inside
+    # private fc00::/7, so accept them only for proxied hosts or alongside an IPv4 fake-IP answer.
+    has_fake_ipv4 = any(
+        ip.version == 4 and ip in _PROXY_FAKE_IPV4_NETWORK for ip in raw_ips
+    )
+    real_ips: set[ipaddress.IPv4Address | ipaddress.IPv6Address] = set()
+    for ip in raw_ips:
+        if ip.version == 4:
+            if ip in _PROXY_FAKE_IPV4_NETWORK:
+                continue
+        elif (proxied or has_fake_ipv4) and ip in _PROXY_FAKE_IPV6_NETWORK:
+            continue
+        real_ips.add(ip)
+    return real_ips
+
+
+# Validate a host before an outbound fetch, raising NonPublicHostError with the reason when it is
+# an internal name, a private literal IP, or resolves to a non-public address. Proxy fake-IP
+# answers are ignored for hostnames, and a configured proxy may resolve a hostname on its own.
+def validate_public_host(host: str, *, scheme: str = "https") -> None:
+    normalized_host = _normalize_host(host)
+    if not normalized_host:
+        raise NonPublicHostError("URL host is empty")
+
+    if normalized_host in _INTERNAL_HOSTS or any(
+        normalized_host.endswith(suffix) for suffix in _INTERNAL_SUFFIXES
+    ):
+        raise NonPublicHostError(f"blocked internal host {normalized_host!r}")
+
+    literal_ip = _parse_ip_literal(normalized_host)
+    if literal_ip is not None:
+        if not _is_public_ip(literal_ip):
+            raise NonPublicHostError(
+                f"blocked non-public address for {normalized_host!r}: {literal_ip}"
+            )
+        return
+
+    if "." not in normalized_host:
+        raise NonPublicHostError(f"blocked single-label host {normalized_host!r}")
+
+    resolved_ips = _resolve_policy_ips(normalized_host, str(scheme or "https").strip().lower())
+    if resolved_ips is None or not resolved_ips:
+        return
+
+    blocked = sorted(str(ip) for ip in resolved_ips if not _is_public_ip(ip))
+    if blocked:
+        raise NonPublicHostError(
+            f"blocked non-public address for {normalized_host!r}: {', '.join(blocked[:3])}"
+        )
+
+
+# Return True when the host passes the shared public-target SSRF policy.
+def is_public_host(host: str, *, scheme: str = "https") -> bool:
+    try:
+        validate_public_host(host, scheme=scheme)
+    except NonPublicHostError:
+        return False
+    return True
 
 
 # Open one HTTP request without consulting any proxy configuration.

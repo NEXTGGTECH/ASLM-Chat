@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import ipaddress
 import json
 import logging
 import mimetypes
 import os
 import re
-import socket
 import subprocess
 import sys
 import threading
@@ -144,6 +142,7 @@ from Services.upload_storage import (
 )
 from Settings import mcp_json, settings
 from Settings import skills as skills_config
+from Settings.proxy_policy import is_public_host
 from Tools.deep_research import control as deep_research_control
 from Tools.deep_research import export as research_export
 from Tools.deep_research import service as deep_research_service
@@ -273,32 +272,6 @@ def _normalize_favicon_domain(value: str) -> str:
     return host
 
 
-# Return whether the host resolves to a public address. Any private, loopback, link-local, multicast,
-# reserved or unspecified result (or a resolution failure) makes it unsafe, which guards against SSRF.
-def _is_public_favicon_host(host: str) -> bool:
-    try:
-        addresses = socket.getaddrinfo(host, None)
-    except OSError:
-        return False
-
-    for address in addresses:
-        try:
-            ip = ipaddress.ip_address(address[4][0])
-        except ValueError:
-            return False
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        ):
-            return False
-
-    return bool(addresses)
-
-
 # Return whether one favicon URL is safe to fetch.
 def _favicon_url_is_safe(url: str) -> bool:
     try:
@@ -307,7 +280,7 @@ def _favicon_url_is_safe(url: str) -> bool:
         return False
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         return False
-    return _is_public_favicon_host(parsed.hostname)
+    return is_public_host(parsed.hostname, scheme=parsed.scheme)
 
 
 # Infer the favicon MIME type from the response header, falling back to the magic bytes of the content.
@@ -502,7 +475,7 @@ def _collect_favicon_candidates(session: Any, base_url: str) -> list[dict[str, s
 def _resolve_favicon_content(domain: str) -> tuple[str, bytes] | None:
     if requests is None:
         return None
-    if not domain or not _is_public_favicon_host(domain):
+    if not domain or not is_public_host(domain):
         return None
 
     # One session with browser-like headers is shared by all requests of this lookup.

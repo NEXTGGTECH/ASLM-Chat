@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
-import ipaddress
 import os
-import socket
+import sys
+from pathlib import Path
 from urllib.parse import parse_qsl, urljoin, urlparse, urlunparse, urlencode
+
+# Make the project root importable so the tool shares the server's host-safety policy.
+PROJECT_ROOT = Path(__file__).resolve().parents[4]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from Settings.proxy_policy import NonPublicHostError, validate_public_host
 
 # Query parameters that only carry tracking or referral data and are dropped by normalize_url.
 _TRACKING_PARAMS = frozenset({
@@ -96,24 +103,8 @@ def is_non_text_content_type(content_type: str) -> bool:
     return ctype in _NON_TEXT_CONTENT_TYPES
 
 
-# SSRF guard settings: the only schemes a fetch may use, hostnames and name suffixes that
-# denote internal targets, and the maximum number of redirect hops per fetch.
+# SSRF guard settings: the only schemes a fetch may use and the maximum redirect hops per fetch.
 _FETCH_SCHEMES = frozenset({"http", "https"})
-_INTERNAL_HOSTS = frozenset({
-    "localhost",
-    "localhost.localdomain",
-    "metadata",
-    "metadata.google.internal",
-})
-_INTERNAL_SUFFIXES = (
-    ".localhost",
-    ".local",
-    ".internal",
-    ".lan",
-    ".home",
-    ".corp",
-    ".intranet",
-)
 _MAX_REDIRECTS = 5
 
 
@@ -132,37 +123,6 @@ def _private_fetch_allowed() -> bool:
     }
 
 
-# Return True when host is a literal IP address (v4 or v6).
-def _host_is_ip_literal(host: str) -> bool:
-    try:
-        ipaddress.ip_address(host.strip("[]"))
-        return True
-    except ValueError:
-        return False
-
-
-# Return True when the IP is not globally routable (private, loopback, link-local, etc.);
-# unparsable text counts as blocked.
-def _is_blocked_ip(ip_text: str) -> bool:
-    try:
-        ip = ipaddress.ip_address(ip_text)
-    except ValueError:
-        return True
-    return not ip.is_global
-
-
-# Resolve host to A/AAAA addresses for SSRF checks.
-def _resolve_host_ips(host: str) -> set[str]:
-    try:
-        return {
-            info[4][0]
-            for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-            if info and info[4]
-        }
-    except OSError as exc:
-        raise UnsafeFetchUrl(f"could not resolve host {host!r}: {exc}") from exc
-
-
 # Validate a URL before an LLM-controlled web fetch (public HTTP/S only by default) and return
 # it unchanged. Raises UnsafeFetchUrl for other schemes, internal or single-label hosts, and
 # hosts that resolve to non-public addresses; allow_private skips the host checks.
@@ -172,25 +132,18 @@ def validate_public_fetch_url(url: str, *, allow_private: bool | None = None) ->
     if parsed.scheme.lower() not in _FETCH_SCHEMES:
         raise UnsafeFetchUrl("only http and https URLs are allowed")
 
-    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    host = (parsed.hostname or "").strip()
     if not host:
         raise UnsafeFetchUrl("URL host is empty")
 
     if allow_private:
         return url
 
-    # Reject well-known internal names and dotless hosts before any DNS lookup.
-    if host in _INTERNAL_HOSTS or any(host.endswith(suffix) for suffix in _INTERNAL_SUFFIXES):
-        raise UnsafeFetchUrl(f"blocked internal host {host!r}")
-
-    if not _host_is_ip_literal(host) and "." not in host:
-        raise UnsafeFetchUrl(f"blocked single-label host {host!r}")
-
-    # Check every address the host maps to (or the literal IP itself) against the non-global ranges.
-    ips = {host.strip("[]")} if _host_is_ip_literal(host) else _resolve_host_ips(host)
-    blocked = sorted(ip for ip in ips if _is_blocked_ip(ip))
-    if blocked:
-        raise UnsafeFetchUrl(f"blocked non-public address for {host!r}: {', '.join(blocked[:3])}")
+    # Delegate the host checks to the shared proxy-aware SSRF policy.
+    try:
+        validate_public_host(host, scheme=parsed.scheme.lower())
+    except NonPublicHostError as exc:
+        raise UnsafeFetchUrl(str(exc)) from exc
 
     return url
 
