@@ -49,7 +49,8 @@
     "requiresDocker": "このツールには Docker が必要です",
     "refreshDocker": "Docker を再確認",
     "unsupportedByModel": "モデルはツールに対応していません",
-    "dockerRequiredShort": "Docker が必要"
+    "dockerRequiredShort": "Docker が必要",
+    "webSearchApiHint": "検索結果を最適化するには、設定 -> ASLM-Chat -> WebSearch API で検索プロバイダーの API キーを入力してください"
   },
   "common": {
     "download": "ダウンロード",
@@ -169,7 +170,7 @@
     "model": "モデル",
     "modelsLoadOnDemand": "モデルは必要時に読み込まれます",
     "ollamaModelsDownloadHint": "モデルをダウンロードするには、ASLM の\"ダウンロード\"を開き、\"ASLM Chat - Ollama\"または\"ASLM Chat - Ollama (HF)\"を選択",
-    "ollamaModelsPathHint": "ASLM 以外でダウンロード済みの Ollama モデルを使うには、\"設定 -> ASLM Chat -> エンジン\"を開き、\"カスタム Ollama モデルパスを使用\"でフォルダーを指定",
+    "ollamaModelsPathHint": "ASLM 以外でダウンロード済みの Ollama モデルを使うには、\"設定 -> ASLM Chat -> Engines\"を開き、\"カスタム Ollama モデルパスを使用\"でフォルダーを指定",
     "ollamaNoModels": "Ollama のモデルが見つかりません",
     "ollamaUnavailable": "Ollama のモデル一覧を読み込めませんでした",
     "visionModel": "ビジョンモデル",
@@ -226,6 +227,28 @@
   },
   "messages": {
     "widgetReset": "パラメータをリセット",
+    "widget": {
+      "source": "出典",
+      "copy": "コピー",
+      "copied": "コピーしました",
+      "copyFailed": "コピーできませんでした",
+      "insertDraft": "メッセージに挿入",
+      "draftInserted": "メッセージに挿入しました",
+      "draftUnavailable": "メッセージ入力欄を利用できません",
+      "resetZoom": "ズームをリセット",
+      "zoomIn": "拡大",
+      "zoomOut": "縮小",
+      "panLeft": "左に移動",
+      "panRight": "右に移動",
+      "swapUnits": "単位を入れ替え",
+      "fromAmount": "変換前の値",
+      "toAmount": "変換後の値",
+      "fromUnit": "変換元の単位",
+      "toUnit": "変換先の単位",
+      "matchOverview": "概要",
+      "matchTeam": "チーム",
+      "matchTotal": "合計"
+    },
     "branch": "ここから分岐",
     "editMessage": "メッセージを編集",
     "editTitle": "メッセージを編集",
@@ -370,7 +393,12 @@
     "pastedUploadFailed": "アップロード失敗",
     "pastedTypeLabel": "貼り付け済み",
     "editPastedTitle": "貼り付けた内容を編集",
-    "editPastedPlaceholder": "貼り付けたテキストを編集します。Ctrl/Cmd+Enter で保存。"
+    "editPastedPlaceholder": "貼り付けたテキストを編集します。Ctrl/Cmd+Enter で保存。",
+    "pastedName": "貼り付けたテキスト",
+    "pasteAsText": "テキストとして貼り付け",
+    "viewPastedTitle": "貼り付けたテキスト",
+    "viewPastedFailed": "貼り付けたテキストを読み込めませんでした",
+    "close": "閉じる"
   },
   "errors": {
     "generic": "問題が発生しました",
@@ -644,5 +672,20 @@
       "required": "この項目を入力してください",
       "wrongTransport": "この項目は別の接続方法で使用します"
     }
+  },
+  "modelMetadata": {
+    "title": "モデルメタデータエディター",
+    "intro": "エンジンがモデルの上限、機能、推論パラメーターを報告しない場合や正しく報告しない場合は、ここで調整します。各項目には現在有効な値が表示されます。変更は現在のエンジン上のこのモデルにのみ適用されます。変更した項目の横にあるリセットボタンでエンジンの値に戻せます",
+    "limits": "上限",
+    "capabilities": "機能",
+    "thinkParamName": "トグルパラメーター",
+    "thinkLevelParamName": "レベルパラメーター",
+    "thinkLevelOptions": "レベルの値",
+    "optionsHint": "カンマ区切りの値",
+    "on": "オン",
+    "reset": "リセット",
+    "resetField": "エンジンの値に戻す",
+    "invalidNumber": "上限は正の整数にしてください",
+    "missingNotice": "エンジンはこのモデルの完全なメタデータを提供していません。コンテキスト長を含む不足値をモデルメタデータエディターで入力してください"
   }
 }

@@ -14,15 +14,26 @@ from core.search.nltk_languages import (
     sentence_spans,
     shopping_intent,
 )
-from core.search.query_locales import LOCALE_PROFILES
+from core.search.query_locales import LANGUAGE_PROFILES, analyze_query
 
 pytestmark = pytest.mark.unit
 
 
-# Verify that every project locale has commerce seeds.
-def test_every_project_locale_has_commerce_seeds():
-    assert {profile.language for profile in LOCALE_PROFILES} == set(PROJECT_LANGUAGES)
+# Verify that every project language has commerce seeds.
+def test_every_project_language_has_commerce_seeds():
+    assert {profile.language for profile in LANGUAGE_PROFILES} == set(PROJECT_LANGUAGES)
     assert set(PROJECT_LANGUAGES) <= set(COMMERCE_SEEDS)
+
+
+# Verify that text analysis detects the language and script by script range: Latin gives en,
+# Cyrillic gives ru, Japanese kana gives ja, and a text without letters is unknown.
+def test_analyze_query_detects_language_and_script():
+    english = analyze_query("how to use asyncio")
+    assert (english.language, english.script) == ("en", "latin")
+    assert analyze_query("как настроить роутер").language == "ru"
+    japanese = analyze_query("非同期処理 チュートリアル")
+    assert (japanese.language, japanese.script) == ("ja", "kana")
+    assert analyze_query("123 !?").script == "unknown"
 
 
 # One product query per project language, with an inflected commerce word where the

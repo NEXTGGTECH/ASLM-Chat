@@ -109,9 +109,5 @@
         "products": true,
         "products_limit": 6,
         "products_timeout_seconds": 5.0
-    },
-    "localization": {
-        "enabled": true,
-        "language_penalty": 0.12
     }
 }

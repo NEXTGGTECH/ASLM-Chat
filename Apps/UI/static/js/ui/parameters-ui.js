@@ -13,19 +13,22 @@ import {
   isThinkingParameterKey,
   setNestedValue
 } from '../main/utils.js';
-import { getJson, postJson } from '../main/api.js';
+import { getJson, isTransientRequestError, postJson } from '../main/api.js';
 import { t } from '../main/i18n.js';
 import { messageDialog } from './dialogs.js';
 import { mcpConnectionStatus, openMcpEditor } from './mcp-editor.js';
 
-// Allow discovery and compatibility to recover on separate requests after a cold start.
-const TOOL_CATALOG_RETRIES = 2;
+// Parameter keys that cap generated tokens. Their ceiling may only come from a limit the engine
+// published for the model; without one the control keeps its own range and claims no model limit.
+const OUTPUT_TOKEN_PARAMETER_KEYS = ['num_predict', 'maxTokens', 'max_output_tokens', 'max_completion_tokens'];
 
 // Parameters UI.
 // Create helpers for model controls, tool selection, and option payloads.
 export function createParametersUi(context, settingsSelectUi) {
   const { dom, state, icons } = context;
-  let toolCatalogRequestVersion = 0;
+  let toolCatalogRequest = null;
+  let toolCatalogRetryTimer = null;
+  let onToolSelectionChanged = null;
 
   // Tool selection helpers.
   // Normalize one tool server id for Set usage.
@@ -33,40 +36,40 @@ export function createParametersUi(context, settingsSelectUi) {
     return String(serverId || '').trim();
   }
 
-  // Keep saved selections until a complete catalog can confirm which tools are still available.
-  function updateAvailableToolServers(tools, { complete = true } = {}) {
-    const all = (Array.isArray(tools) ? tools.slice() : []).filter(function hideResearchTool(server) {
-      return normalizeToolServerId(server && server.id).toLowerCase() !== 'deep_research';
+  // Update the available tools without modifying the user's selection.
+  function updateAvailableToolServers(tools) {
+    const all = tools.filter(function hideResearchTool(server) {
+      const id = normalizeToolServerId(server?.id);
+      return id && id.toLowerCase() !== 'deep_research';
     });
     state.availableToolServers = all.filter(function filterBundled(server) {
-      return !server || !server.user_mcp;
+      return !server.user_mcp;
     });
     state.userMcpToolServers = all.filter(function filterUserMcp(server) {
-      return server && server.user_mcp;
-    });
-
-    const validIds = new Set();
-    state.availableToolServers.forEach(function collectId(server) {
-      validIds.add(normalizeToolServerId(server.id));
-    });
-    state.userMcpToolServers.forEach(function collectUserMcpId(server) {
-      validIds.add(normalizeToolServerId(server.id));
-    });
-
-    Array.from(state.selectedToolServerIds).forEach(function pruneSelected(id) {
-      if (complete && !validIds.has(id)) {
-        state.selectedToolServerIds.delete(id);
-      }
-    });
-
-    // Drop any selected tool whose Docker requirement is currently unmet.
-    state.availableToolServers.forEach(function pruneUnavailable(server) {
-      if (server && server.requires_docker && server.docker_available === false) {
-        state.selectedToolServerIds.delete(normalizeToolServerId(server.id));
-      }
+      return server.user_mcp;
     });
 
     renderToolControls();
+  }
+
+  // Store a deliberate change and mirror it to both composer menus without rebuilding them.
+  function toggleToolServer(serverId, checked) {
+    if (checked) {
+      state.selectedToolServerIds.add(serverId);
+    } else {
+      state.selectedToolServerIds.delete(serverId);
+    }
+    dom.$composerToolMenus.find('.tool-server-checkbox').each(function updateCheckbox() {
+      if (this.value === serverId && !this.disabled) {
+        this.checked = checked;
+      }
+    });
+    onToolSelectionChanged?.(Array.from(state.selectedToolServerIds));
+  }
+
+  // Notify the chat controller only for user changes.
+  function setToolSelectionChangedHandler(handler) {
+    onToolSelectionChanged = handler;
   }
 
   // Apply selected tool ids, even if the live server list is not loaded yet.
@@ -101,9 +104,8 @@ export function createParametersUi(context, settingsSelectUi) {
     return 'is-generic-tool';
   }
 
-  // Build the "requires Docker" info affordance, mirroring the settings help icon.
-  function buildDockerHelp() {
-    const text = t('tools.requiresDocker', null, 'This tool requires Docker');
+  // Build a hoverable info affordance with a short description for a tool row.
+  function buildToolHelp(text) {
     const $help = $('<span class="setting-help composer-tool-help" tabindex="0" role="button">').attr('aria-label', text);
     $help.append('<span class="setting-help-icon" aria-hidden="true"></span>');
     $('<span class="setting-help-popover" role="tooltip">')
@@ -114,6 +116,20 @@ export function createParametersUi(context, settingsSelectUi) {
       ev.stopPropagation();
     });
     return $help;
+  }
+
+  // Build the "requires Docker" info affordance, mirroring the settings help icon.
+  function buildDockerHelp() {
+    return buildToolHelp(t('tools.requiresDocker', null, 'This tool requires Docker'));
+  }
+
+  // Build the web search API key recommendation help affordance.
+  function buildWebSearchHelp() {
+    return buildToolHelp(t(
+      'tools.webSearchApiHint',
+      null,
+      'For the best search results, add search provider API keys in Settings -> ASLM-Chat -> WebSearch API'
+    ));
   }
 
   // Build the refresh control that re-probes the host for Docker and reloads tools.
@@ -172,6 +188,7 @@ export function createParametersUi(context, settingsSelectUi) {
     state.availableToolServers.forEach(function renderServer(server) {
       const serverId = normalizeToolServerId(server.id);
       const label = server.name || serverId;
+      const iconClass = toolServerIconClass(server);
       const requiresDocker = Boolean(server.requires_docker);
       const unavailable = requiresDocker && server.docker_available === false;
       const checked = state.selectedToolServerIds.has(serverId) && !unavailable;
@@ -180,23 +197,21 @@ export function createParametersUi(context, settingsSelectUi) {
       if (unavailable) {
         $row.addClass('is-unavailable');
       }
-      const $icon = $('<span class="composer-tool-icon">').addClass(toolServerIconClass(server)).attr('aria-hidden', 'true');
+      const $icon = $('<span class="composer-tool-icon">').addClass(iconClass).attr('aria-hidden', 'true');
       const $checkbox = $('<input type="checkbox" class="tool-server-checkbox">').val(serverId).prop('checked', checked);
       const $name = $('<span class="tool-server-name">').text(label);
 
       $checkbox.prop('disabled', unavailable);
       $checkbox.on('change', function onChange() {
-        if (this.checked) {
-          state.selectedToolServerIds.add(serverId);
-        } else {
-          state.selectedToolServerIds.delete(serverId);
-        }
-        renderToolControls();
+        toggleToolServer(serverId, this.checked);
       });
 
       const $lead = $('<span class="composer-tool-label">').append($name);
       if (requiresDocker) {
         $lead.append(buildDockerHelp());
+      }
+      if (iconClass === 'is-web-search') {
+        $lead.append(buildWebSearchHelp());
       }
       $row.append($icon).append($lead);
       if (unavailable) {
@@ -297,11 +312,7 @@ export function createParametersUi(context, settingsSelectUi) {
             ev.stopPropagation();
           });
           $checkbox.on('change', function onChange() {
-            if (this.checked) {
-              state.selectedToolServerIds.add(serverId);
-            } else {
-              state.selectedToolServerIds.delete(serverId);
-            }
+            toggleToolServer(serverId, this.checked);
           });
 
           $row.attr('title', mcpConnectionStatus(server));
@@ -344,50 +355,81 @@ export function createParametersUi(context, settingsSelectUi) {
     });
   }
 
-  // Capture the active model and invalidate any older request, including an explicit MCP reload.
+  // Cancel discovery when the model changes or a newer request replaces it.
+  function cancelToolCatalogRequest() {
+    window.clearTimeout(toolCatalogRetryTimer);
+    toolCatalogRequest?.controller.abort();
+    toolCatalogRequest = null;
+  }
+
+  // Clear available tools while keeping the selection for the next catalog.
+  function clearToolCatalog() {
+    cancelToolCatalogRequest();
+    updateAvailableToolServers([]);
+  }
+
+  // Capture the model and connection that own this catalog.
   function beginToolCatalogRequest() {
+    cancelToolCatalogRequest();
     const engine = normalizeEngineValue(state.activeEngine || 'ollama-service');
     const model = String(dom.$modelSelector.val() || '').trim();
     const selectionVersion = state.engineSelectionVersion;
-    const modelVersion = state.modelInfoRequestVersion;
-    const version = ++toolCatalogRequestVersion;
-    return { engine, model, selectionVersion, modelVersion, version };
+    toolCatalogRequest = { engine, model, selectionVersion, controller: new AbortController() };
+    return toolCatalogRequest;
   }
 
   // Ignore responses for a previous selection or an earlier catalog request.
   function isCurrentToolCatalogRequest(request) {
-    return request.version === toolCatalogRequestVersion
+    return request === toolCatalogRequest
       && request.selectionVersion === state.engineSelectionVersion
-      && request.modelVersion === state.modelInfoRequestVersion
       && request.model === String(dom.$modelSelector.val() || '').trim();
   }
 
-  // Apply the partial list immediately and retry unavailable workers while the selection is current.
-  function applyToolCatalog(data, request, retriesRemaining) {
+  // Apply the partial list immediately and schedule a fresh read while discovery is incomplete.
+  function applyToolCatalog(data, request) {
     if (!isCurrentToolCatalogRequest(request)) {
       return;
     }
+    const servers = data?.tool_servers || data?.tools || data?.servers;
+    if (!Array.isArray(servers)) {
+      throw new Error('Invalid tool catalog');
+    }
+    updateAvailableToolServers(servers);
     const retryAfter = Number(data.retry_after);
-    updateAvailableToolServers(data.tool_servers || data.tools || data.servers || [], {
-      complete: !(retryAfter > 0)
-    });
-    if (retriesRemaining > 0 && retryAfter > 0) {
-      window.setTimeout(function retryToolCatalog() {
-        if (isCurrentToolCatalogRequest(request)) {
-          reloadAvailableToolServers(retriesRemaining - 1).catch(function onToolCatalogError(error) {
-            console.error('Failed to refresh tools', error);
-          });
-        }
-      }, retryAfter * 1000);
+    if (retryAfter > 0) {
+      scheduleToolCatalogRetry(request, retryAfter * 1000);
     }
   }
 
-  // Re-fetch the live tool catalog independently of the model settings and chat page.
-  async function reloadAvailableToolServers(retriesRemaining = TOOL_CATALOG_RETRIES) {
-    const request = beginToolCatalogRequest();
+  // Keep at most one retry for the active selection.
+  function scheduleToolCatalogRetry(request, delay) {
+    toolCatalogRetryTimer = window.setTimeout(function retryToolCatalog() {
+      if (isCurrentToolCatalogRequest(request)) {
+        void loadToolCatalog(request, Math.min(delay * 2, 15000));
+      }
+    }, delay);
+  }
+
+  // Recover from temporary network failures even before the server can report partial discovery.
+  async function loadToolCatalog(request, retryDelay = 1000) {
     const query = new URLSearchParams({ engine: request.engine, model: request.model });
-    const data = await getJson('/api/tools/?' + query);
-    applyToolCatalog(data, request, retriesRemaining);
+    try {
+      const data = await getJson('/api/tools/?' + query, { cache: 'no-store', signal: request.controller.signal });
+      applyToolCatalog(data, request);
+    } catch (error) {
+      if (isCurrentToolCatalogRequest(request)) {
+        if (isTransientRequestError(error)) {
+          scheduleToolCatalogRetry(request, retryDelay);
+        } else {
+          console.error('Failed to load tools', error);
+        }
+      }
+    }
+  }
+
+  // Re-fetch the live tool catalog independently of model settings and chat history.
+  function reloadAvailableToolServers() {
+    return loadToolCatalog(beginToolCatalogRequest());
   }
 
   // Restart persistent user MCP sessions and apply the fresh server inventory.
@@ -403,12 +445,17 @@ export function createParametersUi(context, settingsSelectUi) {
 
     try {
       const data = await postJson('/api/mcp_reload/', { engine: request.engine, model: request.model });
-      applyToolCatalog(data, request, TOOL_CATALOG_RETRIES);
+      applyToolCatalog(data, request);
     } catch (err) {
-      await messageDialog(
-        t('errors.generic', null, 'Something went wrong'),
-        err && err.message ? err.message : String(err)
-      );
+      if (isCurrentToolCatalogRequest(request)) {
+        if (isTransientRequestError(err)) {
+          scheduleToolCatalogRetry(request, 1000);
+        }
+        await messageDialog(
+          t('errors.generic', null, 'Something went wrong'),
+          err && err.message ? err.message : String(err)
+        );
+      }
     } finally {
       if ($button) {
         $button.prop('disabled', false).removeAttr('aria-busy');
@@ -438,6 +485,21 @@ export function createParametersUi(context, settingsSelectUi) {
 
 
   // Parameter definition helpers.
+  // Normalize one parameter name to lower-case underscore form for metadata comparisons.
+  function normalizeParameterName(value) {
+    return String(value || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  }
+
+  // Return whether the model metadata declares a parameter name; an empty list means unknown.
+  function isParameterDeclared(supportedNames, candidates) {
+    if (!supportedNames.length) {
+      return true;
+    }
+    return candidates.some(function isDeclared(candidate) {
+      return supportedNames.indexOf(normalizeParameterName(candidate)) >= 0;
+    });
+  }
+
   // Return parameter definitions supported by the current engine.
   function getSupportedParameterDefinitions(engine) {
     const canonicalEngine = normalizeEngineValue(engine);
@@ -682,7 +744,7 @@ export function createParametersUi(context, settingsSelectUi) {
 
   // Build the label lead (parameter name + help affordance) shared by all controls.
   function buildLabelLead(key, config) {
-    return `<span class="setting-label-lead"><span class="setting-label-text">${localizedParamLabel(key, config)}</span>${buildParamHelpHtml(key, config)}</span>`;
+    return `<span class="setting-label-lead"><span class="setting-label-text" id="label_${key}">${localizedParamLabel(key, config)}</span>${buildParamHelpHtml(key, config)}</span>`;
   }
 
   // Inline width for the numeric value field. The minimum is fixed (in CSS) while
@@ -715,12 +777,13 @@ export function createParametersUi(context, settingsSelectUi) {
       const normalizedValue = value === undefined || value === null ? config.fallback : value;
       html = `
         <div class="setting-group">
-          <label class="setting-label" for="dyn_${key}">
+          <div class="setting-label">
             ${labelLead}
-          </label>
+          </div>
           <select
             class="model-selector setting-select${compactClass} ${paramClass}"
             id="dyn_${key}"
+            aria-labelledby="label_${key}"
             data-param="${key}"
             data-param-path="${paramPath}"
             data-value-type="${valueType}">
@@ -735,20 +798,22 @@ export function createParametersUi(context, settingsSelectUi) {
       const normalizedValue = value === undefined || value === null ? !!config.fallback : !!value;
       html = `
         <div class="setting-group">
-          <label class="setting-label setting-label-switch" for="dyn_${key}">
+          <div class="setting-label setting-label-switch">
             ${labelLead}
             <span class="setting-switch-control">
               <input
                 class="setting-switch-input ${paramClass}"
                 id="dyn_${key}"
                 type="checkbox"
+                aria-labelledby="label_${key}"
                 data-param="${key}"
                 data-param-path="${paramPath}"
                 data-value-type="boolean-switch"
                 ${normalizedValue ? 'checked' : ''}>
               <span class="setting-switch-slider" aria-hidden="true"></span>
             </span>
-          </label>        </div>
+          </div>
+        </div>
       `;
     } else if (config.type === 'optional-number') {
       const isEnabled = value !== undefined && value !== null && value !== '';
@@ -756,23 +821,25 @@ export function createParametersUi(context, settingsSelectUi) {
       const optionalValueType = config.decimals === 0 ? 'optional-integer' : 'optional-number';
       html = `
         <div class="setting-group">
-          <label class="setting-label setting-label-switch" for="toggle_${key}">
+          <div class="setting-label setting-label-switch">
             ${labelLead}
             <span class="setting-switch-control">
               <input
                 class="setting-switch-input optional-param-toggle"
                 id="toggle_${key}"
                 type="checkbox"
+                aria-labelledby="label_${key}"
                 data-target="dyn_${key}"
                 ${isEnabled ? 'checked' : ''}>
               <span class="setting-switch-slider" aria-hidden="true"></span>
             </span>
-          </label>
+          </div>
           <div class="setting-dependent-field${isEnabled ? '' : ' is-hidden'}" id="dyn_${key}_container">
             <input
               type="number"
               class="setting-input${compactClass} ${paramClass}"
               id="dyn_${key}"
+              aria-labelledby="label_${key}"
               data-param="${key}"
               data-param-path="${paramPath}"
               data-value-type="${optionalValueType}"
@@ -784,41 +851,46 @@ export function createParametersUi(context, settingsSelectUi) {
               title="${escapeAttributeValue(noteText || '')}"
               value="${isEnabled ? escapeAttributeValue(String(normalizedValue)) : ''}"
               ${isEnabled ? '' : 'disabled'}>
-          </div>        </div>
+          </div>
+        </div>
       `;
     } else if (config.type === 'json') {
       const normalizedValue = value === undefined || value === null ? config.fallback : value;
       html = `
         <div class="setting-group">
-          <label class="setting-label" for="dyn_${key}">
+          <div class="setting-label">
             ${labelLead}
-          </label>
+          </div>
           <textarea
             class="setting-textarea${compactClass} ${paramClass}"
             id="dyn_${key}"
+            aria-labelledby="label_${key}"
             data-param="${key}"
             data-param-path="${paramPath}"
             data-value-type="json"
             placeholder="${escapeAttributeValue(getInputPlaceholder(config))}"
-            rows="4">${normalizedValue === null ? '' : escapeTextareaValue(JSON.stringify(normalizedValue, null, 2))}</textarea>        </div>
+            rows="4">${normalizedValue === null ? '' : escapeTextareaValue(JSON.stringify(normalizedValue, null, 2))}</textarea>
+        </div>
       `;
     } else if (config.type === 'string') {
       const normalizedValue = value === undefined || value === null ? config.fallback : value;
       html = `
         <div class="setting-group">
-          <label class="setting-label" for="dyn_${key}">
+          <div class="setting-label">
             ${labelLead}
-          </label>
+          </div>
           <input
             type="text"
             class="setting-input${compactClass} ${paramClass}"
             id="dyn_${key}"
+            aria-labelledby="label_${key}"
             data-param="${key}"
             data-param-path="${paramPath}"
             data-value-type="string"
             placeholder="${escapeAttributeValue(getInputPlaceholder(config))}"
             title="${escapeAttributeValue(noteText || '')}"
-            value="${escapeAttributeValue(String(normalizedValue || ''))}">        </div>
+            value="${escapeAttributeValue(String(normalizedValue || ''))}">
+        </div>
       `;
     } else if (config.type === 'token-range') {
       const allowedValues = buildTokenStepValues(config.min, config.max);
@@ -829,13 +901,14 @@ export function createParametersUi(context, settingsSelectUi) {
       const sliderIndex = Math.max(allowedValues.indexOf(resolvedValue), 0);
       html = `
         <div class="setting-group">
-          <label class="setting-label" for="dyn_${key}">
+          <div class="setting-label">
             ${labelLead}
             <input
               type="number"
               class="setting-number"
               style="${numberStyle}"
               id="val_${key}"
+              aria-labelledby="label_${key}"
               data-param="${key}"
               data-decimals="${config.decimals}"
               data-scale="token-range"
@@ -843,11 +916,12 @@ export function createParametersUi(context, settingsSelectUi) {
               min="${config.min}"
               max="${config.max}"
               step="128">
-          </label>
+          </div>
           <input
             type="range"
             class="setting-range ${paramClass}"
             id="dyn_${key}"
+            aria-labelledby="label_${key}"
             data-param="${key}"
             data-param-path="${paramPath}"
             data-value-type="integer"
@@ -857,30 +931,33 @@ export function createParametersUi(context, settingsSelectUi) {
             min="0"
             max="${Math.max(allowedValues.length - 1, 0)}"
             step="1"
-            value="${sliderIndex}">        </div>
+            value="${sliderIndex}">
+        </div>
       `;
     } else {
       const numericValue = Number(value === undefined || value === null ? config.fallback : value);
       html = `
         <div class="setting-group">
-          <label class="setting-label" for="dyn_${key}">
+          <div class="setting-label">
             ${labelLead}
             <input
               type="number"
               class="setting-number"
               style="${numberStyle}"
               id="val_${key}"
+              aria-labelledby="label_${key}"
               data-param="${key}"
               data-decimals="${config.decimals}"
               value="${numericValue.toFixed(config.decimals)}"
               min="${config.min}"
               max="${config.max}"
               step="${config.step}">
-          </label>
+          </div>
           <input
             type="range"
             class="setting-range ${paramClass}"
             id="dyn_${key}"
+            aria-labelledby="label_${key}"
             data-param="${key}"
             data-param-path="${paramPath}"
             data-value-type="${config.decimals === 0 ? 'integer' : 'number'}"
@@ -888,12 +965,30 @@ export function createParametersUi(context, settingsSelectUi) {
             min="${config.min}"
             max="${config.max}"
             step="${config.step}"
-            value="${numericValue}">        </div>
+            value="${numericValue}">
+        </div>
       `;
     }
 
     $content.append(html);
     $group.show();
+    if (config.omitFallback) {
+      // Sliders also render a number input that is never collected, so the marker belongs on the
+      // collected control. Its shown value is recorded because a stepped slider clamps the fallback
+      // into its allowed steps, and that clamped value is the one the user has not changed.
+      const $control = $content.find(`.${paramClass}[data-param="${key}"]`).first();
+      let renderedValue = $control.is(':checkbox')
+        ? ($control.is(':checked') ? 'true' : 'false')
+        : String($control.val());
+      if ($control.attr('data-scale') === 'token-range') {
+        const allowedValues = JSON.parse($control.attr('data-allowed-values') || '[]');
+        const resolvedValue = allowedValues[parseInt(renderedValue, 10)];
+        renderedValue = String(resolvedValue === undefined ? renderedValue : resolvedValue);
+      }
+      $control
+        .attr('data-omit-fallback', 'true')
+        .attr('data-fallback-value', renderedValue);
+    }
   }
 
   // Render an unknown parameter using a best-effort generic editor.
@@ -910,6 +1005,7 @@ export function createParametersUi(context, settingsSelectUi) {
         <select
           class="model-selector setting-select dyn-param"
           id="dyn_${key}"
+          aria-labelledby="label_${key}"
           data-param="${key}"
           data-value-type="boolean">
           <option value="true"${value ? ' selected' : ''}>True</option>
@@ -922,6 +1018,7 @@ export function createParametersUi(context, settingsSelectUi) {
         <select
           class="model-selector setting-select dyn-param"
           id="dyn_${key}"
+          aria-labelledby="label_${key}"
           data-param="${key}"
           data-value-type="string">
           ${options.map(function renderExperimentalOption(optionValue) {
@@ -934,6 +1031,7 @@ export function createParametersUi(context, settingsSelectUi) {
         <textarea
           class="setting-textarea dyn-param"
           id="dyn_${key}"
+          aria-labelledby="label_${key}"
           data-param="${key}"
           data-value-type="json"
           rows="4">${escapeTextareaValue(JSON.stringify(value, null, 2))}</textarea>
@@ -945,6 +1043,7 @@ export function createParametersUi(context, settingsSelectUi) {
           type="${inputType}"
           class="setting-input dyn-param"
           id="dyn_${key}"
+          aria-labelledby="label_${key}"
           data-param="${key}"
           data-value-type="${valueType}"
           value="${escapeAttributeValue(String(value ?? ''))}">
@@ -953,9 +1052,11 @@ export function createParametersUi(context, settingsSelectUi) {
 
     const html = `
       <div class="setting-group">
-        <label class="setting-label" for="dyn_${key}">
-          ${label}
-        </label>
+        <div class="setting-label">
+          <span class="setting-label-lead">
+            <span class="setting-label-text" id="label_${key}">${label}</span>
+          </span>
+        </div>
         ${controlHtml}
       </div>
     `;
@@ -1157,6 +1258,10 @@ export function createParametersUi(context, settingsSelectUi) {
     const data = modelInfo || {};
     const engine = normalizeEngineValue(state.activeEngine);
     const remainingDefaults = { ...(defaults || {}) };
+    const supportedNames = Array.isArray(data.supported_parameters)
+      ? data.supported_parameters.map(normalizeParameterName).filter(Boolean)
+      : [];
+    const metadataIncomplete = data.metadata_complete === false;
     // The caller clears dynamic panels before rebuilding model-dependent UI.
     // Repeating that reset here would also hide already-rendered non-dynamic
     // sections such as Tools.
@@ -1167,6 +1272,9 @@ export function createParametersUi(context, settingsSelectUi) {
     // derive which parameters to drop from each definition's own group instead
     // of a hardcoded list of option names.
     const hideLocalRuntimeParams = Boolean(data.is_cloud);
+    const openAiParameterCandidates = {
+      max_completion_tokens: ['max_completion_tokens', 'max_tokens'],
+    };
 
     getSupportedParameterDefinitions(engine).forEach(function renderDefinition([key, config]) {
       if ((hideLocalRuntimeParams && config.group === 'load')
@@ -1177,31 +1285,49 @@ export function createParametersUi(context, settingsSelectUi) {
 
       const renderedConfig = { ...config };
       const runtimeLimits = data.runtime_limits || {};
+      const fromMetadata = remainingDefaults[key] !== undefined;
+      const parameterCandidates = openAiParameterCandidates[key] || [key];
+      if (engine === 'openai' && supportedNames.length && !fromMetadata
+        && !isParameterDeclared(supportedNames, parameterCandidates)) {
+        delete remainingDefaults[key];
+        return;
+      }
 
       if (key === 'num_ctx' && data.context_length) {
         renderedConfig.max = data.context_length;
         renderedConfig.note = `Context window. Model limit: ${data.context_length}`;
       }
-      if (key === 'num_predict') {
-        renderedConfig.max = Math.max(1024, Math.min(32768, data.context_length || renderedConfig.max || 32768));
-        renderedConfig.note = `Maximum generated tokens. Limit: ${renderedConfig.max}`;
-      }
-      // OpenAI max completion tokens: same stepped token-range UI as num_predict,
-      // with max capped by provider output limit or context window when known.
-      if (key === 'max_completion_tokens') {
-        if (runtimeLimits.output_token_limit) {
-          renderedConfig.max = runtimeLimits.output_token_limit;
+      // An output cap is sent only when the model metadata or the user supplied it; a control left at
+      // its own fallback must not impose a limit the engine never published.
+      if (OUTPUT_TOKEN_PARAMETER_KEYS.indexOf(key) >= 0) {
+        const outputLimit = Number(runtimeLimits.output_token_limit);
+        if (Number.isFinite(outputLimit) && outputLimit > 0) {
+          renderedConfig.max = outputLimit;
+          if (Number(renderedConfig.fallback) > outputLimit) {
+            renderedConfig.fallback = outputLimit;
+          }
+          renderedConfig.note = `Maximum generated tokens. Model limit: ${outputLimit}`;
         } else {
-          renderedConfig.max = Math.max(
-            1024,
-            Math.min(32768, data.context_length || renderedConfig.max || 32768)
-          );
+          renderedConfig.note = 'Maximum generated tokens';
         }
-        renderedConfig.note = `Maximum generated tokens. Limit: ${renderedConfig.max}`;
+        if (!fromMetadata) {
+          renderedConfig.omitFallback = true;
+        }
       }
-      if (key === 'max_output_tokens' && runtimeLimits.output_token_limit) {
-        renderedConfig.max = runtimeLimits.output_token_limit;
-        renderedConfig.note = `Maximum generated tokens. Model limit: ${runtimeLimits.output_token_limit}`;
+      if (engine === 'openai' && metadataIncomplete && !fromMetadata) {
+        renderedConfig.omitFallback = true;
+      }
+      if (key === 'cpuThreads' && runtimeLimits.cpu_threads) {
+        renderedConfig.max = runtimeLimits.cpu_threads;
+        renderedConfig.note = `CPU threads. Detected: ${runtimeLimits.cpu_threads}`;
+      }
+      // Reasoning levels declared by the model replace the generic option list of the select.
+      if (key === 'reasoning_effort'
+        && Array.isArray(data.think_level_options) && data.think_level_options.length) {
+        renderedConfig.options = data.think_level_options.map(function mapLevel(level) {
+          const value = String(level);
+          return { value, label: formatExperimentalParameterLabel(value) };
+        });
       }
       if (key === 'num_gpu' && runtimeLimits.model_layers) {
         renderedConfig.max = runtimeLimits.model_layers;
@@ -1227,8 +1353,14 @@ export function createParametersUi(context, settingsSelectUi) {
         renderedConfig.note = `CPU threads. Detected: ${runtimeLimits.cpu_threads}`;
       }
 
+      const renderOptions = {};
+      if (engine === 'openai' && key === 'max_completion_tokens' && supportedNames.length
+        && supportedNames.indexOf('max_tokens') >= 0
+        && supportedNames.indexOf('max_completion_tokens') < 0) {
+        renderOptions.paramPath = 'max_tokens';
+      }
       const value = remainingDefaults[key] !== undefined ? remainingDefaults[key] : renderedConfig.fallback;
-      renderKnownParameter(key, renderedConfig, value);
+      renderKnownParameter(key, renderedConfig, value, renderOptions);
       delete remainingDefaults[key];
     });
 
@@ -1260,6 +1392,18 @@ export function createParametersUi(context, settingsSelectUi) {
         const allowedValues = JSON.parse($(this).attr('data-allowed-values') || '[]');
         const resolvedValue = allowedValues[parseInt(rawValue, 10)] || allowedValues[0] || 0;
         rawValue = String(resolvedValue);
+      }
+
+      const fallbackValue = $(this).attr('data-fallback-value');
+      if ($(this).attr('data-omit-fallback') === 'true' && fallbackValue !== undefined) {
+        const numericRaw = Number(rawValue);
+        const numericFallback = Number(fallbackValue);
+        const sameValue = String(rawValue) === String(fallbackValue)
+          || (Number.isFinite(numericRaw) && Number.isFinite(numericFallback)
+            && numericRaw === numericFallback);
+        if (sameValue) {
+          return;
+        }
       }
 
       // Normalize each control according to the value type metadata stored on
@@ -1466,23 +1610,17 @@ export function createParametersUi(context, settingsSelectUi) {
     }
   }
 
-  // Return only selected tool ids that still exist in the live server list.
+  // Return the chosen tools that can be used in the active model's next request.
   function getSelectedToolServerIds() {
-    const validIds = new Set();
-    state.availableToolServers.forEach(function mapId(server) {
-      validIds.add(normalizeToolServerId(server.id));
-    });
-    (state.userMcpToolServers || []).forEach(function mapUserMcpId(server) {
-      validIds.add(normalizeToolServerId(server.id));
-    });
-
-    return Array.from(state.selectedToolServerIds).filter(function filterValid(id) {
-      return validIds.has(id);
-    });
+    const availableIds = new Set([...state.availableToolServers, ...state.userMcpToolServers]
+      .filter(server => !(server.requires_docker && server.docker_available === false) && !server.connection_error)
+      .map(server => normalizeToolServerId(server.id)));
+    return Array.from(state.selectedToolServerIds).filter(id => availableIds.has(id));
   }
 
   return {
     applySelectedToolServerIds,
+    clearToolCatalog,
     collectOptionsPayload,
     getSelectedToolServerIds,
     getSupportedParameterDefinitions,
@@ -1495,8 +1633,8 @@ export function createParametersUi(context, settingsSelectUi) {
     renderToolControls,
     resetDynamicPanels,
     showModelPlaceholder,
+    setToolSelectionChangedHandler,
     toggleOptionalParameter,
-    updateAvailableToolServers,
     updateOllamaGpuControls,
     updateThinkControls,
     updateVisibleDividers

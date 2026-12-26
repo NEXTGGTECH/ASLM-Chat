@@ -37,9 +37,9 @@ def _build_docx(paragraphs: list[str]) -> bytes:
 
 # Build a genuine one-page PDF through PyMuPDF.
 def _build_pdf(text: str) -> bytes:
-    import fitz
+    import pymupdf
 
-    document = fitz.open()
+    document = pymupdf.open()
     page = document.new_page()
     page.insert_text((72, 72), text)
     return document.tobytes()

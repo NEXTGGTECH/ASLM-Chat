@@ -57,7 +57,8 @@
     "requiresDocker": "इस टूल के लिए Docker आवश्यक है",
     "refreshDocker": "Docker फिर से जाँचें",
     "unsupportedByModel": "यह मॉडल टूल का समर्थन नहीं करता",
-    "dockerRequiredShort": "Docker आवश्यक"
+    "dockerRequiredShort": "Docker आवश्यक",
+    "webSearchApiHint": "बेहतर खोज परिणामों के लिए सेटिंग्स -> ASLM-Chat -> WebSearch API में खोज प्रदाताओं की API कुंजियाँ जोड़ें"
   },
   "common": {
     "download": "डाउनलोड",
@@ -177,7 +178,7 @@
     "model": "मॉडल",
     "modelsLoadOnDemand": "मॉडल आवश्यकता पर लोड होते हैं",
     "ollamaModelsDownloadHint": "मॉडल डाउनलोड करने के लिए ASLM में \"डाउनलोड\" खोलें और \"ASLM Chat - Ollama\" या \"ASLM Chat - Ollama (HF)\" चुनें",
-    "ollamaModelsPathHint": "अगर आपने Ollama मॉडल ASLM के बाहर डाउनलोड किए हैं, तो \"सेटिंग्स -> ASLM Chat -> इंजन\" खोलें और \"कस्टम Ollama मॉडल पथ का उपयोग करें\" फ़ील्ड में फ़ोल्डर चुनें",
+    "ollamaModelsPathHint": "अगर आपने Ollama मॉडल ASLM के बाहर डाउनलोड किए हैं, तो \"सेटिंग्स -> ASLM Chat -> Engines\" खोलें और \"कस्टम Ollama मॉडल पथ का उपयोग करें\" फ़ील्ड में फ़ोल्डर चुनें",
     "ollamaNoModels": "Ollama का कोई मॉडल नहीं मिला",
     "ollamaUnavailable": "Ollama मॉडलों की सूची लोड नहीं हो सकी",
     "visionModel": "विज़न मॉडल",
@@ -234,6 +235,28 @@
   },
   "messages": {
     "widgetReset": "पैरामीटर रीसेट करें",
+    "widget": {
+      "source": "स्रोत",
+      "copy": "कॉपी करें",
+      "copied": "कॉपी हो गया",
+      "copyFailed": "कॉपी नहीं हो सका",
+      "insertDraft": "संदेश में जोड़ें",
+      "draftInserted": "संदेश में जोड़ दिया गया",
+      "draftUnavailable": "संदेश संपादक उपलब्ध नहीं है",
+      "resetZoom": "ज़ूम रीसेट करें",
+      "zoomIn": "ज़ूम इन करें",
+      "zoomOut": "ज़ूम आउट करें",
+      "panLeft": "बाईं ओर खिसकाएँ",
+      "panRight": "दाईं ओर खिसकाएँ",
+      "swapUnits": "इकाइयाँ आपस में बदलें",
+      "fromAmount": "मूल मान",
+      "toAmount": "परिवर्तित मान",
+      "fromUnit": "मूल इकाई",
+      "toUnit": "लक्ष्य इकाई",
+      "matchOverview": "सारांश",
+      "matchTeam": "टीम",
+      "matchTotal": "कुल"
+    },
     "branch": "यहाँ से शाखा बनाएँ",
     "editMessage": "संदेश संपादित करें",
     "editTitle": "संदेश संपादित करें",
@@ -378,7 +401,12 @@
     "pastedUploadFailed": "अपलोड विफल",
     "pastedTypeLabel": "पेस्ट किया गया",
     "editPastedTitle": "पेस्ट की गई सामग्री संपादित करें",
-    "editPastedPlaceholder": "पेस्ट किए गए टेक्स्ट को संपादित करें। सहेजने के लिए Ctrl/Cmd+Enter दबाएं।"
+    "editPastedPlaceholder": "पेस्ट किए गए टेक्स्ट को संपादित करें। सहेजने के लिए Ctrl/Cmd+Enter दबाएं।",
+    "pastedName": "पेस्ट किया गया टेक्स्ट",
+    "pasteAsText": "टेक्स्ट के रूप में पेस्ट करें",
+    "viewPastedTitle": "पेस्ट किया गया टेक्स्ट",
+    "viewPastedFailed": "पेस्ट किया गया टेक्स्ट लोड नहीं हो सका",
+    "close": "बंद करें"
   },
   "errors": {
     "generic": "कुछ गलत हो गया",
@@ -652,5 +680,20 @@
       "required": "यह फ़ील्ड भरें",
       "wrongTransport": "यह फ़ील्ड दूसरे प्रकार के कनेक्शन के लिए है"
     }
+  },
+  "modelMetadata": {
+    "title": "मॉडल मेटाडेटा संपादक",
+    "intro": "जब इंजन मॉडल की सीमाएँ, क्षमताएँ और तर्क पैरामीटर न बताए या गलत बताए, तो उन्हें समायोजित करें। हर फ़ील्ड वह मान दिखाता है जो अभी लागू है। बदलाव केवल मौजूदा इंजन पर इसी मॉडल पर लागू होते हैं। किसी बदले हुए फ़ील्ड के बगल वाले रीसेट बटन से इंजन का मान वापस पाएँ",
+    "limits": "सीमाएँ",
+    "capabilities": "क्षमताएँ",
+    "thinkParamName": "टॉगल पैरामीटर",
+    "thinkLevelParamName": "स्तर पैरामीटर",
+    "thinkLevelOptions": "स्तर मान",
+    "optionsHint": "अल्पविराम से अलग मान",
+    "on": "चालू",
+    "reset": "रीसेट",
+    "resetField": "इंजन मान पर रीसेट करें",
+    "invalidNumber": "सीमाएँ धनात्मक पूर्ण संख्याएँ होनी चाहिए",
+    "missingNotice": "इंजन ने इस मॉडल के लिए पूरा मेटाडेटा नहीं दिया। कॉन्टेक्स्ट लंबाई सहित शेष मान मॉडल मेटाडेटा संपादक में भरें"
   }
 }

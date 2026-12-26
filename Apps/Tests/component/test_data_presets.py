@@ -15,7 +15,8 @@ pytestmark = [pytest.mark.component]
 
 # Cover the per-model Ollama preset lifecycle helpers: state repair, sync, create, activate, rename, delete.
 class OllamaPresetTests(TestCase):
-    # Verify that ensuring the state of a model with no saved presets creates one active default preset.
+    # Verify that ensuring the state of a model with no saved presets creates one active default preset
+    # carrying the context window and no preset output cap.
     def test_ensure_state_creates_default_preset(self):
         presets, active_preset = ensure_ollama_preset_state("llama3")
 
@@ -23,7 +24,7 @@ class OllamaPresetTests(TestCase):
         self.assertTrue(active_preset.is_default)
         self.assertTrue(active_preset.is_active)
         self.assertEqual(active_preset.config["num_ctx"], DEFAULT_OLLAMA_PRESET_CONFIG["num_ctx"])
-        self.assertEqual(active_preset.config["num_predict"], DEFAULT_OLLAMA_PRESET_CONFIG["num_predict"])
+        self.assertNotIn("num_predict", active_preset.config)
 
     # Verify that ensuring the state activates the default preset when no saved preset is active.
     def test_ensure_state_promotes_default_when_no_active_preset_exists(self):

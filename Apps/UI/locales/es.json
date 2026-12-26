@@ -65,7 +65,8 @@
     "requiresDocker": "Esta herramienta requiere Docker",
     "refreshDocker": "Volver a comprobar Docker",
     "unsupportedByModel": "El modelo no admite herramientas",
-    "dockerRequiredShort": "Se requiere Docker"
+    "dockerRequiredShort": "Se requiere Docker",
+    "webSearchApiHint": "Para obtener mejores resultados de búsqueda, añade las claves API de los proveedores de búsqueda en Ajustes -> ASLM-Chat -> WebSearch API"
   },
   "common": {
     "download": "Descargar",
@@ -185,7 +186,7 @@
     "model": "Modelo",
     "modelsLoadOnDemand": "Los modelos se cargan bajo demanda",
     "ollamaModelsDownloadHint": "Para descargar un modelo, abre \"Descargas\" en ASLM y selecciona \"ASLM Chat - Ollama\" o \"ASLM Chat - Ollama (HF)\"",
-    "ollamaModelsPathHint": "Si ya descargaste modelos de Ollama fuera de ASLM, abre \"Configuración -> ASLM Chat -> Motores\" e indica la carpeta en \"Usar una ruta de modelos de Ollama personalizada\"",
+    "ollamaModelsPathHint": "Si ya descargaste modelos de Ollama fuera de ASLM, abre \"Configuración -> ASLM Chat -> Engines\" e indica la carpeta en \"Usar una ruta de modelos de Ollama personalizada\"",
     "ollamaNoModels": "No se encontraron modelos de Ollama",
     "ollamaUnavailable": "No se pudo cargar la lista de modelos de Ollama",
     "visionModel": "Modelo de visión",
@@ -242,6 +243,28 @@
   },
   "messages": {
     "widgetReset": "Restablecer parámetros",
+    "widget": {
+      "source": "Fuente",
+      "copy": "Copiar",
+      "copied": "Copiado",
+      "copyFailed": "No se pudo copiar",
+      "insertDraft": "Insertar en el mensaje",
+      "draftInserted": "Insertado en el mensaje",
+      "draftUnavailable": "El editor de mensajes no está disponible",
+      "resetZoom": "Restablecer el zoom",
+      "zoomIn": "Acercar",
+      "zoomOut": "Alejar",
+      "panLeft": "Desplazar a la izquierda",
+      "panRight": "Desplazar a la derecha",
+      "swapUnits": "Intercambiar unidades",
+      "fromAmount": "Cantidad de origen",
+      "toAmount": "Cantidad de destino",
+      "fromUnit": "Unidad de origen",
+      "toUnit": "Unidad de destino",
+      "matchOverview": "Resumen",
+      "matchTeam": "Equipo",
+      "matchTotal": "Total"
+    },
     "branch": "Crear una rama desde aquí",
     "editMessage": "Editar mensaje",
     "editTitle": "Editar mensaje",
@@ -386,7 +409,12 @@
     "pastedUploadFailed": "Error al subir",
     "pastedTypeLabel": "Pegado",
     "editPastedTitle": "Editar contenido pegado",
-    "editPastedPlaceholder": "Edita el texto pegado. Usa Ctrl/Cmd+Intro para guardar."
+    "editPastedPlaceholder": "Edita el texto pegado. Usa Ctrl/Cmd+Intro para guardar.",
+    "pastedName": "Texto pegado",
+    "pasteAsText": "Pegar como texto",
+    "viewPastedTitle": "Texto pegado",
+    "viewPastedFailed": "No se pudo cargar el texto pegado",
+    "close": "Cerrar"
   },
   "errors": {
     "generic": "Algo salió mal",
@@ -660,5 +688,20 @@
       "required": "Rellena este campo",
       "wrongTransport": "Este campo pertenece al otro tipo de conexión"
     }
+  },
+  "modelMetadata": {
+    "title": "Editor de metadatos del modelo",
+    "intro": "Ajusta los límites, las capacidades y los parámetros de razonamiento del modelo cuando el motor no los informa o los informa de forma incorrecta. Cada campo muestra el valor que está en uso. Los cambios se aplican solo a este modelo en el motor actual. Usa el botón de restablecimiento junto a un campo modificado para volver al valor del motor",
+    "limits": "Límites",
+    "capabilities": "Capacidades",
+    "thinkParamName": "Parámetro del interruptor",
+    "thinkLevelParamName": "Parámetro de nivel",
+    "thinkLevelOptions": "Valores de nivel",
+    "optionsHint": "Valores separados por comas",
+    "on": "Activado",
+    "reset": "Restablecer",
+    "resetField": "Restablecer al valor del motor",
+    "invalidNumber": "Los límites deben ser números enteros positivos",
+    "missingNotice": "El motor no proporcionó metadatos completos para este modelo. Introduce los valores faltantes, incluida la longitud de contexto, en el editor de metadatos del modelo"
   }
 }

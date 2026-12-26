@@ -3,7 +3,7 @@
 import { getCsrfToken } from '../main/api.js';
 import { escHtml } from '../main/utils.js';
 import { t } from '../main/i18n.js';
-import { largeTextDialog } from './dialogs.js';
+import { largeTextDialog, messageDialog, textViewerDialog } from './dialogs.js';
 
 // Attachment UI.
 // Create helpers for file picking, previews, and attachment state.
@@ -327,18 +327,23 @@ export function createAttachmentsUi(context) {
         const isUploading = attachment.status === 'uploading';
         const isError = attachment.status === 'error';
         const iconLabel = 'FILE';
-        const displayName = 'Pasted text';
+        const displayName = t('dialog.pastedName', null, 'Pasted text');
         let meta = isUploading ? t('dialog.pastedUploading', null, 'Uploading...') :
                    (isError ? t('dialog.pastedUploadFailed', null, 'Upload failed') : '');
         if (!meta) {
           const shortPrev = getPastedPreviewText(attachment.textContent);
           meta = shortPrev || t('dialog.pastedTypeLabel', null, 'Pasted');
         }
+        // The insert-as-text action is offered only while the composer has not changed since the paste.
+        const insertAsTextButton = attachment.pasteInsert ? `
+            <button type="button" class="file-preview-insert-text">${escHtml(t('dialog.pasteAsText', null, 'Paste as text'))}</button>
+        ` : '';
         html = `
           <div class="file-preview-chip is-pasted${isUploading ? ' is-uploading' : ''}${isError ? ' is-error' : ''}" data-idx="${index}">
             <div class="file-preview-icon" aria-hidden="true">${escHtml(iconLabel)}</div>
             <div class="file-preview-name">${escHtml(displayName)}</div>
             <div class="file-preview-meta">${escHtml(meta)}</div>
+            ${insertAsTextButton}
             <button class="img-preview-remove" aria-label="${escHtml(t('dialog.pastedRemove', null, 'Remove pasted text'))}">
               ${icons.REMOVE_ATTACHMENT_ICON}
             </button>
@@ -486,6 +491,9 @@ export function createAttachmentsUi(context) {
     formData.append('files', file, file.name || 'file');
     formData.append('scope', state.currentChatId || 'pending');
     formData.append('supports_vision', state.visionState.supported ? '1' : '0');
+    if (pendingAttachment.pasted) {
+      formData.append('pasted', '1');
+    }
     Array.from(state.selectedToolServerIds || []).forEach(function appendToolServerId(serverId) {
       const normalized = String(serverId || '').trim();
       if (normalized) {
@@ -526,13 +534,15 @@ export function createAttachmentsUi(context) {
     if (pendingAttachment.pasted) {
       pendingAttachment.displayKind = 'pasted';
       pendingAttachment.typeLabel = pendingAttachment.typeLabel || t('dialog.pastedTypeLabel', null, 'Pasted');
-      pendingAttachment.name = 'Pasted text';
+      pendingAttachment.name = t('dialog.pastedName', null, 'Pasted text');
     }
   }
 
-  // Upload selected files and queue them for the next request.
-  async function queueFiles(files) {
+  // Upload selected files and queue them for the next request. Queue options mark synthetic pasted
+  // text artifacts before the upload starts so the server stores their identity.
+  async function queueFiles(files, options) {
     const maxAttachments = 20;
+    const queueOptions = options || {};
     const selectedFiles = Array.from(files || []);
 
     if (!selectedFiles.length) {
@@ -565,6 +575,16 @@ export function createAttachmentsUi(context) {
         displayKind,
         typeLabel
       };
+      if (queueOptions.pasted) {
+        pendingAttachment.pasted = true;
+        pendingAttachment.textContent = String(queueOptions.textContent || '');
+        pendingAttachment.displayKind = 'pasted';
+        pendingAttachment.typeLabel = queueOptions.typeLabel || t('dialog.pastedTypeLabel', null, 'Pasted');
+        pendingAttachment.name = queueOptions.name || t('dialog.pastedName', null, 'Pasted text');
+      }
+      if (queueOptions.pasteInsert) {
+        pendingAttachment.pasteInsert = queueOptions.pasteInsert;
+      }
 
       state.attachmentState.pending.push(pendingAttachment);
       rebuildPreviewStrips();
@@ -674,8 +694,113 @@ export function createAttachmentsUi(context) {
     return files;
   }
 
+  // Insert pasted text into a textarea at the saved selection and notify input listeners.
+  function insertTextAtSelection(inputEl, text, selectionStart, selectionEnd) {
+    if (!inputEl) {
+      return false;
+    }
+    const value = String(inputEl.value || '');
+    const rawStart = Number.isInteger(selectionStart) ? selectionStart : value.length;
+    const rawEnd = Number.isInteger(selectionEnd) ? selectionEnd : rawStart;
+    const start = Math.min(Math.max(rawStart, 0), value.length);
+    const end = Math.min(Math.max(rawEnd, start), value.length);
+    const inserted = String(text || '');
+    inputEl.value = `${value.slice(0, start)}${inserted}${value.slice(end)}`;
+    const caret = start + inserted.length;
+    try {
+      if (inputEl.setSelectionRange) {
+        inputEl.setSelectionRange(caret, caret);
+      }
+    } catch (_error) {
+      // Some input types reject selection changes; the text is already inserted.
+    }
+    inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+    inputEl.focus();
+    return true;
+  }
+
+  // Drop the insert-as-text affordance from pending pasted artifacts once the composer changes.
+  function invalidatePasteInsertions() {
+    let changed = false;
+    state.attachmentState.pending.forEach(function dropInsertContext(attachment) {
+      if (attachment && attachment.pasteInsert) {
+        delete attachment.pasteInsert;
+        changed = true;
+      }
+    });
+    if (changed) {
+      rebuildPreviewStrips();
+    }
+  }
+
+  // Convert a pending pasted artifact back into composer text at the position captured on paste.
+  function insertPastedAttachmentAsText(index) {
+    if (!Number.isInteger(index) || index < 0) {
+      return;
+    }
+    const pendingList = state.attachmentState.pending;
+    const attachment = pendingList[index];
+    if (!attachment || !attachment.pasteInsert) {
+      return;
+    }
+    const context = attachment.pasteInsert;
+    const text = String(attachment.textContent || '');
+    pendingList.splice(index, 1);
+    rebuildPreviewStrips();
+    updateSendButtons();
+
+    // Prefer the composer and caret captured at paste time; fall back to the visible composer when
+    // the original one is no longer shown (for example the welcome input after the first turn).
+    let target = context.inputEl;
+    let start = context.selectionStart;
+    let end = context.selectionEnd;
+    const $saved = target ? $(target) : null;
+    if (!$saved || !$saved.length || !$saved.is(':visible')) {
+      const $visible = dom.$chatInputConv.is(':visible') ? dom.$chatInputConv : dom.$chatInput;
+      target = $visible[0];
+      start = target && Number.isInteger(target.selectionStart) ? target.selectionStart : null;
+      end = target && Number.isInteger(target.selectionEnd) ? target.selectionEnd : null;
+    }
+    insertTextAtSelection(target, text, start, end);
+  }
+
+  // Load and show a read-only viewer for a sent pasted-text attachment.
+  async function viewPastedAttachment(attachment) {
+    if (!attachment) {
+      return;
+    }
+    let text = String(attachment.textContent || '');
+    if (!text) {
+      const url = String(
+        attachment.contentUrl || (!isInlineDataUrl(attachment.dataUrl) ? attachment.dataUrl : '') || ''
+      ).trim();
+      if (!url) {
+        await messageDialog(t('errors.generic', null, 'Something went wrong'), t('dialog.viewPastedFailed', null, 'Could not load the pasted text'));
+        return;
+      }
+      try {
+        const response = await fetch(url, { cache: 'no-store' });
+        if (!response.ok) {
+          throw new Error(`Failed to load pasted text: ${response.status}`);
+        }
+        text = await response.text();
+      } catch (error) {
+        console.error('Failed to load pasted text', error);
+        await messageDialog(t('errors.generic', null, 'Something went wrong'), t('dialog.viewPastedFailed', null, 'Could not load the pasted text'));
+        return;
+      }
+    }
+    await textViewerDialog({
+      title: t('dialog.viewPastedTitle', null, 'Pasted text'),
+      value: text,
+      closeText: t('dialog.close', null, 'Close')
+    });
+  }
+
   // Queue pasted clipboard images when the clipboard carries files.
-  function handleClipboardPaste(clipboardData) {
+  function handleClipboardPaste(clipboardData, options) {
+    // Any new paste ends the insert-as-text window of earlier pasted artifacts.
+    invalidatePasteInsertions();
     const files = collectClipboardImageFiles(clipboardData);
     if (files.length) {
       queueFiles(files);
@@ -694,9 +819,14 @@ export function createAttachmentsUi(context) {
       return false;
     }
 
-    // Large plain text paste becomes one editable artifact without URL attachments.
+    // Large plain text paste becomes an attached artifact by default; the chip keeps an insert-as-text
+    // action bound to the composer position captured here, until the next composer input.
     if (text && shouldTreatPasteAsArtifact(text)) {
-      queuePastedTextArtifact(text);
+      const input = options && options.input ? options.input : null;
+      const inputEl = input && input.jquery ? input[0] : input;
+      const selectionStart = inputEl && Number.isInteger(inputEl.selectionStart) ? inputEl.selectionStart : null;
+      const selectionEnd = inputEl && Number.isInteger(inputEl.selectionEnd) ? inputEl.selectionEnd : null;
+      queuePastedTextArtifact(text, { inputEl, selectionStart, selectionEnd });
       return true;
     }
 
@@ -730,7 +860,7 @@ export function createAttachmentsUi(context) {
   // Create a synthetic text file from a large clipboard paste and queue it as a special editable artifact.
   // The artifact keeps the full original text for preview + editing and uploads it so the backend
   // treats it consistently as an attached file (text extraction, prompt blocks, history, etc.).
-  function queuePastedTextArtifact(text) {
+  function queuePastedTextArtifact(text, insertContext) {
     // Use a clean, user-friendly filename for the uploaded artifact.
     // The timestamp is not needed for display; backend handles uniqueness via content/scope.
     const filename = 'pasted.txt';
@@ -746,21 +876,13 @@ export function createAttachmentsUi(context) {
       syntheticFile.name = filename;
     }
 
-    queueFiles([syntheticFile]);
-
-    // Enrich the just-added pending item with artifact metadata (used by special renderer + editor).
-    // queueFiles pushes synchronously before starting the async upload.
-    const pendingList = state.attachmentState.pending;
-    const last = pendingList.length ? pendingList[pendingList.length - 1] : null;
-    if (last) {
-      last.pasted = true;
-      last.textContent = String(text || '');
-      last.displayKind = 'pasted';
-      last.typeLabel = t('dialog.pastedTypeLabel', null, 'Pasted');
-      last.name = 'Pasted text';
-      // Force a rebuild so the special pasted chip renders even before upload finishes.
-      rebuildPreviewStrips();
-    }
+    queueFiles([syntheticFile], {
+      pasted: true,
+      textContent: String(text || ''),
+      typeLabel: t('dialog.pastedTypeLabel', null, 'Pasted'),
+      name: t('dialog.pastedName', null, 'Pasted text'),
+      pasteInsert: insertContext || null
+    });
   }
 
   // Read selected files and queue them for the next request.
@@ -801,12 +923,15 @@ export function createAttachmentsUi(context) {
     handleDroppedFiles,
     handleFileInput,
     handleClipboardPaste,
+    insertPastedAttachmentAsText,
+    invalidatePasteInsertions,
     normalizeAttachment,
     queueUrlAttachment,
     rebuildPreviewStrips,
     removePendingAttachment,
     resolveAttachmentData,
     setUpdateSendButtons,
-    updateAttachmentControls
+    updateAttachmentControls,
+    viewPastedAttachment
   };
 }

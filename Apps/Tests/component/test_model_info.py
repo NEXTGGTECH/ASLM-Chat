@@ -6,6 +6,7 @@ import pytest
 from unittest.mock import patch
 from django.test import TestCase
 from django.urls import reverse
+from Apps.API import views
 from Apps.API.views import _build_model_info_payload, _clear_model_metadata_caches
 
 
@@ -40,7 +41,21 @@ class ModelInfoCacheTests(TestCase):
 
         self.assertEqual(second_payload["defaults"]["temperature"], 0.7)
         self.assertEqual(second_payload["context_length"], 32768)
+        self.assertEqual(second_payload["engine_label"], "OpenAI-Compatible")
         mock_get_model_settings.assert_called_once_with("openai", "gpt-test")
+
+    # Verify that a provisional capability response cannot delay discovery after the engine recovers.
+    @patch("Apps.API.views.llm_api.get_model_settings", side_effect=[
+        {"metadata_fallback": True},
+        {"supports_tool_calling": True},
+    ])
+    def test_model_info_rechecks_provisional_capabilities(self, mock_get_model_settings):
+        initial = _build_model_info_payload("lms", "test-model")
+        self.assertTrue(initial["metadata_fallback"])
+        self.assertFalse(initial["supports_tool_calling"])
+        self.assertTrue(_build_model_info_payload("lms", "test-model")["supports_tool_calling"])
+        self.assertTrue(_build_model_info_payload("lms", "test-model")["supports_tool_calling"])
+        self.assertEqual(mock_get_model_settings.call_count, 2)
 
     # Verify that the UI can request tool-capable model settings while discovery is unavailable.
     @patch("Apps.API.views.settings.is_engine_enabled", return_value=True)
@@ -54,3 +69,17 @@ class ModelInfoCacheTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["supports_tool_calling"])
         catalog.assert_not_called()
+
+    # Verify that context polling skips an empty selection and reuses model info once it has loaded.
+    @patch("Apps.API.views.settings.is_engine_enabled", return_value=True)
+    @patch("Apps.API.views.llm_api.get_model_settings", return_value={"capabilities": ["completion"]})
+    def test_context_usage_reuses_selected_model_metadata(self, model_settings, _enabled):
+        usage = reverse("context_usage_api")
+        with patch.object(views, "_get_remembered_active_model", return_value=""):
+            self.assertEqual(self.client.get(usage, {"engine": "ollama-service"}).status_code, 200)
+        model_settings.assert_not_called()
+
+        query = {"engine": "ollama-service", "model": "probe", "include_tools": "0"}
+        self.assertEqual(self.client.get(reverse("model_info_api"), query).status_code, 200)
+        self.assertEqual(self.client.get(usage, query).status_code, 200)
+        model_settings.assert_called_once_with("ollama-service", "probe")

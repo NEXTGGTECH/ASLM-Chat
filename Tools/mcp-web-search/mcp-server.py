@@ -38,6 +38,7 @@ from core.mcp_contract import (
     coerce_search_onion,
     coerce_search_queries,
     coerce_search_shopping,
+    decode_query_list_string,
     prepare_search_arguments,
 )
 from core.search_io_logger import write_search_io_event
@@ -182,19 +183,16 @@ def _start_products_preview(
             return None
         from core.cards.products import shopping_preview
         from core.search.nltk_languages import shopping_intent
-        from core.search.query_locales import analyze_query
 
-        # The first query with commerce intent starts the preview, in that query's own language.
+        # The first query with commerce intent starts the preview.
         for query in queries:
             text = str(query or "").strip()
             if not text:
                 continue
-            language = analyze_query(text).language
-            if shopping_intent(text, language=language):
+            if shopping_intent(text):
                 return asyncio.create_task(
                     shopping_preview(
                         text,
-                        language=language,
                         limit=max(1, int(config.products_limit)),
                         timeout_seconds=max(0.5, float(config.products_timeout_seconds)),
                     ),
@@ -210,7 +208,6 @@ def _start_products_preview(
 # feature is disabled or building the cards fails.
 async def _attach_rich_cards(
     result: dict[str, Any],
-    queries: list[str],
     *,
     products_task: "asyncio.Task[dict[str, Any]] | None" = None,
 ) -> dict[str, Any]:
@@ -222,19 +219,11 @@ async def _attach_rich_cards(
         if config.enabled:
             from core.cards import RichCardService
 
-            # Detect the language from the first non-empty query so the cards match it.
-            sources = result.get("sources") or []
-            language = ""
-            for query in queries:
-                if isinstance(query, str) and query.strip():
-                    from core.search.query_locales import analyze_query
-                    language = analyze_query(query).language
-                    break
-
             # Build the cards from the result sources and render them as text.
+            sources = result.get("sources") or []
             service = RichCardService()
             started = time.perf_counter()
-            cards = await service.build(sources, config, language=language or "en")
+            cards = await service.build(sources, config)
             cards_text = service.render(cards)
 
             # Log how many cards were produced, of which kinds, and how long it took.
@@ -287,7 +276,7 @@ async def _rewrite_search_args(args: dict[str, Any]) -> dict[str, Any]:
         # Accept a string or a non-empty list of strings; anything else is passed through.
         if not isinstance(args, dict) or "query" not in args:
             return args
-        raw = args["query"]
+        raw = decode_query_list_string(args["query"])
         if isinstance(raw, str):
             queries = [raw]
         elif isinstance(raw, list) and raw and all(isinstance(item, str) for item in raw):
@@ -330,7 +319,7 @@ async def _rewrite_search_args(args: dict[str, Any]) -> dict[str, Any]:
 # Run the ranked web_search pipeline (the model-facing default tool).
 #
 # The model routes query strings through the vertical fields and chooses effort. Recency
-# is parsed from the query, while region and safe-search remain internal routing details.
+# is parsed from the query, while safe-search remains an internal routing detail.
 async def _call_web_search(
     args: dict[str, Any], *, preflight_warnings: list[dict[str, Any]] | None = None,
     instant_mode: bool = False,
@@ -458,7 +447,7 @@ async def _call_web_search(
 
     # Rich cards (config-gated): structured cards for the top results plus the product card for
     # product-like queries. Fail-open on any error.
-    result = await _attach_rich_cards(result, queries, products_task=products_task)
+    result = await _attach_rich_cards(result, products_task=products_task)
 
     # Record the final result in the model IO log.
     write_search_io_event(
@@ -694,7 +683,6 @@ async def _call_image_search(args: dict[str, Any]) -> dict[str, Any]:
         "kind": "image_search",
         "status": "done" if images else "empty",
         "query": payload.get("query") or query,
-        "language": payload.get("language") or "",
         "result_count": len(images),
         "images": images,
     }
@@ -705,7 +693,6 @@ async def _call_image_search(args: dict[str, Any]) -> dict[str, Any]:
     write_search_io_event(
         {"layer": "mcp_adapter", "phase": "image_search.result", "tool_id": "image_search",
          "query": query, "limit": limit, "cached": False,
-         "region": payload.get("region") or "", "language": payload.get("language") or "",
          "elapsed_ms": elapsed_ms, "result_count": len(images),
          "engines": engines_summary,
          "images": [
@@ -715,8 +702,8 @@ async def _call_image_search(args: dict[str, Any]) -> dict[str, Any]:
          ]}
     )
     logger.info(
-        "mcp.image_search.done query=%r status=%s count=%d region=%s took=%.0fms engines=%s",
-        query[:120], ui["status"], len(images), payload.get("region") or "-", elapsed_ms,
+        "mcp.image_search.done query=%r status=%s count=%d took=%.0fms engines=%s",
+        query[:120], ui["status"], len(images), elapsed_ms,
         ", ".join(
             f"{item['engine']}:{item['status']}/{item['http_status'] or '-'}/{item['results']}"
             for item in engines_summary
@@ -744,8 +731,8 @@ async def _call_image_search(args: dict[str, Any]) -> dict[str, Any]:
     )
     if images:
         model_context += (
-            "\n\nTo display these images, include the following service token in your final "
-            "answer on its own line, outside code blocks, inline code, quotes, links, and lists:\n"
+            "\n\nUse the query above and an image ID in a widget image's search_query and result_id fields. "
+            "For a separate gallery, put this token on its own line in the answer:\n"
             f"[[images: {query[:140]}]]"
         )
 

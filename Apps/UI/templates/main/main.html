@@ -180,41 +180,18 @@
 
         <div class="settings-panel">
             <div class="settings-section-content">
-                <div class="setting-group">
-                    <label class="setting-label" for="engineSelector">{% t "settings.engine" %}</label>
-                    <select class="model-selector" id="engineSelector">
+                <div class="setting-group" id="engineSettingsGroup">
+                    <span class="setting-label" id="engineSelectorLabel">{% t "settings.engine" %}</span>
+                    <select class="model-selector" id="engineSelector" aria-labelledby="engineSelectorLabel">
                         {% for engine in engine_options %}
                             <option value="{{ engine.id }}" {% if llm_engine == engine.id %}selected{% endif %}>{{ engine.label }}</option>
                         {% endfor %}
                     </select>
                 </div>
-                <div class="setting-group" id="engineAddressGroup">
-                    <label class="setting-label" for="engineAddressInput">
-                        {% t "settings.address" %}
-                        <span class="setting-value" id="engineAddressStatus">{% t "settings.saved" %}</span>
-                    </label>
-                    <input class="setting-input" id="engineAddressInput" type="text" value="{{ runtime_settings.active_url|default:'' }}" placeholder="{% t "settings.engineAddressPlaceholder" %}">
-                    <p class="setting-note" id="engineAddressHint">{% t "settings.engineAddressHint" %}</p>
-                </div>
-                <div class="setting-group" id="engineApiKeyGroup">
-                    <label class="setting-label" for="engineApiKeyEnabled">
-                        {% t "settings.apiKey" %}
-                        <span class="setting-value" id="engineApiKeyStatus">{% t "settings.off" %}</span>
-                    </label>
-                    <label class="setting-switch-row" id="engineApiKeyToggleRow" for="engineApiKeyEnabled">
-                        <span class="setting-switch-text">{% t "settings.useSavedKey" %}</span>
-                        <span class="setting-switch-control">
-                            <input class="setting-switch-input" id="engineApiKeyEnabled" type="checkbox" {% if runtime_settings.active_has_api_key %}checked{% endif %}>
-                            <span class="setting-switch-slider" aria-hidden="true"></span>
-                        </span>
-                    </label>
-                    <input class="setting-input" id="engineApiKeyInput" type="password" placeholder="{% t "settings.pasteApiKey" %}" autocomplete="off">
-                    <p class="setting-note" id="engineApiKeyHint">{% t "settings.apiKeyHint" %}</p>
-                </div>
-                <div class="setting-group">
-                    <label class="setting-label" for="modelSelector">{% t "settings.model" %}</label>
+                <div class="setting-group" id="modelSettingsGroup">
+                    <span class="setting-label" id="modelSelectorLabel">{% t "settings.model" %}</span>
                     <div class="model-selector-wrap">
-                        <select class="model-selector" id="modelSelector">
+                        <select class="model-selector" id="modelSelector" aria-labelledby="modelSelectorLabel">
                             {% if models %}
                                 {% for model in models %}
                                     <option value="{{ model }}">{{ model }}</option>
@@ -224,20 +201,13 @@
                             {% endif %}
                         </select>
                     </div>
-                    <div class="ollama-models-hint" id="ollamaModelsHint" hidden>
-                        <p>{% t "settings.ollamaModelsDownloadHint" %}</p>
-                        <p>{% t "settings.ollamaModelsPathHint" %}</p>
-                    </div>
-                </div>
-                <div class="setting-group" id="ollamaPresetGroup" style="display:none;">
-                    <label class="setting-label" for="ollamaPresetSelector">{% t "settings.preset" %}</label>
-                    <select class="model-selector" id="ollamaPresetSelector">
-                        <option value="">{% t "settings.default" %}</option>
-                    </select>
                     <div class="preset-actions">
-                        <button class="preset-action-btn" id="ollamaPresetCreateBtn" type="button">{% t "settings.presetNew" %}</button>
-                        <button class="preset-action-btn" id="ollamaPresetRenameBtn" type="button">{% t "settings.presetRename" %}</button>
-                        <button class="preset-action-btn preset-action-btn-danger" id="ollamaPresetDeleteBtn" type="button">{% t "settings.presetDelete" %}</button>
+                        <button class="preset-action-btn" id="modelMetadataBtn" type="button" style="display:none;">
+                            {% t "modelMetadata.title" %}
+                        </button>
+                    </div>
+                    <div class="settings-notice model-metadata-notice" id="modelMetadataNotice" role="status" style="display:none;">
+                        {% t "modelMetadata.missingNotice" %}
                     </div>
                 </div>
             </div>
@@ -373,7 +343,48 @@
 {% endblock %}
 
 {% block extra_js %}
+<template id="modelSettingsFieldsTemplate">
+    <div class="setting-group" id="engineAddressGroup">
+        <span class="setting-label" id="engineAddressLabel">
+            {% t "settings.address" %}
+            <span class="setting-value" id="engineAddressStatus">{% t "settings.saved" %}</span>
+        </span>
+        <input class="setting-input" id="engineAddressInput" type="text" aria-labelledby="engineAddressLabel" placeholder="{% t "settings.engineAddressPlaceholder" %}">
+        <p class="setting-note" id="engineAddressHint">{% t "settings.engineAddressHint" %}</p>
+    </div>
+    <div class="setting-group" id="engineApiKeyGroup">
+        <span class="setting-label" id="engineApiKeyLabel">
+            {% t "settings.apiKey" %}
+            <span class="setting-value" id="engineApiKeyStatus">{% t "settings.off" %}</span>
+        </span>
+        <div class="setting-switch-row" id="engineApiKeyToggleRow">
+            <span class="setting-switch-text" id="engineApiKeyToggleText">{% t "settings.useSavedKey" %}</span>
+            <span class="setting-switch-control">
+                <input class="setting-switch-input" id="engineApiKeyEnabled" type="checkbox" aria-labelledby="engineApiKeyToggleText">
+                <span class="setting-switch-slider" aria-hidden="true"></span>
+            </span>
+        </div>
+        <input class="setting-input" id="engineApiKeyInput" type="password" aria-labelledby="engineApiKeyLabel" placeholder="{% t "settings.pasteApiKey" %}" autocomplete="off">
+        <p class="setting-note" id="engineApiKeyHint">{% t "settings.apiKeyHint" %}</p>
+    </div>
+    <div class="ollama-models-hint" id="ollamaModelsHint">
+        <p>{% t "settings.ollamaModelsDownloadHint" %}</p>
+        <p>{% t "settings.ollamaModelsPathHint" %}</p>
+    </div>
+    <div class="setting-group" id="ollamaPresetGroup">
+        <span class="setting-label" id="ollamaPresetLabel">{% t "settings.preset" %}</span>
+        <select class="model-selector" id="ollamaPresetSelector" aria-labelledby="ollamaPresetLabel">
+            <option value="">{% t "settings.default" %}</option>
+        </select>
+        <div class="preset-actions">
+            <button class="preset-action-btn" id="ollamaPresetCreateBtn" type="button">{% t "settings.presetNew" %}</button>
+            <button class="preset-action-btn" id="ollamaPresetRenameBtn" type="button">{% t "settings.presetRename" %}</button>
+            <button class="preset-action-btn preset-action-btn-danger" id="ollamaPresetDeleteBtn" type="button">{% t "settings.presetDelete" %}</button>
+        </div>
+    </div>
+</template>
 {# Boot payloads for the main chat client. #}
+{{ chat_composer_preferences|json_script:"chatComposerPreferencesData" }}
 {{ runtime_settings|json_script:"runtimeSettingsData" }}
 {{ engine_options|json_script:"engineOptionsData" }}
 <script type="module" src="{% static 'js/main/main.js' %}"></script>

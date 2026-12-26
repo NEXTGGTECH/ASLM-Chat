@@ -15,7 +15,8 @@ import {
 } from './citations-ui.js';
 import { bindCitationPreviewCards } from './citation-preview-ui.js';
 import { messageDialog } from './dialogs.js';
-import { isWidgetTool, mountWidget, widgetFromSegment, widgetSummary } from './generative-ui.js';
+import { collectWidgets, mountWidget, widgetFromSegment, widgetImageQueries } from '../generative_ui/generative-ui.js';
+import { WIDGET_PREVIEW_COLORS } from '../generative_ui/widget-preview-theme.js';
 import { intlLocaleTag, t } from '../main/i18n.js';
 
 // marked's default GFM `del` allows single-tilde pairs (~x~), which breaks ~ for "approximately".
@@ -32,11 +33,6 @@ export function createMessagesUi(context, dependencies) {
   const SEARCH_BATCH_FIRST_CALL_HOLD_MS = 0;
   const SEARCH_BATCH_MULTI_CALL_SETTLE_MS = 0;
   const PRE_TOOL_TEXT_HOLD_MS = 0;
-  const STREAM_TEXT_REVEAL_INITIAL_DELAY_MS = 180;
-  const STREAM_TEXT_REVEAL_CHARACTER_MS = 7;
-  const STREAM_TEXT_REVEAL_FINAL_CHARACTER_MS = 3;
-  const STREAM_TEXT_REVEAL_FRAME_MS = 28;
-  const STREAM_TEXT_REVEAL_TAIL_CHARS = 18;
   const WRITE_PREVIEW_COLLAPSED_LINES = 4;
   const WRITE_PREVIEW_EXPANDED_LINES = 80;
   const EDIT_PREVIEW_COLLAPSED_ROWS = 4;
@@ -260,30 +256,23 @@ export function createMessagesUi(context, dependencies) {
 
   // Find the earliest LaTeX delimiter starting at one cursor position.
   function nextLatexDelimiter(text, fromIndex) {
-    const candidates = [
-      { open: '$$', close: '$$', displayMode: true },
-      { open: '\\[', close: '\\]', displayMode: true },
-      { open: '\\(', close: '\\)', displayMode: false },
-      { open: '$', close: '$', displayMode: false }
-    ];
-    let best = null;
-    candidates.forEach(function findDelimiter(delimiter) {
-      const index = findUnescaped(text, delimiter.open, fromIndex);
-      if (index === -1) {
-        return;
-      }
-      if (delimiter.open === '$') {
-        const before = index > 0 ? text[index - 1] : '';
-        const after = index + 1 < text.length ? text[index + 1] : '';
-        if (/\d/.test(before) || /\s/.test(after || '')) {
-          return;
-        }
-      }
-      if (!best || index < best.index || (index === best.index && delimiter.open.length > best.open.length)) {
-        best = { ...delimiter, index };
-      }
-    });
-    return best;
+    const delimiters = /\$\$|\\\[|\\\(|\$/g;
+    delimiters.lastIndex = fromIndex;
+    let match;
+    while ((match = delimiters.exec(text))) {
+      if (isEscapedAt(text, match.index)) continue;
+      const [open] = match;
+      const close = open === '\\[' ? '\\]' : open === '\\(' ? '\\)' : open;
+      return { open, close, index: match.index, displayMode: open === '$$' || open === '\\[' };
+    }
+    return null;
+  }
+
+  // Keep the dollar sign of a following price or parenthesized formula out of an inline math pair.
+  function isInlineDollarMath(text, open, close, source) {
+    if (/^\s|\s$|[\r\n]/.test(source) || /\d/.test(text[open - 1] || '')
+        || /[\d$]/.test(text[close + 1] || '')) return false;
+    return !(/^\d/.test(source) && /[(\[{]$/.test(source));
   }
 
   // Render one LaTeX fragment with KaTeX when available.
@@ -316,7 +305,7 @@ export function createMessagesUi(context, dependencies) {
     const source = textNode.nodeValue || '';
     const fragment = document.createDocumentFragment();
     let cursor = 0;
-    let replaced = false;
+    let written = 0;
 
     while (cursor < source.length) {
       const delimiter = nextLatexDelimiter(source, cursor);
@@ -325,28 +314,19 @@ export function createMessagesUi(context, dependencies) {
       }
       const contentStart = delimiter.index + delimiter.open.length;
       const closeIndex = findUnescaped(source, delimiter.close, contentStart);
-      if (closeIndex === -1) {
-        break;
-      }
-      const latexSource = source.slice(contentStart, closeIndex).trim();
-      if (!latexSource) {
-        cursor = closeIndex + delimiter.close.length;
+      cursor = contentStart;
+      if (closeIndex === -1) continue;
+      const body = source.slice(contentStart, closeIndex);
+      if (!body.trim() || delimiter.open === '$' && !isInlineDollarMath(source, delimiter.index, closeIndex, body)) {
         continue;
       }
-      if (delimiter.index > cursor) {
-        fragment.appendChild(document.createTextNode(source.slice(cursor, delimiter.index)));
-      }
-      appendLatexHtml(fragment, latexSource, delimiter.displayMode);
-      replaced = true;
-      cursor = closeIndex + delimiter.close.length;
+      fragment.appendChild(document.createTextNode(source.slice(written, delimiter.index)));
+      appendLatexHtml(fragment, body.trim(), delimiter.displayMode);
+      written = cursor = closeIndex + delimiter.close.length;
     }
 
-    if (!replaced) {
-      return;
-    }
-    if (cursor < source.length) {
-      fragment.appendChild(document.createTextNode(source.slice(cursor)));
-    }
+    if (!written) return;
+    fragment.appendChild(document.createTextNode(source.slice(written)));
     textNode.parentNode.replaceChild(fragment, textNode);
   }
 
@@ -1323,8 +1303,12 @@ export function createMessagesUi(context, dependencies) {
 
   // Keep widgets readable in a plain-text copy of either a live or restored answer.
   function copyableTimelineText(segments) {
-    return segments.map(segment => segment?.type === 'text' ? segment.content : widgetSummary(segment))
-      .filter(Boolean).join('\n\n').trim();
+    const { widgets, timeline } = collectWidgets(segments);
+    return withoutWidgetImageGalleries(timeline, widgets).map(segment => {
+      if (segment?.type === 'text') return segment.content;
+      const widget = segment?.type === 'widget' ? widgets.get(segment.id) : null;
+      return widget ? [widget.title, widget.summary].filter(Boolean).join('\n\n') : '';
+    }).filter(Boolean).join('\n\n').trim();
   }
 
   // Thought state helpers.
@@ -1637,6 +1621,22 @@ export function createMessagesUi(context, dependencies) {
     });
   }
 
+  // Keep the images already placed in a widget from opening a second copy of the same search gallery.
+  function withoutWidgetImageGalleries(segments, widgets) {
+    const queries = widgetImageQueries(widgets);
+    if (!queries.size) return segments;
+    const sharesQuery = value => queries.has(String(value || '').trim().replace(/\s+/gu, ' ').toLowerCase());
+    return segments.flatMap(segment => {
+      if (segment?.type === 'text') {
+        const content = String(segment.content || '').replace(IMAGE_TOKEN_RE, (match, query) => sharesQuery(query) ? '' : match);
+        return content.trim() ? [{ ...segment, content }] : [];
+      }
+      if (segment?.type === 'tool' && isImageSearchToolSegment(segment)
+          && sharesQuery(segment.toolUi?.query || segment.structuredContent?.ui?.query)) return [];
+      return [segment];
+    });
+  }
+
   // Resolved rows live briefly in sessionStorage so reopening the same chat
   // does not re-run the search engines; errors are never cached.
   const IMAGE_ROW_CACHE_PREFIX = 'aslm-image-row:';
@@ -1831,12 +1831,30 @@ export function createMessagesUi(context, dependencies) {
       return [];
     }
 
-    return ['web', 'academic', 'shopping', 'onion'].flatMap(function mapRejectedVertical(vertical) {
+    const verticalEntries = ['web', 'academic', 'shopping', 'onion'].flatMap(function mapRejectedVertical(vertical) {
       const parts = [];
       collectRejectedSearchStrings(rejectedArguments[vertical], parts);
       const rejectedQuery = parts.join(' | ').replace(/\s+/g, ' ').trim();
       return rejectedQuery ? [{ query: rejectedQuery, vertical }] : [];
     });
+    if (verticalEntries.length > 0) {
+      return verticalEntries;
+    }
+
+    // Compact and legacy shapes keep the query text at the top level, so recover it from there too
+    // and derive the vertical from its field or routing flags.
+    const parts = [];
+    collectRejectedSearchStrings(rejectedArguments, parts);
+    const rejectedQuery = parts.join(' | ').replace(/\s+/g, ' ').trim();
+    if (!rejectedQuery) {
+      return [];
+    }
+    let vertical = String(rejectedArguments.vertical || '').trim().toLowerCase();
+    if (!['web', 'academic', 'shopping', 'onion'].includes(vertical)) {
+      vertical = rejectedArguments.shopping ? 'shopping'
+        : (rejectedArguments.academic ? 'academic' : (rejectedArguments.onion ? 'onion' : ''));
+    }
+    return [{ query: rejectedQuery, vertical }];
   }
 
   // Recover the model's original query text from a rejected call so the UI can
@@ -1858,7 +1876,7 @@ export function createMessagesUi(context, dependencies) {
     if (!value || typeof value !== 'object') {
       return;
     }
-    ['text', 'query', 'q', 'raw_query', 'item', 'items'].forEach(function collectRejectedKey(key) {
+    ['text', 'query', 'queries', 'q', 'raw_query', 'search_query', 'item', 'items'].forEach(function collectRejectedKey(key) {
       if (Object.prototype.hasOwnProperty.call(value, key)) {
         collectRejectedSearchStrings(value[key], output);
       }
@@ -3006,6 +3024,23 @@ export function createMessagesUi(context, dependencies) {
     return String((file && (file.displayKind || file.display_kind || file.kind)) || '').trim().toLowerCase();
   }
 
+  // Report whether an attachment is a pasted-text artifact.
+  function isPastedAttachment(file) {
+    return !!(file && (file.pasted || attachmentDisplayKind(file) === 'pasted'));
+  }
+
+  // Build a short single-line preview for a pasted-text attachment chip.
+  function pastedAttachmentPreview(text, maxLen = 55) {
+    const compact = String(text || '').trim().replace(/\s+/g, ' ');
+    if (!compact) {
+      return '';
+    }
+    if (compact.length <= maxLen) {
+      return compact;
+    }
+    return `${compact.substring(0, maxLen - 3)}...`;
+  }
+
   // Media attachment rendering.
   function isAudioAttachment(file) {
     const mimeType = attachmentMimeType(file);
@@ -3151,6 +3186,9 @@ export function createMessagesUi(context, dependencies) {
 
   // Infer image, audio, video, or file from metadata.
   function inferredAttachmentDisplayKind(file) {
+    if (isPastedAttachment(file)) {
+      return 'pasted';
+    }
     let displayKind = attachmentDisplayKind(file);
     if (!displayKind || displayKind === 'file') {
       if (isAudioAttachment(file)) {
@@ -3176,7 +3214,29 @@ export function createMessagesUi(context, dependencies) {
   }
 
   // Render one compact chip for a user upload.
-  function renderUserUploadAttachmentChip(file) {
+  function renderUserUploadAttachmentChip(file, options) {
+    const renderOptions = options || {};
+    if (isPastedAttachment(file)) {
+      const filename = t('dialog.pastedName', null, 'Pasted text');
+      const badgeLabel = t('dialog.pastedBadge', null, 'PASTED');
+      const previewText = pastedAttachmentPreview(file && file.textContent);
+      const sizeText = formatByteSize(attachmentSizeBytes(file));
+      const meta = previewText
+        || [t('dialog.pastedTypeLabel', null, 'Pasted'), sizeText].filter(Boolean).join(' / ');
+      const index = Number.isInteger(renderOptions.attachmentIndex) ? renderOptions.attachmentIndex : null;
+      const indexAttr = index !== null ? ` data-attachment-index="${index}"` : '';
+
+      return `
+        <div class="msg-upload-file-chip msg-attachment-card is-pasted"${indexAttr} role="button" tabindex="0">
+          <span class="msg-upload-file-badge" aria-hidden="true">${escHtml(badgeLabel)}</span>
+          <span class="msg-upload-file-main">
+            <span class="msg-upload-file-name">${escHtml(filename)}</span>
+            <span class="msg-upload-file-meta">${escHtml(meta)}</span>
+          </span>
+        </div>
+      `;
+    }
+
     const filename = attachmentFilename(file);
     const badgeLabel = inferredAttachmentDisplayKind(file).toUpperCase();
 
@@ -3297,7 +3357,7 @@ export function createMessagesUi(context, dependencies) {
           </div>
         `;
       }
-      return renderUserUploadAttachmentChip(normalized);
+      return renderUserUploadAttachmentChip(normalized, renderOptions);
     }
     if (isAudioAttachment(normalized)) {
       return renderAudioAttachmentCard(normalized, renderOptions);
@@ -3314,8 +3374,8 @@ export function createMessagesUi(context, dependencies) {
   // Render message attachments.
   function renderMessageAttachments(attachments, options) {
     const cards = (attachments || [])
-      .map(function renderOneAttachment(attachment) {
-        return renderAttachmentCard(attachment, options);
+      .map(function renderOneAttachment(attachment, index) {
+        return renderAttachmentCard(attachment, { ...(options || {}), attachmentIndex: index });
       })
       .filter(function hasCard(card) {
         return !!String(card || '').trim();
@@ -5819,65 +5879,6 @@ export function createMessagesUi(context, dependencies) {
     };
   }
 
-  // Wrap only the freshly revealed text nodes after markdown has been parsed.
-  // This keeps markdown structure intact while giving the advancing edge a
-  // soft gradient instead of flashing a whole new network chunk at once.
-  function decorateStreamingRevealTail(html, tailCharacterCount, revealFrame) {
-    const count = Math.max(0, Math.floor(Number(tailCharacterCount) || 0));
-    if (!count || typeof document === 'undefined') {
-      return html;
-    }
-
-    const template = document.createElement('template');
-    template.innerHTML = String(html || '');
-    const walker = document.createTreeWalker(template.content, 4);
-    const textNodes = [];
-    let node = walker.nextNode();
-    while (node) {
-      if (node.nodeValue && node.nodeValue.trim()) {
-        textNodes.push(node);
-      }
-      node = walker.nextNode();
-    }
-
-    let remaining = count;
-    let processedFromEnd = 0;
-    for (let index = textNodes.length - 1; index >= 0 && remaining > 0; index -= 1) {
-      const textNode = textNodes[index];
-      const value = String(textNode.nodeValue || '');
-      const take = Math.min(remaining, Array.from(value).length);
-      if (!take) {
-        continue;
-      }
-
-      const characters = Array.from(value);
-      const prefix = characters.slice(0, characters.length - take).join('');
-      const tail = characters.slice(characters.length - take).join('');
-      const fragment = document.createDocumentFragment();
-      if (prefix) {
-        fragment.appendChild(document.createTextNode(prefix));
-      }
-      const tailCharacters = Array.from(tail);
-      tailCharacters.forEach(function wrapCleanRevealCharacter(character, characterIndex) {
-        const distanceFromEnd = processedFromEnd + (tailCharacters.length - characterIndex - 1);
-        const gradientProgress = count > 1 ? Math.min(1, distanceFromEnd / (count - 1)) : 1;
-        const startOpacity = 0.28 + (gradientProgress * 0.68);
-        const delayMs = Math.max(0, Math.round((count - distanceFromEnd - 1) * 2));
-        const span = document.createElement('span');
-        span.className = `msg-stream-reveal-tail msg-stream-reveal-tail--${Number(revealFrame) % 2 === 0 ? 'even' : 'odd'}`;
-        span.style.setProperty('--stream-reveal-start-opacity', startOpacity.toFixed(2));
-        span.style.setProperty('--stream-reveal-delay', `${delayMs}ms`);
-        span.textContent = character;
-        fragment.appendChild(span);
-      });
-      textNode.parentNode.replaceChild(fragment, textNode);
-      processedFromEnd += take;
-      remaining -= take;
-    }
-
-    return template.innerHTML;
-  }
-
   // Return a stable identity key for an element so the morpher can match it
   // across re-renders without destroying the DOM node.
   function getElementMorphKey(el) {
@@ -6116,12 +6117,30 @@ export function createMessagesUi(context, dependencies) {
     hydrateSharedImageCards($stream);
     if (widgets.size) {
       const messageKey = $stream.closest('.msg').attr('data-message-id');
-      const resetLabel = t('messages.widgetReset', {}, 'Reset parameters');
+      const options = {
+        resetLabel: t('messages.widgetReset', {}, 'Reset parameters'),
+        expandLabel: t('messages.more', {}, 'More'),
+        collapseLabel: t('messages.hide', {}, 'Hide'),
+        previewHead: codePreviewDocumentHead,
+        previewTheme: () => codePreviewTheme(true),
+        translate: (key, fallback) => t(`messages.widget.${key}`, {}, fallback),
+        highlight: highlightCode,
+        copy: copyText,
+        onDraft(prompt) {
+          const input = dom.$chatInput;
+          const element = input[0];
+          if (!element || element.disabled || element.readOnly) return false;
+          const current = String(input.val() || '');
+          input.val(current.trim() ? `${current}\n\n${prompt}` : prompt).trigger('input').trigger('focus');
+          element.setSelectionRange(element.value.length, element.value.length);
+          return true;
+        }
+      };
       streamEl.querySelectorAll('.msg-widget[data-widget-id]').forEach(host => {
         const widget = widgets.get(host.dataset.widgetId);
-        if (widget && !host.firstChild) {
+        if (widget) {
           try {
-            mountWidget(host, widget, messageKey, resetLabel);
+            mountWidget(host, widget, messageKey, options);
           } catch (_error) {
             // An unreadable widget falls back to its text without interrupting the rest of the answer.
             host.textContent = `${widget.title}\n${widget.summary}`;
@@ -6369,15 +6388,8 @@ export function createMessagesUi(context, dependencies) {
     }
 
     // Keep visual results in the visible timeline instead of grouping them into the reasoning drawer.
-    const widgets = new Map();
-    let renderSegments = (Array.isArray(segments) ? segments : []).flatMap(segment => {
-      const widget = widgetFromSegment(segment);
-      if (widget && !widgets.has(widget.id)) {
-        widgets.set(widget.id, widget);
-        return [{ type: 'widget', id: widget.id }];
-      }
-      return widget || isWidgetTool(segment) ? [] : [segment];
-    });
+    const { widgets, timeline } = collectWidgets(Array.isArray(segments) ? segments : []);
+    let renderSegments = withoutWidgetImageGalleries(timeline, widgets);
     const sharedFiles = collectSharedFiles(renderSegments);
     if (renderOptions.trustThoughtSegments === false) {
       renderSegments = renderSegments.filter(function removeUntrustedThought(segment) {
@@ -6469,19 +6481,14 @@ export function createMessagesUi(context, dependencies) {
 
     function pushTextSegmentBlock(segment, segmentIndex) {
       const liveClass = renderOptions.streaming === true ? ' is-live' : '';
-      const revealTailChars = Number(segment && segment.streamRevealTailChars) || 0;
-      const revealingClass = revealTailChars > 0 ? ' is-revealing' : '';
       const renderedText = useMarkdown
         ? renderMarkdownSegment(segment.content, citationRegistry, sharedFiles.files)
         : renderPlainTextSegment(segment.content);
-      const visibleText = revealTailChars > 0
-        ? decorateStreamingRevealTail(renderedText, revealTailChars, segment.streamRevealFrame)
-        : renderedText;
       pushBlock(
         `text-${segmentIndex}`,
         `
-        <div class="msg-stream-text${liveClass}${revealingClass}">
-          <div class="markdown-body${useMarkdown ? '' : ' is-streaming'}">${visibleText}</div>
+        <div class="msg-stream-text${liveClass}">
+          <div class="markdown-body${useMarkdown ? '' : ' is-streaming'}">${renderedText}</div>
         </div>
       `
       );
@@ -6968,268 +6975,13 @@ export function createMessagesUi(context, dependencies) {
     return true;
   }
 
-  // Return the text segments that belong to the streamed reasoning/tool
-  // sequence. Text before the first activity is ordinary answer text and must
-  // not suddenly become buffered if a reasoning marker appears later.
-  function streamingRevealTextKeys($msgRow, segments) {
-    const keys = new Set();
-    let sawReasoningActivity = !!$msgRow.data('sawReasoning');
-    (Array.isArray(segments) ? segments : []).forEach(function collectRevealKey(segment, index) {
-      if (!segment) {
-        return;
-      }
-      if (
-        segment.type === 'thought'
-        || segment.type === 'tool_pending'
-        || (segment.type === 'tool' && !isIgnoredReasoningActivity(segment))
-      ) {
-        sawReasoningActivity = true;
-        return;
-      }
-      if (sawReasoningActivity && segment.type === 'text') {
-        keys.add(`text-${index}`);
-      }
-    });
-    return keys;
-  }
-
-  // Advance all buffered text cursors. The normal cadence is a little faster
-  // than the Thought-label preview; final catch-up is bounded so actions do not
-  // remain in a streaming state after the network response has closed.
-  function advanceStreamingTextRevealState(revealState, now) {
-    let pending = false;
-    revealState.entries.forEach(function advanceEntry(entry) {
-      const targetCharacters = Array.from(entry.target || '');
-      const lag = Math.max(0, targetCharacters.length - entry.visibleLength);
-      entry.revealedNow = 0;
-      if (!lag) {
-        entry.lastAdvancedAt = now;
-        return;
-      }
-
-      if (now < entry.readyAt) {
-        pending = true;
-        return;
-      }
-
-      const interval = revealState.finalizing
-        ? STREAM_TEXT_REVEAL_FINAL_CHARACTER_MS
-        : STREAM_TEXT_REVEAL_CHARACTER_MS;
-      const elapsedFrom = Math.max(entry.lastAdvancedAt || entry.readyAt, entry.readyAt);
-      const elapsed = Math.max(0, now - elapsedFrom);
-      entry.credit = (entry.credit || 0) + (elapsed / interval);
-      let revealCount = Math.floor(entry.credit);
-      if (revealState.finalizing) {
-        revealCount = Math.max(revealCount, Math.ceil(lag / 10));
-      }
-      revealCount = Math.min(lag, revealCount);
-      entry.lastAdvancedAt = now;
-      if (!revealCount) {
-        pending = true;
-        return;
-      }
-
-      entry.credit = Math.max(0, entry.credit - revealCount);
-      entry.visibleLength += revealCount;
-      entry.revealedNow = revealCount;
-      entry.revealFrame = (entry.revealFrame || 0) + 1;
-      if (entry.visibleLength < targetCharacters.length) {
-        pending = true;
-      }
-    });
-    return pending || Array.from(revealState.entries.values()).some(function hasRemainingText(entry) {
-      return entry.visibleLength < Array.from(entry.target || '').length;
-    });
-  }
-
-  // Build one display snapshot while retaining the complete segment list for
-  // layout. Empty buffered text blocks already occupy their correct ordering,
-  // allowing the reasoning toggle to move before the first character appears.
-  function streamingTextRevealSnapshot(revealState) {
-    return revealState.segments.map(function revealSegment(segment, index) {
-      if (!segment || segment.type !== 'text') {
-        return segment;
-      }
-      const entry = revealState.entries.get(`text-${index}`);
-      if (!entry) {
-        return segment;
-      }
-      const characters = Array.from(entry.target || '');
-      return {
-        ...segment,
-        content: characters.slice(0, entry.visibleLength).join(''),
-        streamRevealTailChars: Math.min(STREAM_TEXT_REVEAL_TAIL_CHARS, entry.revealedNow || 0),
-        streamRevealFrame: entry.revealFrame || 0
-      };
-    });
-  }
-
-  function clearStreamingTextReveal($msgRow) {
-    const revealState = $msgRow.data('streamingTextRevealState');
-    if (revealState && revealState.timer) {
-      window.clearTimeout(revealState.timer);
-    }
-    $msgRow.removeData('streamingTextRevealState');
-  }
-
-  function renderMessageHtmlNow($msgRow, rawText, parsed) {
-    clearStreamingTextReveal($msgRow);
-    const safeParsed = parsed || parseMessageTimeline(rawText);
-    renderActivityTimeline($msgRow, safeParsed.segments, { rawText });
-    $msgRow.find('.msg-bubble').attr('data-raw', rawText).attr('data-copy', safeParsed.visibleText);
-  }
-
-  // Paint the next buffered frame without waiting for another network chunk.
-  function scheduleStreamingTextRevealFrame($msgRow) {
-    const revealState = $msgRow.data('streamingTextRevealState');
-    if (!revealState || revealState.timer) {
-      return;
-    }
-    const hasPendingText = Array.from(revealState.entries.values()).some(function hasPendingEntry(entry) {
-      return entry.visibleLength < Array.from(entry.target || '').length;
-    });
-    if (!hasPendingText) {
-      return;
-    }
-
-    revealState.timer = window.setTimeout(function renderStreamingTextRevealFrame() {
-      const currentState = $msgRow.data('streamingTextRevealState');
-      if (!currentState || currentState !== revealState) {
-        return;
-      }
-      currentState.timer = null;
-      if (!$msgRow[0] || (typeof document !== 'undefined' && !document.documentElement.contains($msgRow[0]))) {
-        clearStreamingTextReveal($msgRow);
-        return;
-      }
-
-      const messagesArea = dom.$messagesArea && dom.$messagesArea[0];
-      const shouldFollowReveal = !!messagesArea
-        && messagesArea.scrollHeight - messagesArea.clientHeight <= messagesArea.scrollTop + 50;
-      const pending = advanceStreamingTextRevealState(currentState, Date.now());
-      renderActivityTimeline($msgRow, streamingTextRevealSnapshot(currentState), {
-        rawText: currentState.rawText,
-        streaming: true
-      });
-      $msgRow.find('.msg-bubble')
-        .attr('data-raw', currentState.rawText)
-        .attr('data-copy', currentState.visibleText);
-      if (shouldFollowReveal) {
-        scrollBottom();
-      }
-
-      if (!pending && currentState.finalizing) {
-        renderMessageHtmlNow(
-          $msgRow,
-          currentState.rawText,
-          { segments: currentState.segments, visibleText: currentState.visibleText }
-        );
-        return;
-      }
-      scheduleStreamingTextRevealFrame($msgRow);
-    }, STREAM_TEXT_REVEAL_FRAME_MS);
-  }
-
-  // Update targets from the latest parse and return the currently revealed
-  // segment snapshot. Structural tool changes are applied immediately.
-  function bufferStreamingTextSegments($msgRow, parsed, rawText, finalizing) {
-    const reduceMotion = typeof window !== 'undefined'
-      && typeof window.matchMedia === 'function'
-      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduceMotion) {
-      clearStreamingTextReveal($msgRow);
-      return null;
-    }
-    const revealKeys = streamingRevealTextKeys($msgRow, parsed.segments);
-    let revealState = $msgRow.data('streamingTextRevealState');
-    if (!revealState && !revealKeys.size) {
-      return null;
-    }
-    if (!revealState) {
-      revealState = {
-        entries: new Map(),
-        segments: [],
-        rawText: '',
-        visibleText: '',
-        finalizing: false,
-        timer: null
-      };
-      $msgRow.data('streamingTextRevealState', revealState);
-    }
-
-    const now = Date.now();
-    const activeKeys = new Set();
-    parsed.segments.forEach(function updateRevealTarget(segment, index) {
-      const key = `text-${index}`;
-      if (!segment || segment.type !== 'text' || !revealKeys.has(key)) {
-        return;
-      }
-      activeKeys.add(key);
-      const target = String(segment.content || '');
-      const targetLength = Array.from(target).length;
-      let entry = revealState.entries.get(key);
-      if (!entry) {
-        entry = {
-          target,
-          visibleLength: 0,
-          revealedNow: 0,
-          readyAt: now + STREAM_TEXT_REVEAL_INITIAL_DELAY_MS,
-          lastAdvancedAt: now + STREAM_TEXT_REVEAL_INITIAL_DELAY_MS,
-          credit: 0,
-          revealFrame: 0
-        };
-        revealState.entries.set(key, entry);
-        return;
-      }
-
-      const oldTarget = String(entry.target || '');
-      if (!target.startsWith(oldTarget)) {
-        entry.visibleLength = Math.min(entry.visibleLength, targetLength);
-      }
-      entry.target = target;
-      entry.visibleLength = Math.min(entry.visibleLength, targetLength);
-      entry.revealedNow = 0;
-    });
-    Array.from(revealState.entries.keys()).forEach(function removeStaleEntry(key) {
-      if (!activeKeys.has(key)) {
-        revealState.entries.delete(key);
-      }
-    });
-
-    revealState.segments = parsed.segments;
-    revealState.rawText = rawText;
-    revealState.visibleText = parsed.visibleText;
-    revealState.finalizing = revealState.finalizing || finalizing === true;
-    advanceStreamingTextRevealState(revealState, now);
-    scheduleStreamingTextRevealFrame($msgRow);
-    return streamingTextRevealSnapshot(revealState);
-  }
-
   // Parse and render one assistant transcript string.
   function renderMessageHtml($msgRow, rawText) {
     clearSearchBatchHold($msgRow);
     clearPreToolTextHold($msgRow);
     const parsed = parseMessageTimeline(rawText);
-    const revealState = $msgRow.data('streamingTextRevealState');
-    if (revealState) {
-      const displaySegments = bufferStreamingTextSegments($msgRow, parsed, rawText, true);
-      const activeRevealState = $msgRow.data('streamingTextRevealState');
-      if (!activeRevealState) {
-        renderMessageHtmlNow($msgRow, rawText, parsed);
-        return;
-      }
-      const hasPendingText = Array.from(activeRevealState.entries.values()).some(function hasPendingEntry(entry) {
-        return entry.visibleLength < Array.from(entry.target || '').length;
-      });
-      if (!hasPendingText) {
-        renderMessageHtmlNow($msgRow, rawText, parsed);
-        return;
-      }
-      renderActivityTimeline($msgRow, displaySegments || parsed.segments, { rawText, streaming: true });
-      $msgRow.find('.msg-bubble').attr('data-raw', rawText).attr('data-copy', parsed.visibleText);
-      return;
-    }
-    renderMessageHtmlNow($msgRow, rawText, parsed);
+    renderActivityTimeline($msgRow, parsed.segments, { rawText });
+    $msgRow.find('.msg-bubble').attr('data-raw', rawText).attr('data-copy', parsed.visibleText);
   }
 
   // Parse and render one assistant transcript during active streaming.
@@ -7242,11 +6994,11 @@ export function createMessagesUi(context, dependencies) {
     const parsed = parseMessageTimeline(renderRawText);
     const hasPendingToolPayload = hasOpenTool || hasPartialToolMarker;
 
+    // Pending tool payloads render raw text so partial JSON stays readable.
     if (hasPendingToolPayload) {
       clearSearchBatchHold($msgRow);
       clearPreToolTextHold($msgRow);
-      const displaySegments = bufferStreamingTextSegments($msgRow, parsed, renderRawText, false);
-      renderActivityTimeline($msgRow, displaySegments || parsed.segments, {
+      renderActivityTimeline($msgRow, parsed.segments, {
         markdown: false,
         pendingTool: true,
         rawText: renderRawText,
@@ -7268,8 +7020,7 @@ export function createMessagesUi(context, dependencies) {
       return;
     }
 
-    const displaySegments = bufferStreamingTextSegments($msgRow, parsed, renderRawText, false);
-    renderActivityTimeline($msgRow, displaySegments || parsed.segments, { rawText: renderRawText, streaming: true });
+    renderActivityTimeline($msgRow, parsed.segments, { rawText: renderRawText, streaming: true });
     $msgRow.find('.msg-bubble').attr('data-raw', rawText).attr('data-copy', parsed.visibleText);
   }
 
@@ -7776,7 +7527,6 @@ export function createMessagesUi(context, dependencies) {
     const segments = normalizeTrailingSharedFileShorthandSegments(message.activity_segments || []);
     clearSearchBatchHold($row);
     clearPreToolTextHold($row);
-    clearStreamingTextReveal($row);
     $row.find('.msg-generation-error, .msg-generation-status').remove();
     updateAssistantHeader($row, message);
 
@@ -7821,8 +7571,9 @@ export function createMessagesUi(context, dependencies) {
 
 
   // Clipboard helpers.
-  // Copy text using the legacy textarea fallback.
-  function fallbackCopy(text, onSuccess) {
+  // Copy using a temporary selection and return focus to the control that requested it.
+  function fallbackCopy(text) {
+    const active = document.activeElement;
     const textarea = document.createElement('textarea');
     textarea.value = text;
     textarea.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0';
@@ -7831,14 +7582,26 @@ export function createMessagesUi(context, dependencies) {
     textarea.select();
 
     try {
-      if (document.execCommand('copy')) {
-        onSuccess && onSuccess();
+      return document.execCommand('copy');
+    } catch (_error) {
+      return false;
+    } finally {
+      textarea.remove();
+      active?.focus?.({ preventScroll: true });
+    }
+  }
+
+  // Use one clipboard implementation for the conversation and isolated widget actions.
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
       }
     } catch (_error) {
-      // Ignore legacy clipboard errors.
+      // Embedded browsers can deny the Clipboard API while permitting a user-initiated selection copy.
     }
-
-    document.body.removeChild(textarea);
+    return fallbackCopy(text);
   }
 
   // Copy the visible message content to the clipboard.
@@ -7868,14 +7631,9 @@ export function createMessagesUi(context, dependencies) {
       }, 1200);
     }
 
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(onCopied).catch(function fallback() {
-        fallbackCopy(text, onCopied);
-      });
-      return;
-    }
-
-    fallbackCopy(text, onCopied);
+    void copyText(text).then(copied => {
+      if (copied) onCopied();
+    });
   }
 
   // Clipboard and reasoning drawer.
@@ -7896,17 +7654,12 @@ export function createMessagesUi(context, dependencies) {
       }, 1200);
     }
 
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(onCopied).catch(function fallback() {
-        fallbackCopy(text, onCopied);
-      });
-      return;
-    }
-
-    fallbackCopy(text, onCopied);
+    void copyText(text).then(copied => {
+      if (copied) onCopied();
+    });
   }
   // Keep host theme colors in an otherwise origin-isolated preview document.
-  function codePreviewTheme() {
+  function codePreviewTheme(widget = false) {
     const styles = window.getComputedStyle(document.documentElement);
     const colorScheme = String(styles.colorScheme || '').includes('light') ? 'light' : 'dark';
     const probe = document.createElement('span');
@@ -7922,18 +7675,22 @@ export function createMessagesUi(context, dependencies) {
       return value && (!window.CSS || !CSS.supports || CSS.supports('color', value)) ? value : fallback;
     }
 
-    const theme = {
-      scheme: colorScheme,
-      background: color('--surface-primary', colorScheme === 'light' ? '#ffffff' : '#161616'),
-      surface: color('--surface-secondary', colorScheme === 'light' ? '#f5f5f5' : '#222222'),
-      text: color('--c-text', colorScheme === 'light' ? '#171717' : '#f1f1f1'),
-      muted: color('--c-text-muted', colorScheme === 'light' ? '#666666' : '#a7a7a7'),
-      border: color('--c-border', colorScheme === 'light' ? '#dddddd' : '#3a3a3a'),
-      accent: color('--c-primary', '#6f7cff')
+    const palette = {
+      '--preview-bg': color('--surface-primary', colorScheme === 'light' ? '#ffffff' : '#161616'),
+      '--preview-surface': color('--surface-secondary', colorScheme === 'light' ? '#f5f5f5' : '#222222'),
+      '--preview-text': color('--c-text', colorScheme === 'light' ? '#171717' : '#f1f1f1'),
+      '--preview-muted': color('--c-text-muted', colorScheme === 'light' ? '#666666' : '#a7a7a7'),
+      '--preview-border': color('--c-border', colorScheme === 'light' ? '#dddddd' : '#3a3a3a'),
+      '--preview-accent': color('--c-primary', '#6f7cff'),
     };
+    if (widget) {
+      for (const [name, variable] of Object.entries(WIDGET_PREVIEW_COLORS)) {
+        palette[`--preview-${name}`] = color(variable, palette['--preview-accent']);
+      }
+    }
 
     probe.remove();
-    return theme;
+    return { scheme: colorScheme, colors: palette };
   }
 
   // Escape source that is embedded inside one generated script element.
@@ -7947,13 +7704,16 @@ export function createMessagesUi(context, dependencies) {
   }
 
   // Build a strict CSP and adaptive base style for an isolated web preview.
-  function codePreviewDocumentHead() {
-    const theme = codePreviewTheme();
+  function codePreviewDocumentHead(embedPreview = false, widget = false, previewImages = []) {
+    const theme = codePreviewTheme(widget);
+    const frameSource = embedPreview ? 'about:' : "'none'";
+    const imageSources = ['data:', 'blob:', ...previewImages].join(' ');
+    const palette = Object.entries(theme.colors).map(([name, value]) => `${name}: ${value};`).join(' ');
     return `
-      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'; navigate-to 'none'">
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src ${imageSources}; media-src data: blob:; font-src data:; connect-src 'none'; object-src 'none'; frame-src ${frameSource}; worker-src 'none'; base-uri 'none'; form-action 'none'">
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <style>
-        :root { color-scheme: ${theme.scheme}; --preview-bg: ${theme.background}; --preview-surface: ${theme.surface}; --preview-text: ${theme.text}; --preview-muted: ${theme.muted}; --preview-border: ${theme.border}; --preview-accent: ${theme.accent}; }
+        :root { color-scheme: ${theme.scheme}; ${palette} }
         html { min-height: 100%; background: var(--preview-bg); color: var(--preview-text); font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
         body { min-height: 100%; margin: 0; padding: 24px; box-sizing: border-box; }
         *, *::before, *::after { box-sizing: border-box; }

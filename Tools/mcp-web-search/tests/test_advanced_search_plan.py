@@ -165,6 +165,28 @@ def test_compact_search_compiles_and_round_trips(monkeypatch, vertical):
     assert prepare_search_arguments(prepared["arguments"])["arguments"] == prepared["arguments"]
 
 
+# Verify that model-supplied vertical values aliased away from the enum names (papers, shop,
+# General, darknet) compile onto the intended vertical, with onion only while Tor is enabled.
+@pytest.mark.parametrize("value, expected", [
+    ("papers", "academic"),
+    ("shop", "shopping"),
+    ("General", "web"),
+    ("darknet", "onion"),
+])
+def test_compact_search_normalizes_vertical_value_aliases(monkeypatch, value, expected):
+    monkeypatch.setattr(config_module, "load_search_config", lambda: _config(tor=expected == "onion"))
+    prepared = prepare_search_arguments({"query": "openstef wind forecasting model", "vertical": value})
+    assert prepared["ok"] is True
+    assert prepared["search_request"]["queries"][0]["vertical"] == expected
+
+
+# Verify that an unknown vertical value stays unguessed and the call is rejected.
+def test_compact_search_rejects_unknown_vertical_value(monkeypatch):
+    monkeypatch.setattr(config_module, "load_search_config", lambda: _config())
+    prepared = prepare_search_arguments({"query": "openstef model", "vertical": "invented"})
+    assert prepared["ok"] is False
+
+
 # Verify that invalid compact arguments (empty or oversized query, unknown or gated vertical or
 # effort, non-string description, ambiguous extra field) are rejected with an empty error result
 # before any search is executed.
@@ -512,3 +534,39 @@ def test_compact_search_executes_through_the_server_plan_pipeline(monkeypatch):
     assert len(captured) == 1
     assert [query["vertical"] for query in captured[0]["queries"]] == ["academic", "academic", "academic"]
     assert captured[0]["effort"] == "medium"
+
+
+# Verify that a JSON-encoded query array string is decoded into separate queries in the compact,
+# full plan and instant shapes, while a literal bracketed query stays one query.
+def test_json_encoded_query_array_string_is_decoded(monkeypatch):
+    monkeypatch.setattr(config_module, "load_search_config", lambda: _config())
+
+    compact = prepare_search_arguments({
+        "query": '["first query", "second query"]',
+        "vertical": "web",
+    })
+    assert compact["ok"] is True
+    assert [query["compiled_query"] for query in compact["search_request"]["queries"]] == [
+        "first query", "second query",
+    ]
+    assert compact["arguments"]["query"] == ["first query", "second query"]
+
+    full = prepare_search_arguments({
+        "call_description": "Check sources",
+        "web": '["alpha query", "beta query"]',
+        "effort": "medium",
+    })
+    assert full["ok"] is True
+    assert full["arguments"]["web"] == ["alpha query", "beta query"]
+
+    instant = prepare_search_arguments(
+        {"query": '["alpha query", "beta query"]', "description": "Check sources"},
+        instant_mode=True,
+    )
+    assert instant["ok"] is True
+    assert len(instant["search_request"]["queries"]) == 2
+
+    literal = prepare_search_arguments({"query": "[AlSi10Mg] porosity"})
+    assert literal["ok"] is True
+    assert len(literal["search_request"]["queries"]) == 1
+    assert literal["search_request"]["queries"][0]["compiled_query"] == "[AlSi10Mg] porosity"

@@ -16,8 +16,9 @@ from pydantic import ValidationError
 from API import mcp as tool_registry
 from API.generation_cancellation import CancellationSignal
 from API.generation_metrics import GenerationMetrics, InferenceRound
+from Services import ollama_inventory
 from Settings import settings
-from Tools.generative_ui import SERVER_ID as WIDGET_SERVER_ID
+from Tools.generative_ui.server import SERVER_ID as WIDGET_SERVER_ID
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,9 @@ OLLAMA_TOP_LEVEL_CHAT_KEYS = {"format", "keep_alive", "logprobs", "top_logprobs"
 
 # ASLM Chat preset option translated into native Ollama options at dispatch.
 CPU_ONLY_OPTION = "load_only_on_cpu"
+
+# Thinking level strings accepted by the Ollama think parameter.
+OLLAMA_THINK_LEVELS = {"low", "medium", "high"}
 
 # ASLM-Chat request keys that only drive the adapter and must never be forwarded to client.chat.
 OLLAMA_INTERNAL_CHAT_KEYS = {
@@ -74,11 +78,6 @@ OLLAMA_UNSUPPORTED_OPTION_KEYS = {
 # Default cap on tool-calling rounds per generation; the tool context may override it.
 MAX_TOOL_ROUNDS = 100
 
-# Readiness retry for SDK calls while the managed runtime is still warming up: attempt count and
-# the base delay in seconds, which is multiplied by the attempt number.
-RUNTIME_REQUEST_ATTEMPTS = 4
-RUNTIME_RETRY_DELAY_SECONDS = 0.5
-
 # Sets of dropped option names that were already reported, so each set is logged only once; the lock
 # guards the registry across request threads.
 _unsupported_options_lock = threading.Lock()
@@ -102,14 +101,14 @@ def _get_ollama_service_module():
         return None
 
 
-# Start the managed Ollama runtime (through the Ollama service module) so it is running before requests.
+# Wait for the dedicated Ollama runtime before requests that require it.
 def prepare_runtime(engine: str | None = None) -> None:
     ollama_service = _get_ollama_service_module()
     if ollama_service is not None:
-        ollama_service.start_ollama(engine=engine)
+        ollama_service.wait_for_ollama(engine=engine)
 
 
-# Stop the managed Ollama runtime when the engine is deselected.
+# Stop the Ollama runtime when the engine is disabled.
 def cleanup_runtime() -> None:
     ollama_service = _get_ollama_service_module()
     if ollama_service is not None:
@@ -179,47 +178,16 @@ def get_client() -> ollama.Client:
     return ollama.Client(host=_runtime_address(), trust_env=False)
 
 
-# Run one Ollama SDK call and retry it a few times with a growing delay, giving the managed runtime
-# time to answer while it warms up. The last error is raised once the attempts are exhausted.
-def _call_with_runtime_retry(operation: Any, description: str) -> Any:
-    last_error: Exception | None = None
-    for attempt in range(1, RUNTIME_REQUEST_ATTEMPTS + 1):
-        try:
-            return operation()
-        except Exception as exc:
-            last_error = exc
-            if attempt >= RUNTIME_REQUEST_ATTEMPTS:
-                break
-
-            logger.debug(
-                "[Ollama API] %s failed while runtime is warming up (attempt %s/%s): %s",
-                description,
-                attempt,
-                RUNTIME_REQUEST_ATTEMPTS,
-                exc,
-            )
-            time.sleep(RUNTIME_RETRY_DELAY_SECONDS * attempt)
-
-    if last_error is not None:
-        raise last_error
-    raise RuntimeError(f"Ollama operation failed: {description}")
-
-
-# Return local models, optionally propagating listing failures to callers that display the inventory.
-def get_models(*, raise_on_error: bool = False) -> list[dict[str, Any]]:
-    client = get_client()
+# Adapt the shared catalog to SDK records, distinguishing a failed read from an empty list for the UI.
+def get_models(*, raise_on_error: bool = False, refresh: bool = False) -> list[ollama.ListResponse.Model]:
     try:
-        response = _call_with_runtime_retry(client.list, "list models")
+        entries = ollama_inventory.read_model_entries(refresh=refresh)
+        return ollama.ListResponse.model_validate({"models": entries}).models or []
     except Exception as exc:
         if raise_on_error:
             raise
         logger.error("[Ollama API] Error listing models: %s", exc)
         return []
-
-    models = response.get("models") if isinstance(response, dict) else getattr(response, "models", None)
-    if raise_on_error and not isinstance(models, list):
-        raise ValueError("Ollama did not return a model list")
-    return models or []
 
 
 # Pull a model from Ollama and return the SDK result; with stream=True in kwargs it is a progress
@@ -237,8 +205,8 @@ def download_model(model_name: str, **kwargs: Any) -> Any:
 
 # Return model metadata, including cloud and runner fields omitted by the SDK's response type.
 def get_model_settings(model_name: str) -> dict[str, Any]:
-    # Read the full show response and preserve Ollama's error message and status.
-    def show_model() -> dict[str, Any]:
+    # Metadata uses a short connect timeout and its own read timeout separate from generation.
+    with httpx.Client(base_url=_runtime_address(), trust_env=False, timeout=httpx.Timeout(5.0, connect=0.35)) as client:
         response = client.post("/api/show", json={"model": model_name})
         if response.is_error:
             raise ollama.ResponseError(response.text, response.status_code)
@@ -246,13 +214,6 @@ def get_model_settings(model_name: str) -> dict[str, Any]:
         if not isinstance(payload, dict):
             raise ValueError("Ollama did not return model metadata")
         return payload
-
-    try:
-        with httpx.Client(base_url=_runtime_address(), trust_env=False, timeout=30) as client:
-            return _call_with_runtime_retry(show_model, f"show model {model_name}")
-    except Exception as exc:
-        logger.error("[Ollama API] Error fetching settings for %s: %s", model_name, exc)
-        raise
 
 
 # Payload normalization
@@ -405,11 +366,11 @@ def _prepare_chat_kwargs_with_metadata(kwargs: dict[str, Any]) -> tuple[dict[str
     if think is not None:
         # Ollama accepts either a boolean-like think flag or a coarse level,
         # so map the pair into the most expressive single value available.
-        if bool(think) and think_level in {"low", "medium", "high"}:
+        if bool(think) and think_level in OLLAMA_THINK_LEVELS:
             call_kwargs["think"] = think_level
         else:
             call_kwargs["think"] = think
-    elif think_level in {"low", "medium", "high"}:
+    elif think_level in OLLAMA_THINK_LEVELS:
         call_kwargs["think"] = think_level
 
     return call_kwargs, dropped_options
@@ -691,6 +652,7 @@ def _run_tool_loop(
     # servers whose tools the request requires, with the number of reminders still allowed.
     conversation = [dict(message) for message in messages]
     conversation = tool_registry.with_available_tools_prompt(conversation, tool_lookup)
+    tool_context = tool_registry.with_widget_turn(tool_context, tool_lookup)
     tool_quota_counters: dict[str, int] = {}
     seen_tool_signatures: set[str] = set()
     consecutive_blocked_tool_results = 0
@@ -864,7 +826,6 @@ def _run_tool_loop(
                             tool_event,
                             tool_quota_counters,
                             arguments=tool_call.get("arguments") or {},
-                            context=tool_context,
                         )
                         if quota_error is not None:
                             tool_result = quota_error
@@ -975,6 +936,60 @@ def _iter_with_abort(iterator, round_metrics: InferenceRound):
             if type(duration_ns) is int and duration_ns > 0:
                 round_metrics.record_timings(decode_seconds=duration_ns / 1_000_000_000)
         yield chunk
+
+
+# Runtime addresses whose Ollama server does not expose the optional native tokenize endpoint.
+_tokenize_unavailable_hosts: set[str] = set()
+
+
+# Serialize normalized messages into plain text for Ollama tokenization; return None when the
+# messages carry binary media that the text tokenizer cannot count.
+def _messages_to_tokenizer_text(messages: list[dict[str, Any]]) -> str | None:
+    parts: list[str] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        if message.get("images") or message.get("media"):
+            return None
+        role = str(message.get("role", "user") or "user")
+        content = str(message.get("content", "") or "")
+        thinking = str(message.get("thinking", "") or "")
+        if content:
+            parts.append(f"{role}: {content}")
+        if thinking:
+            parts.append(f"{role} thinking: {thinking}")
+    return "\n".join(parts)
+
+
+# Count prompt tokens through the optional Ollama /api/tokenize endpoint when the installed
+# server provides it; return None when the endpoint is unavailable or fails.
+def count_tokens(model_name: str, messages: list[dict[str, Any]]) -> int | None:
+    text = _messages_to_tokenizer_text(messages)
+    if not text:
+        return None
+
+    runtime_address = _runtime_address()
+    if runtime_address in _tokenize_unavailable_hosts:
+        return None
+    try:
+        timeout = httpx.Timeout(2.0, connect=0.35)
+        with httpx.Client(base_url=runtime_address, trust_env=False, timeout=timeout) as client:
+            response = client.post("/api/tokenize", json={"model": model_name, "content": text})
+            if response.status_code in {404, 405}:
+                _tokenize_unavailable_hosts.add(runtime_address)
+                return None
+            response.raise_for_status()
+            payload = response.json()
+    except Exception as exc:
+        logger.debug("[Ollama API] Native token counting failed for %s: %s", model_name, exc)
+        return None
+
+    if not isinstance(payload, dict):
+        return None
+    tokens = payload.get("tokens")
+    if isinstance(tokens, list):
+        return len(tokens) if tokens else None
+    return None
 
 
 # Generate a chat response through Ollama and return a chunk iterator. Legacy tool_id/tool_server_id

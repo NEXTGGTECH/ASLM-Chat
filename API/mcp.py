@@ -21,6 +21,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from pathlib import Path
 from queue import Empty, Queue
 from types import ModuleType
@@ -33,12 +34,11 @@ from Settings import mcp_json
 from Settings import skills as skills_config
 from Settings import settings as runtime_settings
 from Settings.proxy_policy import apply_loopback_proxy_bypass
-from Tools.generative_ui import (
+from Tools.system_prompts import TOOL_CALL_INSTRUCTIONS
+from Tools.generative_ui.server import (
     SERVER_ID as WIDGET_SERVER_ID,
-    TOOL_NAME as WIDGET_TOOL_ID,
-    WIDGET_CALL_QUOTA,
-    WIDGET_REJECTED,
     WIDGET_SERVER,
+    WidgetTurn,
 )
 
 logger = logging.getLogger(__name__)
@@ -811,8 +811,6 @@ def _summarize_tool_context(context: dict[str, Any]) -> str:
 def _quota_tool_id(tool_event: dict[str, Any] | None) -> str:
     if not isinstance(tool_event, dict):
         return ""
-    if tool_event.get("server_id") == WIDGET_SERVER_ID and tool_event.get("tool_id") == WIDGET_TOOL_ID:
-        return WIDGET_TOOL_ID
     tool_id = _slugify(str(tool_event.get("tool_id") or ""))
     alias = _slugify(str(tool_event.get("alias") or ""))
     for quota_tool_id in TOOL_CALL_QUOTAS:
@@ -840,8 +838,6 @@ def _tool_quota_limit(
     arguments: dict[str, Any] | None = None,
     tool_event: dict[str, Any] | None = None,
 ) -> int:
-    if quota_tool_id == WIDGET_TOOL_ID:
-        return WIDGET_CALL_QUOTA
     if bool((tool_event or {}).get("instant_mode")):
         return INSTANT_TOOL_CALL_QUOTAS.get(quota_tool_id, TOOL_CALL_QUOTAS[quota_tool_id])
     if quota_tool_id == "web_search" and _search_effort(arguments) == "high":
@@ -934,26 +930,14 @@ def consume_tool_quota(
     tool_event: dict[str, Any] | None,
     counters: dict[str, int],
     arguments: dict[str, Any] | None = None,
-    *,
-    context: dict[str, Any] | None = None,
 ) -> str | None:
     quota_tool_id = _quota_tool_id(tool_event)
     if not quota_tool_id:
         return None
 
-    if quota_tool_id == WIDGET_TOOL_ID:
-        widget_counters = (context or {}).get("widget_quota_counters")
-        if isinstance(widget_counters, dict):
-            counters = widget_counters
-
     limit = _tool_quota_limit(quota_tool_id, arguments, tool_event)
     current = int(counters.get(quota_tool_id, 0) or 0)
     if current >= limit:
-        if quota_tool_id == WIDGET_TOOL_ID:
-            return (
-                f"Tool quota exceeded: The limit of {limit} widget calls applies until the next user message. "
-                "Continue this answer in text and refer to any widgets already displayed."
-            )
         display_name = str((tool_event or {}).get("tool_name") or quota_tool_id).strip() or quota_tool_id
         if quota_tool_id == "web_search" and _search_effort(arguments) == "high":
             return (
@@ -985,7 +969,6 @@ def is_blocking_tool_result(result: Any) -> bool:
         text = str(result or "").strip()
     return text.startswith(
         (
-            WIDGET_REJECTED,
             "INVALID_SEARCH_PLAN:",
             "PARALLEL_SEARCH_BATCH_REJECTED:",
             "Duplicate tool call blocked:",
@@ -993,6 +976,8 @@ def is_blocking_tool_result(result: Any) -> bool:
             "Duplicate read_page blocked:",
             "Tool quota exceeded:",
             "TOOL_EXECUTION_CANCELLED:",
+            "SANDBOX_UNAVAILABLE:",
+            "INVALID_TOOL_ARGUMENTS:",
         )
     )
 
@@ -1183,8 +1168,11 @@ def available_tools_prompt(tool_lookup: dict[str, dict[str, Any]]) -> str:
     if not tool_lookup:
         return ""
 
-    # Start with the instructions and one summary line per exposed tool.
-    lines = ["Available tools for this request (use their supplied parameter schemas):"]
+    # Start with the instructions, the call-format contract and one summary line per exposed tool.
+    lines = [
+        "Available tools for this request (use their supplied parameter schemas):",
+        TOOL_CALL_INSTRUCTIONS.strip(),
+    ]
     if any(not (entry.get("tool") or {}).get("optional_for_answers") for entry in tool_lookup.values()):
         lines.append(
             "For tasks beyond basic conversation, you MUST call the relevant tools the task depends on before answering. "
@@ -1197,7 +1185,15 @@ def available_tools_prompt(tool_lookup: dict[str, dict[str, Any]]) -> str:
         description = str(tool.get("description") or tool.get("name") or "").strip()
         summary = description.splitlines()[0][:200] if description else ""
         optional = " (optional)" if tool.get("optional_for_answers") else ""
-        lines.append(f"- {alias}{optional}: {summary}")
+
+        # Name the required keys so the model sees the call contract before reading the schema.
+        required = [
+            str(name)
+            for name in (tool.get("parameters") or {}).get("required") or []
+            if str(name or "").strip()
+        ]
+        required_text = f" (required: {', '.join(required)})" if required else ""
+        lines.append(f"- {alias}{optional}{required_text}: {summary}")
 
     # Append each server's model context once; external servers are asked through their worker.
     seen_servers: set[str] = set()
@@ -1328,8 +1324,6 @@ def consume_duplicate_tool_call(
     signature = f"{quota_tool_id}:{args_key}"
 
     if signature in seen_signatures:
-        if quota_tool_id == WIDGET_TOOL_ID:
-            return f"{WIDGET_REJECTED} These arguments were already submitted. Finish the answer in text."
         display_name = str((tool_event or {}).get("tool_name") or quota_tool_id).strip() or quota_tool_id
         return (
             f"Duplicate tool call blocked: {display_name} was already called with the same arguments "
@@ -1409,6 +1403,16 @@ def _tool_cooldown_scope(context: dict[str, Any] | None) -> str:
     return f"chat:{chat_id}" if chat_id else "chat:<unknown>"
 
 
+# Return the normalized read_page find phrase for cooldown keys (empty when no find is given).
+def _normalize_read_page_find(arguments: dict[str, Any] | None) -> str:
+    if not isinstance(arguments, dict):
+        return ""
+    value = arguments.get("find")
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.split()).casefold()
+
+
 # Build cooldown keys for one search or read_page tool invocation. Each entry is a key unique per
 # chat, tool and normalized URL or arguments, paired with a label shown to the model.
 def _tool_cooldown_keys(
@@ -1421,8 +1425,13 @@ def _tool_cooldown_keys(
     scope = _tool_cooldown_scope(context)
     if tool_id == "read_page":
         urls = [_normalize_read_page_url(url) for url in _read_page_urls(arguments)]
+        find_key = _normalize_read_page_find(arguments)
+        raw_find = arguments.get("find") if isinstance(arguments, dict) else None
+        label_suffix = ""
+        if find_key and isinstance(raw_find, str):
+            label_suffix = f" (find: {' '.join(raw_find.split())[:80]})"
         return [
-            (f"{scope}:{tool_id}:url:{url}", url)
+            (f"{scope}:{tool_id}:url:{url}" + (f":find:{find_key}" if find_key else ""), f"{url}{label_suffix}")
             for url in dict.fromkeys(url for url in urls if url)
         ]
     if tool_id == "web_search":
@@ -2698,6 +2707,271 @@ def _extract_inline_image_payload(result: Any) -> dict[str, Any] | None:
     }
 
 
+# Tool call repair
+
+# Leading provider-side prefixes models sometimes attach to a tool name, such as
+# "functions.sandbox__bash" or "tool:bash".
+_TOOL_NAME_PREFIX_RE = re.compile(r"^(?:functions?|tools?|tool_call|mcp)[.:/]+", re.IGNORECASE)
+
+# Single-key wrappers models use around the real argument object.
+_ARGUMENT_WRAPPER_KEYS = frozenset({
+    "arguments", "input", "inputs", "params", "parameters", "args", "tool_input",
+    "tool_arguments", "function", "payload", "request",
+})
+
+# Per-tool argument alias keys mapped onto the schema property names of the tool id.
+_TOOL_ARGUMENT_ALIASES: dict[str, dict[str, str]] = {
+    "web_search": {
+        "search_query": "query", "query_text": "query", "search_terms": "query", "queries": "query",
+        "keywords": "query", "search": "query", "question": "query", "text": "query",
+        "label": "description", "purpose": "description", "title": "description",
+        "type": "vertical", "mode": "vertical", "depth": "effort", "power": "effort",
+    },
+    "image_search": {
+        "search_query": "query", "queries": "query", "q": "query",
+        "label": "description", "purpose": "description",
+    },
+    "read_page": {
+        "urls": "url", "links": "url", "link": "url", "address": "url", "page": "url",
+        "query": "find", "search": "find",
+    },
+    "bash": {
+        "cmd": "command", "command_line": "command", "shell": "command", "script": "command",
+        "timeout": "timeout_s", "timeout_seconds": "timeout_s", "time_limit": "timeout_s",
+        "input": "stdin", "dir": "cwd", "directory": "cwd", "working_directory": "cwd",
+        "desc": "description", "label": "description", "purpose": "description", "title": "description",
+    },
+    "write": {
+        "file_path": "path", "file": "path", "target": "path",
+        "text": "content", "data": "content", "body": "content", "file_content": "content",
+    },
+    "edit": {
+        "file_path": "path", "file": "path", "target": "path",
+        "old": "old_str", "old_text": "old_str", "old_string": "old_str", "find": "old_str",
+        "new": "new_str", "new_text": "new_str", "new_string": "new_str", "replacement": "new_str",
+        "line_range": "range",
+    },
+    "view_image": {"file_path": "path", "file": "path"},
+    "share_file": {"file_path": "path", "file": "path"},
+}
+
+# How long a generation keeps its sandbox blocked after a cold-start failure, so the model cannot
+# loop the preparation call every few seconds while Docker or the image is still coming up.
+SANDBOX_COLD_SUPPRESS_SECONDS = 600.0
+
+# Blocking tool result the model gets instead of a repeated cold-start attempt.
+SANDBOX_COLD_RETRY_MESSAGE = (
+    "SANDBOX_UNAVAILABLE: the sandbox failed to start earlier in this response and its preparation "
+    "may still be running. Do not call sandbox tools again in this response; continue with other "
+    "tools or answer without the sandbox, and tell the user the sandbox is still starting and can be "
+    "retried in the next message."
+)
+
+# Generation id -> monotonic deadline of the sandbox cold-start suppression, guarded by a lock.
+_sandbox_cold_deadlines: dict[str, float] = {}
+_sandbox_cold_lock = threading.Lock()
+
+
+# Return the separator-insensitive lookup key of one tool name or alias segment.
+def _tool_name_key(value: Any) -> str:
+    text = _TOOL_NAME_PREFIX_RE.sub("", str(value or "").strip())
+    text = re.sub(r"[-./ ]+", "_", text.casefold())
+    return re.sub(r"_+", "_", text).strip("_")
+
+
+# Resolve a model-supplied tool name to a canonical alias of the lookup: an exact match wins, then a
+# unique normalized match on the full alias, the "<server>__<tool>" form or the bare tool id, then a
+# unique close match above the ratio floor. Return an empty string when the name is unknown or
+# ambiguous, so a wrong guess never silently runs a different tool.
+def resolve_tool_alias(tool_lookup: dict[str, dict[str, Any]] | None, raw_name: str) -> str:
+    name = str(raw_name or "").strip()
+    lookup = tool_lookup or {}
+    if not name:
+        return ""
+    if name in lookup:
+        return name
+
+    target = _tool_name_key(name)
+    if not target:
+        return ""
+
+    matches: set[str] = set()
+    scored: list[tuple[float, str]] = []
+    for alias, entry in lookup.items():
+        alias_key = _tool_name_key(alias)
+        tool_key = _tool_name_key(((entry or {}).get("tool") or {}).get("id"))
+        server_key = _tool_name_key(((entry or {}).get("server") or {}).get("id"))
+        keys = {alias_key, tool_key}
+        if server_key and tool_key:
+            keys.add(f"{server_key}__{tool_key}")
+        if target in keys:
+            matches.add(alias)
+        scored.append((SequenceMatcher(None, target, alias_key).ratio(), alias))
+
+    if not matches:
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        if scored and scored[0][0] >= 0.75 and (len(scored) == 1 or scored[0][0] > scored[1][0]):
+            matches.add(scored[0][1])
+
+    return matches.pop() if len(matches) == 1 else ""
+
+
+# Parse a JSON object out of a string blob the model wrapped around the arguments; return None when
+# the text is not an object after a possible markdown fence.
+def _parse_arguments_json(text: str) -> dict[str, Any] | None:
+    stripped = str(text or "").strip()
+    if stripped.startswith("```"):
+        stripped = re.sub(r"^```[a-zA-Z0-9._+-]*[ \t]*\n?", "", stripped)
+        stripped = stripped.removesuffix("```").strip()
+    if not stripped or stripped[0] != "{":
+        return None
+    try:
+        parsed = json.loads(stripped)
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+# Fold a camelCase or spaced model key into its snake_case form for comparison.
+def _snake_fold(key: str) -> str:
+    normalized = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(key or "")).strip()
+    normalized = re.sub(r"[ -]+", "_", normalized).casefold()
+    return re.sub(r"_+", "_", normalized).strip("_")
+
+
+# Return the schema property name a model key folds to, only when exactly one property matches.
+def _snake_case_property(key: str, properties: dict[str, Any]) -> str:
+    folded = _snake_fold(key)
+    matches = [name for name in properties if str(name).casefold() == folded]
+    return matches[0] if len(matches) == 1 else ""
+
+
+# Repair model-supplied tool arguments before validation: unwrap a whole argument object that came
+# as one JSON string, unwrap single-key wrapper objects, and map alias or case-variant keys onto the
+# schema property names of the tool. A canonical key already present always wins over an alias.
+def _normalize_tool_arguments(arguments: Any, tool_definition: dict[str, Any]) -> dict[str, Any]:
+    args = dict(arguments) if isinstance(arguments, dict) else {}
+    properties = (tool_definition.get("parameters") or {}).get("properties") or {}
+
+    # {"value": "<json>"} arrives when the backend handed the payload over as raw text.
+    if set(args) == {"value"} and isinstance(args["value"], str):
+        unwrapped = _parse_arguments_json(args["value"])
+        if unwrapped is not None:
+            args = unwrapped
+
+    # A lone wrapper key around the real object: unwrap it unless it names a schema property.
+    if len(args) == 1:
+        only_key = next(iter(args))
+        if only_key.casefold() in _ARGUMENT_WRAPPER_KEYS and only_key not in properties:
+            inner = args[only_key]
+            if isinstance(inner, str):
+                inner = _parse_arguments_json(inner)
+            if isinstance(inner, dict):
+                args = dict(inner)
+
+    # Alias renames apply only when the schema confirms the canonical property exists, so tools
+    # without a parameter schema keep the model's keys untouched.
+    aliases = _TOOL_ARGUMENT_ALIASES.get(str(tool_definition.get("id") or "")) or {}
+    for key in list(args):
+        canonical = aliases.get(key.casefold()) or aliases.get(_snake_fold(key)) or ""
+        if not canonical and key not in properties:
+            canonical = _snake_case_property(key, properties)
+        if not canonical or canonical == key or canonical in args or canonical not in properties:
+            continue
+        args[canonical] = args.pop(key)
+    return args
+
+
+# Return True when this generation must not retry sandbox tools after a cold-start failure.
+def _sandbox_cold_blocked(generation_id: str) -> bool:
+    if not generation_id:
+        return False
+    now = time.monotonic()
+    with _sandbox_cold_lock:
+        deadline = _sandbox_cold_deadlines.get(generation_id)
+        if deadline is None:
+            return False
+        if deadline <= now:
+            _sandbox_cold_deadlines.pop(generation_id, None)
+            return False
+        return True
+
+
+# Remember a sandbox cold-start failure for this generation, pruning expired entries first.
+def _remember_sandbox_cold_failure(generation_id: str) -> None:
+    if not generation_id:
+        return
+    now = time.monotonic()
+    with _sandbox_cold_lock:
+        for stale in [key for key, deadline in _sandbox_cold_deadlines.items() if deadline <= now]:
+            _sandbox_cold_deadlines.pop(stale, None)
+        _sandbox_cold_deadlines[generation_id] = now + SANDBOX_COLD_SUPPRESS_SECONDS
+
+
+# Return True when a sandbox result reports a container cold-start failure worth suppressing retries for.
+def _is_sandbox_cold_failure(result: Any) -> bool:
+    return "SANDBOX_UNAVAILABLE:" in str(result or "")
+
+
+# Build the short schema contract appended after a tool raised on the argument shape, in the style
+# of a rejected widget call. Return an empty string when the tool exposes no usable schema.
+def _schema_hint_for_failure(tool_definition: dict[str, Any], arguments: dict[str, Any]) -> str:
+    parameters = tool_definition.get("parameters") if isinstance(tool_definition, dict) else None
+    if not isinstance(parameters, dict):
+        return ""
+    required = [str(name) for name in parameters.get("required") or [] if str(name or "").strip()]
+    properties = sorted(str(name) for name in (parameters.get("properties") or {}))
+    if not required and not properties:
+        return ""
+    received = ", ".join(sorted(str(key) for key in arguments)) or "none"
+    parts = [f"Received keys: {received}."]
+    if required:
+        parts.append(f"Required keys: {', '.join(required)}.")
+    if properties:
+        parts.append(f"Schema keys: {', '.join(properties[:12])}.")
+    parts.append("Correct the argument shape against the supplied schema before retrying.")
+    return " " + " ".join(parts)
+
+
+# Return the rejection copy for a call whose arguments never formed a usable object, mirroring the
+# actionable widget rejection. Return None when the call has arguments or the tool requires nothing.
+def _invalid_arguments_rejection(
+    alias: str, tool_definition: dict[str, Any], raw_arguments: dict[str, Any]
+) -> dict[str, Any] | None:
+    required = [
+        str(name)
+        for name in (tool_definition.get("parameters") or {}).get("required") or []
+        if str(name or "").strip()
+    ]
+    if raw_arguments or not required:
+        return None
+    message = (
+        f"INVALID_TOOL_ARGUMENTS: {alias} received no usable arguments. "
+        f"Send one flat JSON object that fills the required keys: {', '.join(required)}. "
+        "Use only the parameter names from the supplied schema; never wrap them under input, params "
+        "or arguments and never pass JSON-encoded text as a string."
+    )
+    return {
+        "model_context": message,
+        "ui": {
+            "kind": str(tool_definition.get("id") or "tool"),
+            "status": "rejected",
+        },
+    }
+
+
+# Return True when a failed sandbox call looks like a cold start that outlived the worker budget:
+# a killed or silent worker, not a user cancellation, with no serving container to answer the next
+# attempt. A confirmed running container means the failure was an ordinary execution error.
+def _sandbox_worker_lost_before_start(exc: Exception, cancellation: ActiveToolExecution | None) -> bool:
+    if cancellation is not None and cancellation.cancelled.is_set():
+        return False
+    text = str(exc)
+    if not any(fragment in text for fragment in ("Tool worker timed out", "no heartbeat", "Tool worker stopped")):
+        return False
+    return not sandbox_lifecycle.container_is_serving()
+
+
 # Tool call preparation
 
 # Run the optional argument-only preflight before a tool event is published. Return a copy of the
@@ -2707,14 +2981,24 @@ def prepare_tool_call(
     tool_lookup: dict[str, dict[str, Any]], tool_call: dict[str, Any]
 ) -> dict[str, Any]:
     prepared_call = dict(tool_call or {})
-    raw_arguments = prepared_call.get("arguments") if isinstance(prepared_call.get("arguments"), dict) else {}
-    prepared_call["raw_arguments"] = raw_arguments
+    model_arguments = prepared_call.get("arguments") if isinstance(prepared_call.get("arguments"), dict) else {}
 
-    # Unknown aliases pass through unchanged.
-    lookup_entry = tool_lookup.get(str(prepared_call.get("name") or ""))
+    # Recover the canonical alias when the model misnamed the tool; unknown names pass through
+    # unchanged so the call fails later with the full available-tool listing.
+    raw_name = str(prepared_call.get("name") or "")
+    alias = resolve_tool_alias(tool_lookup, raw_name)
+    if alias and alias != raw_name:
+        prepared_call["name"] = alias
+        prepared_call["raw_name"] = raw_name
+    lookup_entry = tool_lookup.get(alias or raw_name)
     if not isinstance(lookup_entry, dict):
-        prepared_call["arguments"] = raw_arguments
+        prepared_call["arguments"] = model_arguments
+        prepared_call["raw_arguments"] = model_arguments
         return prepared_call
+
+    # Repair the argument object (wrapper unwraps and alias keys) before any validation reads it.
+    raw_arguments = _normalize_tool_arguments(model_arguments, lookup_entry.get("tool") or {})
+    prepared_call["raw_arguments"] = raw_arguments
     tool_definition = lookup_entry.get("tool") if isinstance(lookup_entry.get("tool"), dict) else {}
     server_definition = lookup_entry.get("server") if isinstance(lookup_entry.get("server"), dict) else {}
     instant_mode = bool(tool_definition.get("instant_mode"))
@@ -2738,6 +3022,7 @@ def prepare_tool_call(
                 "description": description,
                 "query_count": query_count,
                 "error": {"code": "INVALID_INSTANT_SEARCH_BATCH"},
+                "rejected_arguments": copy.deepcopy(model_arguments),
             }
             prepared_call["preflight_error_result"] = {
                 "sources": [],
@@ -2762,21 +3047,38 @@ def prepare_tool_call(
                 "in a single read_page call."
             )
             prepared_call["arguments"] = {}
+            prepared_call["tool_ui"] = {
+                "kind": "read_page",
+                "status": "rejected",
+                "instant_mode": True,
+                "rejected_arguments": copy.deepcopy(model_arguments),
+            }
             prepared_call["preflight_error_result"] = {
                 "sources": [],
                 "model_context": message,
-                "ui": {
-                    "kind": "read_page",
-                    "status": "rejected",
-                    "instant_mode": True,
-                },
+                "ui": dict(prepared_call["tool_ui"]),
             }
             return prepared_call
         prepared_call["arguments"] = {"url": urls[0] if len(urls) == 1 else urls}
         return prepared_call
 
-    # Tools without a preparer keep the model's arguments as they are.
+    # Tools without a preparer keep the model's arguments; a call that carried no object at all
+    # while the schema requires fields is rejected upfront in the actionable widget style.
     if not tool_definition.get("prepares_arguments"):
+        rejection = _invalid_arguments_rejection(
+            str(tool_definition.get("alias") or prepared_call.get("name") or ""),
+            tool_definition,
+            raw_arguments,
+        )
+        if rejection is not None:
+            prepared_call["arguments"] = {}
+            prepared_call["tool_ui"] = dict(rejection["ui"])
+            prepared_call["tool_ui"]["rejected_arguments"] = copy.deepcopy(model_arguments)
+            prepared_call["preflight_error_result"] = {
+                "model_context": rejection["model_context"],
+                "ui": dict(prepared_call["tool_ui"]),
+            }
+            return prepared_call
         prepared_call["arguments"] = raw_arguments
         return prepared_call
 
@@ -2826,7 +3128,7 @@ def prepare_tool_call(
     # A rejected preparation becomes the call's preflight error result, so the tool never runs.
     if not bool(result.get("ok", True)):
         if isinstance(prepared_call.get("tool_ui"), dict):
-            prepared_call["tool_ui"]["rejected_arguments"] = copy.deepcopy(raw_arguments)
+            prepared_call["tool_ui"]["rejected_arguments"] = copy.deepcopy(model_arguments)
         error_result = copy.deepcopy(result.get("error_result") or "Tool preparation failed.")
         if parallel_batch_size > 1 and isinstance(error_result, dict):
             existing_context = str(error_result.get("model_context") or "").strip()
@@ -2899,6 +3201,9 @@ def _rejected_parallel_search_call(
         "query_count": call_count,
         "collapsed_parallel_calls": call_count,
         "error": {"code": "INCOMPATIBLE_PARALLEL_SEARCH_BATCH"},
+        "rejected_arguments": copy.deepcopy(
+            tool_call.get("arguments") if isinstance(tool_call.get("arguments"), dict) else {}
+        ),
     }
     rejected["preflight_error_result"] = {
         "error": {"code": "INCOMPATIBLE_PARALLEL_SEARCH_BATCH"},
@@ -3152,7 +3457,8 @@ def build_tool_event(
 
 # Replace the provider tool arguments in a transcript message with the prepared (canonical)
 # arguments before the transcript is persisted or published. Each transcript call is matched to a
-# prepared call by id, or by name when either side has no id; unmatched calls are dropped.
+# prepared call by id, or by the call name (the model's original name for a repaired call) when
+# either side has no id; unmatched calls are dropped.
 def canonicalize_transcript_tool_calls(
     transcript_message: dict[str, Any], tool_calls: list[dict[str, Any]]
 ) -> dict[str, Any]:
@@ -3185,7 +3491,8 @@ def canonicalize_transcript_tool_calls(
                     )
                     or (
                         (not raw_id or not str(prepared.get("id") or ""))
-                        and str(prepared.get("name") or "") == name
+                        and bool(name)
+                        and name in {str(prepared.get("name") or ""), str(prepared.get("raw_name") or "")}
                     )
                 )
             ),
@@ -3212,16 +3519,25 @@ def canonicalize_transcript_tool_calls(
     # Keep only the Google function-call parts that still have a prepared call, matched by name.
     google_parts = message.get("google_parts")
     if isinstance(google_parts, list):
-        remaining_names = [str(call.get("name") or "") for call in tool_calls or []]
+        remaining_names = [
+            {str(call.get("name") or ""), str(call.get("raw_name") or "")}
+            for call in tool_calls or []
+        ]
         filtered_parts: list[Any] = []
         for raw_part in google_parts:
             if not isinstance(raw_part, dict) or not isinstance(raw_part.get("function_call"), dict):
                 filtered_parts.append(raw_part)
                 continue
             function_name = str(raw_part["function_call"].get("name") or "")
-            try:
-                name_index = remaining_names.index(function_name)
-            except ValueError:
+            name_index = next(
+                (
+                    index
+                    for index, names in enumerate(remaining_names)
+                    if function_name and function_name in names
+                ),
+                None,
+            )
+            if name_index is None:
                 # No prepared call remains for this function call, so its part is dropped.
                 continue
             remaining_names.pop(name_index)
@@ -3234,6 +3550,15 @@ def canonicalize_transcript_tool_calls(
 
 
 # Tool execution
+
+# Initialize widget ownership for direct adapter calls while preserving a resumed turn's state.
+def with_widget_turn(context: dict[str, Any], tool_lookup: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    if isinstance(context.get("widget_turn"), WidgetTurn):
+        return context
+    if any(tool_server_id_for_alias(tool_lookup, alias) == WIDGET_SERVER_ID for alias in tool_lookup):
+        return {**context, "widget_turn": WidgetTurn()}
+    return context
+
 
 # Execute a local tool and serialize its result for Ollama. Return a str for normal results, or a
 # dict with _image_b64 and _mime_type keys when the tool returns an image payload (or a dict with
@@ -3250,12 +3575,24 @@ def call_ollama_tool(
 ) -> str | dict:
     lookup_entry = tool_lookup.get(alias)
     if not lookup_entry:
-        return f"Unknown tool: {alias}"
+        # Direct callers bypass the preflight repair, so retry the alias resolution here once.
+        resolved_alias = resolve_tool_alias(tool_lookup, alias)
+        if resolved_alias:
+            alias = resolved_alias
+            lookup_entry = tool_lookup.get(alias)
+    if not lookup_entry:
+        available = ", ".join(sorted(tool_lookup, key=str.casefold)) or "none"
+        return (
+            f"Unknown tool: {alias}. Call one of the available tools by its exact name: "
+            f"{available[:800]}"
+        )
 
     server_definition = lookup_entry["server"]
     tool_definition = lookup_entry["tool"]
     call_arguments = arguments if isinstance(arguments, dict) else {}
     call_context = dict(context or {})
+    if server_definition["id"] != WIDGET_SERVER_ID:
+        call_context.pop("widget_turn", None)
 
     # Fill the standard context expected by local tool handlers.
     call_context.setdefault("server_id", server_definition["id"])
@@ -3291,6 +3628,13 @@ def call_ollama_tool(
         server_definition.get("server_file") == sandbox_lifecycle.SANDBOX_SERVER
         and not isinstance(call_context.get("temporal_sandbox"), dict)
     )
+
+    # A sandbox that already failed its cold start in this generation stays blocked, so the model
+    # cannot keep re-triggering the Docker and image preparation while it may still be running.
+    generation_id = str(call_context.get("generation_id") or "")
+    if tracks_sandbox and _sandbox_cold_blocked(generation_id):
+        return SANDBOX_COLD_RETRY_MESSAGE
+
     if tracks_sandbox:
         sandbox_lifecycle.idle_timer.begin()
     try:
@@ -3397,12 +3741,24 @@ def call_ollama_tool(
             else:
                 return f"Tool execution failed: no handler registered for {tool_definition['id']}"
 
+        # A container cold-start failure blocks further sandbox attempts for the rest of this generation.
+        if tracks_sandbox and _is_sandbox_cold_failure(result):
+            _remember_sandbox_cold_failure(generation_id)
+
         # Instant mode results are flagged in their UI state; the original result is not mutated.
         if tool_definition.get("instant_mode") and isinstance(result, dict):
             result = copy.deepcopy(result)
             result_ui = result.get("ui") if isinstance(result.get("ui"), dict) else {}
             result_ui["instant_mode"] = True
             result["ui"] = result_ui
+
+        # Register successful image search references for widgets in this reply.
+        widget_turn = (context or {}).get("widget_turn")
+        if (isinstance(widget_turn, WidgetTurn) and server_definition["id"] == "web_search"
+                and tool_definition["id"] == "image_search" and isinstance(result, dict)):
+            image_ui = result.get("ui")
+            if isinstance(image_ui, dict) and image_ui.get("kind") == "image_search":
+                widget_turn.remember_images(image_ui)
 
         # Image payloads stay structured so multimodal adapters can feed them
         # back to the model without flattening them into plain text.
@@ -3447,7 +3803,16 @@ def call_ollama_tool(
             f"took={time.perf_counter() - started_at:.2f}s, "
             f"error={exc}"
         )
-        return f"Tool execution failed: {exc}"
+        # A worker killed while the sandbox was still coming up blocks further attempts for this
+        # generation, so the model cannot restart an image download by retrying every round.
+        if tracks_sandbox and _sandbox_worker_lost_before_start(exc, cancellation):
+            _remember_sandbox_cold_failure(generation_id)
+
+        # Argument-shaped failures get the schema contract appended so the model fixes the exact keys.
+        hint = ""
+        if isinstance(exc, (KeyError, TypeError, ValueError)):
+            hint = _schema_hint_for_failure(tool_definition, call_arguments)
+        return f"Tool execution failed: {exc}{hint}"
     finally:
         if tracks_sandbox:
             sandbox_lifecycle.idle_timer.end()

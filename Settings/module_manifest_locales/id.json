@@ -16,44 +16,6 @@
             }
         ]
     },
-    "settingCategories": [
-        {
-            "id": "engines",
-            "name": "Mesin"
-        },
-        {
-            "id": "browser-agent",
-            "name": "Agen Browser"
-        },
-        {
-            "id": "sandbox",
-            "name": "Sandbox"
-        },
-        {
-            "id": "web-search",
-            "name": "WebSearch"
-        },
-        {
-            "id": "web-search-engines",
-            "name": "Mesin WebSearch"
-        },
-        {
-            "id": "web-search-api",
-            "name": "API WebSearch"
-        },
-        {
-            "id": "web-search-search",
-            "name": "Pencarian WebSearch"
-        },
-        {
-            "id": "web-search-extraction",
-            "name": "Ekstraksi WebSearch"
-        },
-        {
-            "id": "web-search-cache",
-            "name": "Cache WebSearch"
-        }
-    ],
     "settings": {
         "generate-chat-titles": {
             "name": "Buat Judul Percakapan"

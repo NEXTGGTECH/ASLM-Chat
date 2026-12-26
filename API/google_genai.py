@@ -78,8 +78,6 @@ VISION_CAPABILITY_NAMES = {
     "multimodal",
     "image",
     "images",
-    "video",
-    "audio",
     "image_input",
     "multimodal_input",
     "supports_vision",
@@ -96,7 +94,8 @@ REASONING_CAPABILITY_NAMES = {
     "reasoning_enabled",
 }
 
-# Thinking levels offered to the UI for models that support selectable reasoning effort.
+# Thinking levels defined by the Gemini ThinkingLevel enum; used only when the API metadata
+# announces level selection without listing the allowed values.
 THINK_LEVEL_OPTIONS = ["minimal", "low", "medium", "high"]
 
 # Generic request option names mapped to the Google GenAI config field they correspond to.
@@ -110,10 +109,8 @@ GOOGLE_OPTION_ALIASES = {
 # Request options that are passed through to the generate-content config.
 GOOGLE_CONFIG_KEYS = {
     "audio_timestamp",
-    "cached_content",
     "candidate_count",
     "frequency_penalty",
-    "labels",
     "logprobs",
     "max_output_tokens",
     "media_resolution",
@@ -127,7 +124,6 @@ GOOGLE_CONFIG_KEYS = {
     "safety_settings",
     "seed",
     "service_tier",
-    "speech_config",
     "stop_sequences",
     "temperature",
     "top_k",
@@ -303,23 +299,23 @@ def _close_client(client: Any) -> None:
 
 
 # Create a fresh Google GenAI client for the configured Gemini API endpoint. The configured ASLM
-# endpoint stays authoritative, and the API key is passed only when one is set.
+# endpoint stays authoritative, the stable v1 API is used unless the endpoint pins a version, and
+# the API key is passed only when one is set.
 def _get_client():
     genai = _get_sdk()
     api_key = settings.get_google_genai_api_key()
     configured_base_url = settings.get_engine_url("google-genai")
     base_url, api_version = _normalize_google_base_url(configured_base_url)
 
-    client_kwargs: dict[str, Any] = {}
+    # Use the stable v1 API for unversioned endpoints and preserve an explicit version from the
+    # configured endpoint so gateways can expose either a root host or a versioned path.
+    http_options: dict[str, Any] = {"api_version": api_version or "v1"}
+    if base_url:
+        http_options["base_url"] = base_url
+
+    client_kwargs: dict[str, Any] = {"http_options": http_options}
     if api_key:
         client_kwargs["api_key"] = api_key
-    if base_url:
-        # Keep the configured ASLM endpoint authoritative so gateways can
-        # expose either a root host or a versioned path without double-prefixes.
-        http_options: dict[str, Any] = {"base_url": base_url}
-        if api_version:
-            http_options["api_version"] = api_version
-        client_kwargs["http_options"] = http_options
 
     return genai.Client(**client_kwargs)
 
@@ -602,7 +598,17 @@ def _tokenize_string(value: Any) -> set[str]:
     return {normalized, *[part for part in normalized.split("_") if part]}
 
 
-# Return the normalized tokens found in the keys and string values of a nested model payload.
+# Metadata keys whose values are prose or identity strings and must not be read as capability tokens.
+CAPABILITY_TEXT_EXCLUDED_KEYS = {
+    "description",
+    "display_name",
+    "name",
+    "version",
+}
+
+
+# Return the normalized tokens found in the keys and values of a nested model payload, skipping
+# descriptive text fields that are not capability metadata.
 def _collect_capability_tokens(value: Any) -> set[str]:
     if value is None:
         return set()
@@ -610,6 +616,9 @@ def _collect_capability_tokens(value: Any) -> set[str]:
     if isinstance(value, dict):
         tokens: set[str] = set()
         for key, child in value.items():
+            normalized_key = _normalize_key_name(key)
+            if normalized_key in CAPABILITY_TEXT_EXCLUDED_KEYS:
+                continue
             tokens.update(_tokenize_string(key))
             tokens.update(_collect_capability_tokens(child))
         return tokens
@@ -911,15 +920,10 @@ def _build_model_capability_snapshot(
     model_name: str,
     raw_model: dict[str, Any],
 ) -> dict[str, Any]:
-    # Gather the cached facts, the metadata tokens and whether this is a multimodal Gemini model.
+    # Gather the cached facts, the metadata tokens and the supported model actions.
     cached_capabilities = _get_cached_model_capabilities(model_name)
     capability_tokens = _collect_capability_tokens(raw_model)
     supported_actions = _extract_supported_actions(raw_model)
-    normalized_model_name = str(model_name or raw_model.get("name") or "").strip().lower()
-    known_gemini_multimodal = (
-        "gemini-" in normalized_model_name
-        and not any(marker in normalized_model_name for marker in ("embedding", "imagen", "veo"))
-    )
 
     # Explicit feature flags published in the model metadata; None means the metadata does not say.
     explicit_tool_support = _extract_feature_flag(raw_model, TOOL_CAPABILITY_NAMES)
@@ -936,53 +940,37 @@ def _build_model_capability_snapshot(
         # fall back to supported action names when the cache is still empty.
         supports_generate_content = any("generatecontent" in action for action in supported_actions)
 
-    # Tool calling: the cached fact, else the explicit flag, else a tool token or generateContent support.
-    supports_tool_calling = cached_capabilities.get("supports_tool_calling")
-    if not isinstance(supports_tool_calling, bool):
-        supports_tool_calling = (
-            bool(explicit_tool_support)
-            if explicit_tool_support is not None
-            else bool(capability_tokens & TOOL_CAPABILITY_NAMES) or supports_generate_content
-        )
+    # Resolve one capability from the cached fact, then the explicit flag, then capability tokens,
+    # and finally the generic provider fallback for content-generation models.
+    def resolve_capability(
+        cache_key: str,
+        explicit_value: bool | None,
+        capability_names: set[str],
+        generic_fallback: bool,
+    ) -> bool:
+        cached_value = cached_capabilities.get(cache_key)
+        if isinstance(cached_value, bool):
+            return cached_value
+        if explicit_value is not None:
+            return bool(explicit_value)
+        if capability_tokens & capability_names:
+            return True
+        return generic_fallback
 
-    # Vision: the cached fact, else the explicit flag, else vision/multimodal tokens or a known
-    # multimodal Gemini model that can generate content.
-    supports_vision = cached_capabilities.get("supports_vision")
-    if not isinstance(supports_vision, bool):
-        supports_vision = (
-            bool(explicit_vision_support)
-            if explicit_vision_support is not None
-            else (
-                supports_generate_content
-                and (
-                    bool(capability_tokens & VISION_CAPABILITY_NAMES)
-                    or "multimodal" in capability_tokens
-                    or known_gemini_multimodal
-                )
-            )
-        )
-
-    # Audio and video input: the cached fact, else the explicit flag, else matching tokens or a known
-    # multimodal Gemini model that can generate content.
-    supports_audio_input = cached_capabilities.get("supports_audio_input")
-    if not isinstance(supports_audio_input, bool):
-        supports_audio_input = (
-            bool(explicit_audio_input_support)
-            if explicit_audio_input_support is not None
-            else bool(capability_tokens & AUDIO_INPUT_CAPABILITY_NAMES) or (
-                supports_generate_content and known_gemini_multimodal
-            )
-        )
-
-    supports_video_input = cached_capabilities.get("supports_video_input")
-    if not isinstance(supports_video_input, bool):
-        supports_video_input = (
-            bool(explicit_video_input_support)
-            if explicit_video_input_support is not None
-            else bool(capability_tokens & VIDEO_INPUT_CAPABILITY_NAMES) or (
-                supports_generate_content and known_gemini_multimodal
-            )
-        )
+    supports_tool_calling = resolve_capability(
+        "supports_tool_calling", explicit_tool_support, TOOL_CAPABILITY_NAMES, supports_generate_content,
+    )
+    supports_vision = resolve_capability(
+        "supports_vision", explicit_vision_support, VISION_CAPABILITY_NAMES, supports_generate_content,
+    )
+    supports_audio_input = resolve_capability(
+        "supports_audio_input", explicit_audio_input_support, AUDIO_INPUT_CAPABILITY_NAMES,
+        supports_generate_content,
+    )
+    supports_video_input = resolve_capability(
+        "supports_video_input", explicit_video_input_support, VIDEO_INPUT_CAPABILITY_NAMES,
+        supports_generate_content,
+    )
 
     # Thinking: published metadata decides when it mentions reasoning at all, otherwise the cached
     # fact is used, and the default is off.
@@ -2166,6 +2154,7 @@ def _run_tool_loop(
         return
 
     # Track quotas, duplicate signatures, and repeated guardrail results.
+    tool_context = tool_registry.with_widget_turn(tool_context, tool_lookup)
     tool_quota_counters: dict[str, int] = {}
     seen_tool_signatures: set[str] = set()
     consecutive_blocked_tool_results = 0
@@ -2304,7 +2293,6 @@ def _run_tool_loop(
                             tool_event,
                             tool_quota_counters,
                             arguments=tool_call.get("arguments") or {},
-                            context=tool_context,
                         )
                         if quota_error is not None:
                             tool_result = quota_error
@@ -2464,19 +2452,13 @@ def get_model_settings(model_name: str) -> dict[str, Any]:
         if raw_model.get(field_name) is not None:
             defaults[field_name] = raw_model[field_name]
 
-    # Fill in fallback defaults: one candidate, an output limit capped at 8192 tokens and the
-    # thinking control that the model supports.
+    # Fill defaults only from values published by the model metadata. The published output limit is a
+    # ceiling, not a default generation length, so it is reported as a limit and never preset here.
     output_token_limit = _coerce_positive_int(raw_model.get("output_token_limit"))
 
     if capability_snapshot["supports_generate_content"]:
         defaults.setdefault("candidate_count", 1)
-        if output_token_limit is not None:
-            defaults.setdefault("max_output_tokens", min(output_token_limit, 8192))
-        else:
-            defaults.setdefault("max_output_tokens", 8192)
-    if capability_snapshot["supports_think_level"]:
-        defaults.setdefault("thinking_level", "medium")
-    elif capability_snapshot["supports_think_toggle"]:
+    if capability_snapshot["supports_think_toggle"]:
         defaults.setdefault("include_thoughts", True)
 
     supported_parameters = set()
@@ -2526,9 +2508,12 @@ def get_model_settings(model_name: str) -> dict[str, Any]:
     if output_token_limit is not None:
         runtime_limits["output_token_limit"] = output_token_limit
 
+    context_length = _coerce_positive_int(raw_model.get("input_token_limit")) or 0
     return {
         "model": _extract_model_name(raw_model) or model_name,
-        "context_length": _coerce_positive_int(raw_model.get("input_token_limit")) or 8192,
+        "context_length": context_length,
+        "output_token_limit": output_token_limit,
+        "metadata_complete": bool(context_length) or output_token_limit is not None,
         "defaults": defaults,
         "supported_parameters": sorted(supported_parameters, key=str.casefold),
         "supports_thinking": capability_snapshot["supports_thinking"],
@@ -2548,6 +2533,36 @@ def get_model_settings(model_name: str) -> dict[str, Any]:
         "custom_fields": [],
         "raw": raw_model,
     }
+
+
+# Count the prompt tokens of normalized messages with the native Google countTokens API; return
+# None when the request fails so the caller can use its documented fallback.
+def count_tokens(model_name: str, messages: list[dict[str, Any]]) -> int | None:
+    client = _get_client()
+    try:
+        system_instruction, contents = _build_google_contents(messages)
+        if not contents and not system_instruction:
+            return 0
+        config: dict[str, Any] = {}
+        if system_instruction:
+            config["system_instruction"] = system_instruction
+        response = client.models.count_tokens(
+            model=model_name,
+            contents=contents,
+            config=config or None,
+        )
+        payload = _to_plain_data(response)
+        total_tokens = None
+        if isinstance(payload, dict):
+            total_tokens = payload.get("total_tokens", payload.get("totalTokens"))
+        if total_tokens is None:
+            total_tokens = getattr(response, "total_tokens", None)
+        return _coerce_positive_int(total_tokens)
+    except Exception as exc:
+        logger.debug("[Google GenAI API] Native token counting failed for %s: %s", model_name, exc)
+        return None
+    finally:
+        _close_client(client)
 
 
 # Generate a streamed or non-streamed response through Google GenAI as a generator of chunks. Tool

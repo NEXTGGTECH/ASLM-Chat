@@ -73,8 +73,8 @@ class GitHubHtmlFallbackTests(SimpleTestCase):
         self, request_mock, fallback_mock
     ):
         request_mock.return_value = SimpleNamespace(
-            isError=False,
-            structuredContent={
+            is_error=False,
+            structured_content={
                 "message": "API rate limit exceeded for 192.0.2.1",
                 "documentation_url": "https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api",
             },
@@ -103,8 +103,8 @@ class GitHubHtmlFallbackTests(SimpleTestCase):
         self, request_mock, fallback_mock
     ):
         request_mock.return_value = SimpleNamespace(
-            isError=False,
-            structuredContent={"message": "API rate limit exceeded"},
+            is_error=False,
+            structured_content={"message": "API rate limit exceeded"},
             content=[],
         )
         entry = SimpleNamespace(server_id="github")

@@ -3,7 +3,7 @@
     "id": "aslm-chat",
     "name": "ASLM Chat",
     "description": "ASLM Chat Module",
-    "version": "1.0.0.19",
+    "version": "1.0.0.35",
     "is_beta": false,
     "is_experemental": false,
     "author": "NEXTGGTECH",
@@ -57,6 +57,7 @@
             "Skills",
             "MCP/mcp.json",
             "Tools/mcp-web-search/models",
+            "Tools/user_files",
             "db.sqlite3"
         ],
         "runFirstRunAfterUpdate": true
@@ -1111,26 +1112,6 @@
                 "heuristic",
                 "always"
             ]
-        },
-        {
-            "key": "web-search-localization-enabled",
-            "name": "Language-aware search",
-            "type": "bool",
-            "default": true,
-            "engine": "python-runtime",
-            "getExec": "main.py get_setting --key web-search-localization-enabled",
-            "setExec": "main.py set_setting --key web-search-localization-enabled --value {value}",
-            "category": "web-search-search"
-        },
-        {
-            "key": "web-search-localization-penalty",
-            "name": "Foreign-language penalty",
-            "type": "number",
-            "default": 0.12,
-            "engine": "python-runtime",
-            "getExec": "main.py get_setting --key web-search-localization-penalty",
-            "setExec": "main.py set_setting --key web-search-localization-penalty --value {value}",
-            "category": "web-search-search"
         },
         {
             "key": "web-search-rich-cards-enabled",

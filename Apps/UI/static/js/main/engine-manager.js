@@ -1,6 +1,6 @@
 // Copyright NEXTGGTECH. Elastic License 2.0.
 
-import { getJson, postJson } from './api.js';
+import { getJson, isTransientRequestError, postJson } from './api.js';
 import { t } from './i18n.js';
 import { confirmDialog, textDialog } from '../ui/dialogs.js';
 import { LLM_PARAMETER_OPTION_SETS } from './constants.js';
@@ -15,6 +15,29 @@ export function createEngineManager(context, dependencies) {
   const LAST_MODEL_STORAGE_KEY = 'aslm.lastModelByEngine';
   let pendingPresetSync = null;
   let presetSyncRequest = Promise.resolve();
+  let settingsWrites = Promise.resolve();
+  let settingsWriteCount = 0;
+  let settingsRead = null;
+  let settingsRetryTimer = null;
+  let modelInfoRetryTimer = null;
+  let modelInfoRefreshTimer = null;
+  let modelInfoRefreshedAt = 0;
+  const MODEL_INFO_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
+  const LOCAL_MODEL_METADATA_KEYS = [
+    'context_length',
+    'output_token_limit',
+    'supports_vision',
+    'supports_audio_input',
+    'supports_video_input',
+    'supports_tool_calling',
+    'supports_thinking',
+    'supports_think_level',
+    'think_param_name',
+    'think_level_param_name',
+    'think_level_options'
+  ];
+  let ollamaListRetryStartedAt = null;
+  const ollamaStartupGraceMs = 15000;
 
   // Last-model persistence helpers.
   // Read the serialized map of last selected models by engine.
@@ -96,7 +119,7 @@ export function createEngineManager(context, dependencies) {
       presets: []
     };
     dom.$presetSelector.empty().append('<option value="">Default</option>');
-    dom.$presetGroup.hide();
+    dom.$presetGroup.detach();
     dom.$presetRenameBtn.prop('disabled', true);
     dom.$presetDeleteBtn.prop('disabled', true);
   }
@@ -130,7 +153,9 @@ export function createEngineManager(context, dependencies) {
     const isDefaultPreset = !activePreset || !!activePreset.is_default;
     dom.$presetRenameBtn.prop('disabled', isDefaultPreset);
     dom.$presetDeleteBtn.prop('disabled', isDefaultPreset);
-    dom.$presetGroup.show();
+    if (!dom.$presetGroup.get(0).isConnected) {
+      dom.$modelSettingsGroup.after(dom.$presetGroup);
+    }
   }
 
 
@@ -199,54 +224,113 @@ export function createEngineManager(context, dependencies) {
     }
   }
 
-  // Rebuild the engine address and API key controls for the active engine.
+  // Mount the password input only while an API key can be entered or replaced.
+  function updateApiKeyInput(active) {
+    if (active) {
+      if (!dom.$engineApiKeyInput.parent().length) {
+        dom.$engineApiKeyHint.before(dom.$engineApiKeyInput);
+      }
+    } else {
+      dom.$engineApiKeyInput.val('').detach();
+    }
+  }
+
+  // Mount the connection fields supported by the active engine with their effective values.
   function updateEngineAddressUi() {
     const adapter = getEngineAdapter(getActiveEngine());
-    const addressKey = adapter.addressKey || null;
-    const hasEditableAddress = Boolean(addressKey);
-    const apiKeyKey = getEngineApiKeyKey(adapter.id);
-    const hasApiKeySupport = Boolean(apiKeyKey);
-    const apiKeyRequired = Boolean(adapter.apiKeyRequired);
-    const hasStoredApiKey = hasApiKeySupport && hasStoredEngineApiKey(adapter.id);
-
-    dom.$engineAddressGroup.toggle(hasEditableAddress);
-    dom.$engineAddressHint.text(adapter.addressHint || t('settings.engineAddressHint'));
-    dom.$engineApiKeyGroup.toggle(hasApiKeySupport);
-
-    if (!hasEditableAddress) {
-      setEngineAddressStatus('Managed', null);
-    } else {
+    if (adapter.addressKey) {
       dom.$engineAddressInput.val(getEngineAddress(adapter.id));
+      dom.$engineAddressHint.text(adapter.addressHint || t('settings.engineAddressHint'));
       setEngineAddressStatus('Saved', null);
+      if (!dom.$engineAddressGroup.get(0).isConnected) {
+        dom.$engineSettingsGroup.after(dom.$engineAddressGroup);
+      }
+    } else {
+      dom.$engineAddressGroup.detach();
     }
 
-    if (!hasApiKeySupport) {
-      dom.$engineApiKeyToggleRow.show();
-      dom.$engineApiKeyEnabled.prop('checked', false);
-      dom.$engineApiKeyInput.val('').hide();
-      setEngineApiKeyStatus('Off', null);
+    if (!getEngineApiKeyKey(adapter.id)) {
+      dom.$engineApiKeyGroup.detach();
+      dom.$engineApiKeyInput.val('');
       return;
     }
 
     // Engines that always need a key (e.g. Gemini) skip the on/off toggle and
     // keep the key field visible so it can always be entered or replaced.
-    dom.$engineApiKeyToggleRow.toggle(!apiKeyRequired);
-    const keyFieldActive = apiKeyRequired || hasStoredApiKey;
+    const hasStoredApiKey = hasStoredEngineApiKey(adapter.id);
+    if (adapter.apiKeyRequired) {
+      dom.$engineApiKeyToggleRow.detach();
+    } else if (!dom.$engineApiKeyToggleRow.parent().length) {
+      dom.$engineApiKeyLabel.after(dom.$engineApiKeyToggleRow);
+    }
+    const keyFieldActive = adapter.apiKeyRequired || hasStoredApiKey;
     dom.$engineApiKeyEnabled.prop('checked', keyFieldActive);
     dom.$engineApiKeyInput.val('');
-    dom.$engineApiKeyInput.toggle(keyFieldActive);
     dom.$engineApiKeyInput.attr(
       'placeholder',
       hasStoredApiKey ? 'Stored API key. Enter a new one to replace it' : 'Enter a new API key'
     );
+    updateApiKeyInput(keyFieldActive);
     setEngineApiKeyStatus(hasStoredApiKey ? 'On' : 'Off', null);
+    if (!dom.$engineApiKeyGroup.get(0).isConnected) {
+      dom.$modelSettingsGroup.before(dom.$engineApiKeyGroup);
+    }
   }
 
-  // Reset all model-dependent UI state to a neutral placeholder.
-  function resetModelUiState(message) {
-    dom.$ollamaModelsHint.prop('hidden', true);
-    parametersUi.showModelPlaceholder(message || 'Models load on demand');
+  // Show the metadata editor button and manual-entry notice for the selected model.
+  function updateModelMetadataButton() {
+    const hasModel = Boolean(getSelectedModelName());
+    const info = state.currentModelInfo;
+    const contextLength = Number(info && info.context_length);
+    const missingMetadata = Boolean(info) && (
+      info.metadata_complete === false
+      || !Number.isFinite(contextLength)
+      || contextLength <= 0
+    );
+    dom.$modelMetadataBtn.toggle(hasModel);
+    dom.$modelMetadataBtn.parent('.preset-actions').toggle(hasModel);
+    dom.$modelMetadataNotice.toggle(hasModel && missingMetadata);
+  }
+
+  // Apply saved metadata overrides locally so the notice reacts before the model info reloads.
+  function applyLocalModelMetadata(metadata) {
+    const info = state.currentModelInfo;
+    if (!info) {
+      return;
+    }
+    const overrides = metadata && typeof metadata === 'object' ? metadata : {};
+    const hasOverrides = Object.keys(overrides).length > 0;
+    const baseline = info.engine_metadata && typeof info.engine_metadata === 'object'
+      ? info.engine_metadata
+      : {
+          ...LOCAL_MODEL_METADATA_KEYS.reduce(function captureValue(result, key) {
+            if (Object.prototype.hasOwnProperty.call(info, key)) {
+              result[key] = info[key];
+            }
+            return result;
+          }, {}),
+          metadata_complete: info.metadata_complete,
+          metadata_fallback: info.metadata_fallback
+        };
+    if (hasOverrides && !info.engine_metadata) {
+      info.engine_metadata = baseline;
+    }
+    LOCAL_MODEL_METADATA_KEYS.forEach(function applyMetadataValue(key) {
+      info[key] = Object.prototype.hasOwnProperty.call(overrides, key) ? overrides[key] : baseline[key];
+    });
+    if (!info.supports_thinking) {
+      info.supports_think_level = false;
+    }
+    info.metadata_complete = hasOverrides ? true : baseline.metadata_complete !== false;
+    info.metadata_fallback = hasOverrides ? false : baseline.metadata_fallback === true;
+    info.metadata_override = hasOverrides;
+    updateModelMetadataButton();
+  }
+
+  // Clear the selected model's details and hide the manual-metadata notice.
+  function clearModelDetails() {
     state.currentModelInfo = null;
+    state.currentModelInfoEndpoint = null;
     resetPresetUi();
     parametersUi.resetDynamicPanels();
     parametersUi.updateVisibleDividers();
@@ -254,12 +338,23 @@ export function createEngineManager(context, dependencies) {
     state.fileState.supported = false;
     resetThinkState();
     state.toolState.supported = false;
-    parametersUi.updateAvailableToolServers([], { complete: false });
+    parametersUi.clearToolCatalog();
     attachmentsUi.updateAttachmentControls();
     parametersUi.updateThinkControls();
-    parametersUi.renderToolControls();
+    updateModelMetadataButton();
   }
 
+  // Reset all model-dependent UI state to a neutral placeholder.
+  function resetModelUiState(message) {
+    window.clearTimeout(modelInfoRetryTimer);
+    clearModelInfoRefreshTimer();
+    modelInfoRefreshedAt = 0;
+    state.modelInfoRequestVersion += 1;
+    dom.$ollamaModelsHint.detach();
+    parametersUi.showModelPlaceholder(message || 'Models load on demand');
+    updateModelMetadataButton();
+    clearModelDetails();
+  }
 
   // Model cache helpers.
   // Drop the cached model list for one engine.
@@ -325,7 +420,13 @@ export function createEngineManager(context, dependencies) {
     const canonicalEngine = normalizeEngineValue(engine);
 
     // Recover fast for every engine while the model list is empty / not found.
-    if (getAvailableModelsForEngine(canonicalEngine).length === 0) {
+    if (!getSelectedModelName() || getAvailableModelsForEngine(canonicalEngine).length === 0) {
+      if (canonicalEngine === 'ollama-service' && ollamaListRetryStartedAt !== null) {
+        const elapsed = performance.now() - ollamaListRetryStartedAt;
+        if (elapsed < ollamaStartupGraceMs) {
+          return elapsed < 2000 ? 250 : 1000;
+        }
+      }
       return 2000;
     }
 
@@ -371,8 +472,28 @@ export function createEngineManager(context, dependencies) {
       : 'No models available';
   }
 
+  // Keep the loading placeholder during a short Ollama outage and retain any usable model list.
+  function showOllamaModelListFailure(error, hasModels) {
+    dom.$ollamaModelsHint.detach();
+    if (hasModels) {
+      return;
+    }
+    const transient = isTransientRequestError(error);
+    if (transient) {
+      ollamaListRetryStartedAt ??= performance.now();
+    }
+    const warmingUp = transient && ollamaListRetryStartedAt !== null
+      && performance.now() - ollamaListRetryStartedAt < ollamaStartupGraceMs;
+    const message = warmingUp ? 'Loading models...' : modelListErrorMessage('ollama-service');
+    if (dom.$modelSelector.children('option').text() !== message) {
+      parametersUi.showModelPlaceholder(message);
+      updateModelMetadataButton();
+    }
+  }
+
   // Rebuild the model selector from a successful model list and return the chosen value.
   function renderModelOptions(models, preferredModel) {
+    ollamaListRetryStartedAt = null;
     const uniqueModels = normalizeModelNames(models);
     const fallbackModel = uniqueModels[0] || '';
     const rememberedModel = getRememberedLastModel(getActiveEngine());
@@ -381,11 +502,16 @@ export function createEngineManager(context, dependencies) {
       : (uniqueModels.includes(rememberedModel) ? rememberedModel : fallbackModel);
 
     const showHint = getActiveEngine() === 'ollama-service' && uniqueModels.length === 0;
-    dom.$ollamaModelsHint.prop('hidden', !showHint);
+    if (showHint) {
+      dom.$modelSettingsGroup.append(dom.$ollamaModelsHint);
+    } else {
+      dom.$ollamaModelsHint.detach();
+    }
     if (!uniqueModels.length) {
       parametersUi.showModelPlaceholder(showHint
         ? t('settings.ollamaNoModels', null, 'No Ollama models found')
         : 'No models available');
+      updateModelMetadataButton();
       return '';
     }
 
@@ -397,18 +523,23 @@ export function createEngineManager(context, dependencies) {
       }
       dom.$modelSelector.append($option);
     });
+    dom.$modelSelector.val(selectedModel);
+    updateModelMetadataButton();
 
     return selectedModel;
   }
 
-  // Fetch one model list. The backend retries Ollama while its runtime starts.
+  // Fetch one model list and let the polling loop handle transient errors.
   async function fetchModelsForEngine(engine, fetchOptions) {
     const refreshSuffix = fetchOptions?.refresh ? '&refresh=1' : '';
-    const data = await getJson(`/api/models/?engine=${encodeURIComponent(engine)}${refreshSuffix}`);
+    const data = await getJson(`/api/models/?engine=${encodeURIComponent(engine)}${refreshSuffix}`, { cache: 'no-store' });
+    if (!Array.isArray(data?.models)) {
+      throw new Error('Invalid model list');
+    }
     return data.models;
   }
 
-  // Ensure the active engine has a rendered model list and loaded model info.
+  // Render the first model list and begin loading the selected model's metadata separately.
   async function ensureModelsLoadedForActiveEngine(options) {
     const loadOptions = options || {};
     const engine = getActiveEngine();
@@ -416,7 +547,7 @@ export function createEngineManager(context, dependencies) {
 
     if (Array.isArray(state.modelsCache[engine]) && state.modelsCache[engine].length > 0) {
       const selectedModel = renderModelOptions(state.modelsCache[engine], preferredModel);
-      await loadModelInfo(selectedModel);
+      void loadModelInfo(selectedModel);
       return selectedModel;
     }
 
@@ -429,7 +560,7 @@ export function createEngineManager(context, dependencies) {
 
     state.modelsCache[engine] = models;
     const selectedModel = renderModelOptions(models, preferredModel);
-    await loadModelInfo(selectedModel);
+    void loadModelInfo(selectedModel);
     return selectedModel;
   }
 
@@ -459,75 +590,121 @@ export function createEngineManager(context, dependencies) {
 
 
   // Runtime settings.
-  // Persist one runtime settings patch and refresh local state.
-  async function saveRuntimeSettings(patch) {
-    state.runtimeSettings = await postJson('/api/runtime_settings/', patch);
-    return state.runtimeSettings;
+  // Serialize writes so slower requests cannot commit over newer changes.
+  function saveRuntimeSettings(patch) {
+    settingsWriteCount += 1;
+    const request = settingsWrites.then(() => postJson('/api/runtime_settings/', patch)).finally(function countWrite() {
+      settingsWriteCount -= 1;
+    });
+    settingsWrites = request.catch(function keepQueueOpen() {
+      // The caller handles the failure for the active selection.
+    });
+    return request;
+  }
+
+  // Apply the server's engine options and keep the custom selector in sync.
+  function applyRuntimeSettings(payload) {
+    if (JSON.stringify(payload.engine_options) !== JSON.stringify(state.runtimeSettings.engine_options)) {
+      dom.$engineSelector.empty();
+      payload.engine_options.forEach(function appendEngine(engine) {
+        dom.$engineSelector.append($('<option>').val(engine.id).text(engine.label));
+      });
+    }
+    state.runtimeSettings = payload;
+  }
+
+  // Refresh settings on entry or resume, without applying a read overtaken by a user edit.
+  function syncRuntimeSettings(initial = false) {
+    window.clearTimeout(settingsRetryTimer);
+    if (settingsRead) {
+      return settingsRead;
+    }
+
+    const selectionVersion = state.engineSelectionVersion;
+    settingsRead = settingsWrites.then(async function readRuntimeSettings() {
+      let payload;
+      try {
+        payload = await getJson('/api/runtime_settings/', { cache: 'no-store' });
+        if (!payload?.['llm-engine'] || !Array.isArray(payload.engine_options)) {
+          throw new Error('Invalid runtime settings');
+        }
+      } catch (error) {
+        if (selectionVersion === state.engineSelectionVersion) {
+          if (initial) {
+            await applyEngineSelection(getActiveEngine(), { persist: false });
+          }
+          if (isTransientRequestError(error)) {
+            settingsRetryTimer = window.setTimeout(syncRuntimeSettings, 2000);
+          }
+        }
+        return;
+      }
+
+      if (selectionVersion !== state.engineSelectionVersion) {
+        return;
+      }
+      const currentEngine = getActiveEngine();
+      const nextEngine = normalizeEngineValue(payload['llm-engine']);
+      const previousEndpoint = state.runtimeSettings.engine_urls?.[currentEngine];
+      const previousHasKey = hasStoredEngineApiKey(currentEngine);
+      applyRuntimeSettings(payload);
+      if (initial || nextEngine !== currentEngine || previousEndpoint !== payload.engine_urls?.[nextEngine]
+          || previousHasKey !== hasStoredEngineApiKey(nextEngine)) {
+        await applyEngineSelection(nextEngine, { persist: false });
+      } else {
+        dom.$engineSelector.val(currentEngine).trigger('change.settingsSelect');
+      }
+    }).finally(function finishSettingsRead() {
+      settingsRead = null;
+    });
+    return settingsRead;
   }
 
   // Switch the active engine and rebuild the model-related UI.
   async function applyEngineSelection(engine, options) {
     const settingsOptions = options || {};
-    const normalizedEngine = normalizeEngineValue(engine);
+    let normalizedEngine = normalizeEngineValue(engine);
     const selectionVersion = ++state.engineSelectionVersion;
-    state.modelInfoRequestVersion += 1;
-    const previousEngine = state.activeEngine;
     const autoLoadModels = settingsOptions.autoLoadModels !== false;
+    const preferredModel = settingsOptions.preferredModel
+      || (normalizedEngine === getActiveEngine() ? getSelectedModelName() : '');
 
     state.activeEngine = normalizedEngine;
+    ollamaListRetryStartedAt = null;
     clearModelsRefreshTimer();
     dom.$body.data('llm-engine', normalizedEngine);
-    dom.$engineSelector.val(normalizedEngine);
+    dom.$engineSelector.val(normalizedEngine).trigger('change.settingsSelect');
     updateEngineAddressUi();
     resetModelUiState('Models load on demand');
 
-    if (settingsOptions.persist === false) {
-      state.runtimeSettings['llm-engine'] = normalizedEngine;
-      clearModelCache(normalizedEngine);
-
-      if (autoLoadModels) {
-        try {
-          await ensureModelsLoadedForActiveEngine({
-            preferredModel: settingsOptions.preferredModel || ''
-          });
-        } catch (error) {
-          if (selectionVersion !== state.engineSelectionVersion) {
-            return;
-          }
-          console.error('Failed to load models after engine initialization:', error);
-          resetModelUiState(modelListErrorMessage(normalizedEngine));
-        }
-      }
-      if (selectionVersion === state.engineSelectionVersion) {
-        syncModelsRefresh();
-      }
-      return;
-    }
-
     try {
-      setEngineAddressStatus('Switching...', 'pending');
-      state.runtimeSettings = await saveRuntimeSettings({ 'llm-engine': normalizedEngine });
-      state.runtimeSettings['llm-engine'] = normalizedEngine;
-      clearModelCache(normalizedEngine);
-
-      if (selectionVersion !== state.engineSelectionVersion) {
-        return;
+      if (settingsOptions.persist !== false) {
+        setEngineAddressStatus('Switching...', 'pending');
+        const payload = await saveRuntimeSettings({ 'llm-engine': normalizedEngine });
+        if (selectionVersion !== state.engineSelectionVersion) {
+          return;
+        }
+        applyRuntimeSettings(payload);
+        normalizedEngine = normalizeEngineValue(payload['llm-engine']);
+        state.activeEngine = normalizedEngine;
+        dom.$body.data('llm-engine', normalizedEngine);
+        dom.$engineSelector.val(normalizedEngine).trigger('change.settingsSelect');
+        updateEngineAddressUi();
       }
-
-      updateEngineAddressUi();
-      setEngineAddressStatus(getEngineAddressKey(normalizedEngine) ? 'Saved' : 'Managed', null);
-
+      clearModelCache(normalizedEngine);
       if (autoLoadModels) {
         try {
-          await ensureModelsLoadedForActiveEngine({
-            preferredModel: settingsOptions.preferredModel || ''
-          });
+          await ensureModelsLoadedForActiveEngine({ preferredModel });
         } catch (error) {
           if (selectionVersion !== state.engineSelectionVersion) {
             return;
           }
-          console.error('Failed to load models after engine switch:', error);
-          resetModelUiState(modelListErrorMessage(normalizedEngine));
+          if (normalizedEngine === 'ollama-service') {
+            showOllamaModelListFailure(error, false);
+          } else {
+            console.error('Failed to load engine models:', error);
+            resetModelUiState(modelListErrorMessage(normalizedEngine));
+          }
         }
       }
 
@@ -538,12 +715,7 @@ export function createEngineManager(context, dependencies) {
       if (selectionVersion !== state.engineSelectionVersion) {
         return;
       }
-      state.activeEngine = previousEngine;
-      state.runtimeSettings['llm-engine'] = previousEngine;
-      dom.$body.data('llm-engine', previousEngine);
-      dom.$engineSelector.val(previousEngine);
-      updateEngineAddressUi();
-      resetModelUiState('Models load on demand');
+      await syncRuntimeSettings();
       syncModelsRefresh();
       throw error;
     }
@@ -562,25 +734,27 @@ export function createEngineManager(context, dependencies) {
 
     const refreshVersion = state.engineSelectionVersion;
     const previousModels = normalizeModelNames(state.modelsCache[engine] || getAvailableModelsForEngine(engine));
-    const previousSelectedModel = getSelectedModelName();
-    const hadRenderedOptions = dom.$modelSelector.children().length > 0;
 
     state.modelsRefreshInFlight = true;
 
     try {
-      // Bypass the backend list cache so the poll reflects the live engine state.
-      const refreshedModels = normalizeModelNames(await fetchModelsForEngine(engine, { refresh: true }));
+      // Ollama shares a short cache with the background inventory. Other engines require a forced probe.
+      const refresh = engine !== 'ollama-service';
+      const refreshedModels = normalizeModelNames(await fetchModelsForEngine(engine, { refresh }));
 
       if (refreshVersion !== state.engineSelectionVersion || getActiveEngine() !== engine) {
         return;
       }
 
+      ollamaListRetryStartedAt = null;
       state.modelsCache[engine] = refreshedModels;
 
-      const shouldRerender = !hadRenderedOptions
+      const previousSelectedModel = getSelectedModelName();
+      const shouldRerender = !dom.$modelSelector.children().length
         || !areModelListsEqual(previousModels, refreshedModels)
+        || (!previousSelectedModel && refreshedModels.length > 0)
         || (previousSelectedModel && !refreshedModels.includes(previousSelectedModel))
-        || (engine === 'ollama-service' && refreshedModels.length === 0 && dom.$ollamaModelsHint.prop('hidden'));
+        || (engine === 'ollama-service' && refreshedModels.length === 0 && !dom.$ollamaModelsHint.get(0).isConnected);
 
       if (!shouldRerender) {
         return;
@@ -588,16 +762,13 @@ export function createEngineManager(context, dependencies) {
 
       const selectedModel = renderModelOptions(refreshedModels, previousSelectedModel);
       if (selectedModel !== previousSelectedModel) {
-        await loadModelInfo(selectedModel);
+        void loadModelInfo(selectedModel);
       }
     } catch (error) {
       if (refreshVersion === state.engineSelectionVersion && engine === 'ollama-service') {
-        dom.$ollamaModelsHint.prop('hidden', true);
-        if (previousModels.length === 0) {
-          const message = modelListErrorMessage(engine);
-          if (dom.$modelSelector.children('option').text() !== message) {
-            parametersUi.showModelPlaceholder(message);
-          }
+        showOllamaModelListFailure(error, previousModels.length > 0);
+        if (isTransientRequestError(error)) {
+          return;
         }
       }
       throw error;
@@ -668,49 +839,93 @@ export function createEngineManager(context, dependencies) {
 
 
   // Model info loading.
+  // Clear the scheduled daily metadata re-check.
+  function clearModelInfoRefreshTimer() {
+    if (modelInfoRefreshTimer !== null) {
+      window.clearTimeout(modelInfoRefreshTimer);
+      modelInfoRefreshTimer = null;
+    }
+  }
+
+  // Schedule one metadata re-check a day after the last successful model info load.
+  function scheduleModelInfoRefresh() {
+    clearModelInfoRefreshTimer();
+    modelInfoRefreshedAt = Date.now();
+    modelInfoRefreshTimer = window.setTimeout(function refreshModelInfo() {
+      modelInfoRefreshTimer = null;
+      const modelName = getSelectedModelName();
+      if (modelName) {
+        void loadModelInfo(modelName);
+      }
+    }, MODEL_INFO_REFRESH_INTERVAL_MS);
+  }
+
+  // Re-check the selected model metadata when a daily interval passed while the page was hidden.
+  function refreshModelInfoIfStale() {
+    if (!modelInfoRefreshedAt || Date.now() - modelInfoRefreshedAt < MODEL_INFO_REFRESH_INTERVAL_MS) {
+      return;
+    }
+    const modelName = getSelectedModelName();
+    if (modelName) {
+      void loadModelInfo(modelName);
+    }
+  }
+
   // Load capabilities and defaults for the selected model.
-  async function loadModelInfo(model) {
+  async function loadModelInfo(model, retryDelay = 1000) {
+    window.clearTimeout(modelInfoRetryTimer);
+    clearModelInfoRefreshTimer();
     const requestedEngine = getActiveEngine();
     const requestedEndpoint = getModelEndpoint(requestedEngine, state.runtimeSettings);
     const selectionVersion = state.engineSelectionVersion;
     const requestVersion = ++state.modelInfoRequestVersion;
 
-    if (state.currentModelInfo?.model !== model || state.currentModelInfo?.engine !== requestedEngine
-      || state.currentModelInfoEndpoint !== requestedEndpoint) {
-      state.toolState.supported = false;
-      parametersUi.updateAvailableToolServers([], { complete: false });
+    const matchesCurrentModel = state.currentModelInfo?.model === model && state.currentModelInfo?.engine === requestedEngine
+      && state.currentModelInfoEndpoint === requestedEndpoint;
+    if (!matchesCurrentModel) {
+      clearModelDetails();
+    }
+    if (!model) {
+      return;
     }
 
-    if (!model) {
-      state.currentModelInfo = null;
-      resetPresetUi();
-      parametersUi.resetDynamicPanels();
-      parametersUi.updateVisibleDividers();
-      state.visionState.supported = false;
-      state.fileState.supported = false;
-      resetThinkState();
-      state.toolState.supported = false;
-      parametersUi.updateAvailableToolServers([], { complete: false });
-      attachmentsUi.updateAttachmentControls();
-      parametersUi.updateThinkControls();
-      parametersUi.renderToolControls();
-      return;
+    // Restrict replies and retries to the active model and connection.
+    function isCurrentRequest() {
+      return requestVersion === state.modelInfoRequestVersion && selectionVersion === state.engineSelectionVersion
+        && requestedEngine === getActiveEngine() && model === getSelectedModelName();
+    }
+
+    // Re-read transient or provisional metadata independently of the model list poll.
+    function retryModelInfo() {
+      modelInfoRetryTimer = window.setTimeout(function loadCurrentModelAgain() {
+        if (isCurrentRequest()) {
+          void loadModelInfo(model, Math.min(retryDelay * 2, 15000));
+        }
+      }, retryDelay);
     }
 
     try {
       if (pendingPresetSync && pendingPresetSync.model === model && pendingPresetSync.engine === requestedEngine) {
         await flushPresetSync();
       }
-      const data = await getJson(`/api/model_info/?engine=${encodeURIComponent(requestedEngine)}&model=${encodeURIComponent(model)}&include_tools=0`);
+      const query = new URLSearchParams({ engine: requestedEngine, model, include_tools: '0' });
+      const data = await getJson('/api/model_info/?' + query, { cache: 'no-store' });
 
-      if (requestVersion !== state.modelInfoRequestVersion || selectionVersion !== state.engineSelectionVersion
-        || requestedEngine !== getActiveEngine() || model !== getSelectedModelName()) {
+      if (!isCurrentRequest()) {
         return;
+      }
+      if (!data || data.metadata_fallback) {
+        retryModelInfo();
+        if (!data || matchesCurrentModel) {
+          return;
+        }
       }
 
       // Rebuild all capability-dependent panels from the latest payload.
       state.currentModelInfo = data;
       state.currentModelInfoEndpoint = requestedEndpoint;
+      updateModelMetadataButton();
+      scheduleModelInfoRefresh();
       rememberLastModel(requestedEngine, model);
       parametersUi.resetDynamicPanels();
       applyPresetState(
@@ -728,7 +943,7 @@ export function createEngineManager(context, dependencies) {
           console.error('Failed to load tools', error);
         });
       } else {
-        parametersUi.updateAvailableToolServers([]);
+        parametersUi.clearToolCatalog();
       }
 
       state.visionState.supported = !!data.supports_vision;
@@ -788,23 +1003,17 @@ export function createEngineManager(context, dependencies) {
 
       parametersUi.renderModelParameters(data, defaults);
     } catch (error) {
-      if (requestVersion !== state.modelInfoRequestVersion || selectionVersion !== state.engineSelectionVersion) {
+      if (!isCurrentRequest()) {
+        return;
+      }
+      if (isTransientRequestError(error)) {
+        retryModelInfo();
+      }
+      if (matchesCurrentModel) {
         return;
       }
 
-      state.currentModelInfo = null;
-      resetPresetUi();
-      parametersUi.resetDynamicPanels();
-      parametersUi.updateVisibleDividers();
-      parametersUi.updateAvailableToolServers([], { complete: false });
-      state.visionState.supported = false;
-      state.fileState.supported = false;
-      resetThinkState();
-      state.toolState.supported = false;
-      parametersUi.renderThinkLevelControls();
-      attachmentsUi.updateAttachmentControls();
-      parametersUi.updateThinkControls();
-      parametersUi.renderToolControls();
+      clearModelDetails();
       console.error('Failed to load model parameters', error);
     }
   }
@@ -921,35 +1130,32 @@ export function createEngineManager(context, dependencies) {
   async function persistEngineAddress() {
     const engine = getActiveEngine();
     const addressKey = getEngineAddressKey(engine);
-    const addressValue = dom.$engineAddressInput.val().trim();
-    const selectionVersion = ++state.engineSelectionVersion;
-
     if (!addressKey) {
       return;
     }
 
+    const addressValue = dom.$engineAddressInput.val().trim();
     clearModelsRefreshTimer();
 
-    if ((state.runtimeSettings[addressKey] || '') === addressValue) {
+    if (!settingsWriteCount && (state.runtimeSettings[addressKey] || '') === addressValue) {
       setEngineAddressStatus('Saved', null);
       syncModelsRefresh();
       return;
     }
 
+    const selectionVersion = ++state.engineSelectionVersion;
     try {
       setEngineAddressStatus('Saving...', 'pending');
-      state.runtimeSettings = await saveRuntimeSettings({ [addressKey]: addressValue });
-      await refreshActiveEngineModels({
-        engine,
-        selectionVersion,
-        preferredModel: ''
-      });
-      syncModelsRefresh();
+      await applyConnectionSettings({ [addressKey]: addressValue }, selectionVersion);
     } catch (error) {
-      console.error('Failed to save engine address:', error);
-      resetModelUiState('No models available');
-      setEngineAddressStatus('Error', 'error');
-      syncModelsRefresh();
+      if (selectionVersion === state.engineSelectionVersion) {
+        console.error('Failed to save engine address:', error);
+        setEngineAddressStatus('Error', 'error');
+      }
+    } finally {
+      if (selectionVersion === state.engineSelectionVersion) {
+        syncModelsRefresh();
+      }
     }
   }
 
@@ -962,26 +1168,14 @@ export function createEngineManager(context, dependencies) {
     }
 
     const isEnabled = dom.$engineApiKeyEnabled.is(':checked');
-    dom.$engineApiKeyInput.toggle(isEnabled);
+    updateApiKeyInput(isEnabled);
     if (isEnabled) {
       setEngineApiKeyStatus('On', null);
       dom.$engineApiKeyInput.trigger('focus');
       return;
     }
 
-    try {
-      const selectionVersion = ++state.engineSelectionVersion;
-      setEngineApiKeyStatus('Saving...', 'pending');
-      state.runtimeSettings = await saveRuntimeSettings({ [apiKeyKey]: '' });
-      await refreshActiveEngineModels({
-        engine,
-        selectionVersion
-      });
-    } catch (error) {
-      console.error('Failed to update API key state:', error);
-      resetModelUiState('No models available');
-      setEngineApiKeyStatus('Error', 'error');
-    }
+    await saveEngineApiKey(apiKeyKey, '');
   }
 
   // Persist a new API key for the active engine.
@@ -998,24 +1192,46 @@ export function createEngineManager(context, dependencies) {
       return;
     }
 
+    await saveEngineApiKey(apiKeyKey, apiKeyValue);
+  }
+
+  // Reload models using the effective connection returned by the server.
+  async function applyConnectionSettings(patch, selectionVersion) {
+    const payload = await saveRuntimeSettings(patch);
+    if (selectionVersion !== state.engineSelectionVersion) {
+      return;
+    }
+    applyRuntimeSettings(payload);
+    const engine = normalizeEngineValue(payload['llm-engine']);
+    if (engine !== getActiveEngine()) {
+      await applyEngineSelection(engine, { persist: false });
+      return;
+    }
+    await refreshActiveEngineModels({ engine, selectionVersion });
+  }
+
+  // Save a key change and retire responses from superseded settings operations.
+  async function saveEngineApiKey(apiKeyKey, apiKeyValue) {
+    const selectionVersion = ++state.engineSelectionVersion;
+    clearModelsRefreshTimer();
     try {
-      const selectionVersion = ++state.engineSelectionVersion;
       setEngineApiKeyStatus('Saving...', 'pending');
-      state.runtimeSettings = await saveRuntimeSettings({ [apiKeyKey]: apiKeyValue });
-      dom.$engineApiKeyInput.val('');
-      await refreshActiveEngineModels({
-        engine,
-        selectionVersion
-      });
+      await applyConnectionSettings({ [apiKeyKey]: apiKeyValue }, selectionVersion);
     } catch (error) {
-      console.error('Failed to save API key:', error);
-      resetModelUiState('No models available');
-      setEngineApiKeyStatus('Error', 'error');
+      if (selectionVersion === state.engineSelectionVersion) {
+        console.error('Failed to save API key:', error);
+        setEngineApiKeyStatus('Error', 'error');
+      }
+    } finally {
+      if (selectionVersion === state.engineSelectionVersion) {
+        syncModelsRefresh();
+      }
     }
   }
 
   return {
     applyEngineSelection,
+    applyLocalModelMetadata,
     createPreset,
     deletePreset,
     fetchModelsForEngine,
@@ -1030,6 +1246,7 @@ export function createEngineManager(context, dependencies) {
     persistApiKey,
     persistEngineAddress,
     refreshActiveEngineModels,
+    refreshModelInfoIfStale,
     rememberLastModel,
     renamePreset,
     resetModelUiState,
@@ -1037,6 +1254,7 @@ export function createEngineManager(context, dependencies) {
     selectPreset,
     setEngineAddressStatus,
     syncModelsRefresh,
+    syncRuntimeSettings,
     updateEngineAddressUi
   };
 }

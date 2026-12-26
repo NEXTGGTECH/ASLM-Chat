@@ -65,7 +65,8 @@
     "requiresDocker": "Questo strumento richiede Docker",
     "refreshDocker": "Ricontrolla Docker",
     "unsupportedByModel": "Il modello non supporta gli strumenti",
-    "dockerRequiredShort": "Docker richiesto"
+    "dockerRequiredShort": "Docker richiesto",
+    "webSearchApiHint": "Per ottenere i migliori risultati di ricerca, aggiungi le chiavi API dei provider di ricerca in Impostazioni -> ASLM-Chat -> WebSearch API"
   },
   "common": {
     "download": "Scarica",
@@ -185,7 +186,7 @@
     "model": "Modello",
     "modelsLoadOnDemand": "I modelli si caricano su richiesta",
     "ollamaModelsDownloadHint": "Per scaricare un modello, apri \"Download\" in ASLM e seleziona \"ASLM Chat - Ollama\" o \"ASLM Chat - Ollama (HF)\"",
-    "ollamaModelsPathHint": "Se hai già scaricato modelli Ollama al di fuori di ASLM, apri \"Impostazioni -> ASLM Chat -> Motori\" e indica la cartella in \"Usa un percorso modelli Ollama personalizzato\"",
+    "ollamaModelsPathHint": "Se hai già scaricato modelli Ollama al di fuori di ASLM, apri \"Impostazioni -> ASLM Chat -> Engines\" e indica la cartella in \"Usa un percorso modelli Ollama personalizzato\"",
     "ollamaNoModels": "Nessun modello Ollama trovato",
     "ollamaUnavailable": "Impossibile caricare l'elenco dei modelli Ollama",
     "visionModel": "Modello visione",
@@ -242,6 +243,28 @@
   },
   "messages": {
     "widgetReset": "Ripristina parametri",
+    "widget": {
+      "source": "Fonte",
+      "copy": "Copia",
+      "copied": "Copiato",
+      "copyFailed": "Impossibile copiare",
+      "insertDraft": "Inserisci nel messaggio",
+      "draftInserted": "Inserito nel messaggio",
+      "draftUnavailable": "Editor del messaggio non disponibile",
+      "resetZoom": "Ripristina lo zoom",
+      "zoomIn": "Ingrandisci",
+      "zoomOut": "Riduci",
+      "panLeft": "Sposta a sinistra",
+      "panRight": "Sposta a destra",
+      "swapUnits": "Scambia le unità",
+      "fromAmount": "Valore di partenza",
+      "toAmount": "Valore di arrivo",
+      "fromUnit": "Unità di partenza",
+      "toUnit": "Unità di arrivo",
+      "matchOverview": "Panoramica",
+      "matchTeam": "Squadra",
+      "matchTotal": "Totale"
+    },
     "branch": "Crea una diramazione da qui",
     "editMessage": "Modifica messaggio",
     "editTitle": "Modifica messaggio",
@@ -386,7 +409,12 @@
     "pastedUploadFailed": "Caricamento non riuscito",
     "pastedTypeLabel": "Incollato",
     "editPastedTitle": "Modifica contenuto incollato",
-    "editPastedPlaceholder": "Modifica il testo incollato. Usa Ctrl/Cmd+Invio per salvare."
+    "editPastedPlaceholder": "Modifica il testo incollato. Usa Ctrl/Cmd+Invio per salvare.",
+    "pastedName": "Testo incollato",
+    "pasteAsText": "Incolla come testo",
+    "viewPastedTitle": "Testo incollato",
+    "viewPastedFailed": "Impossibile caricare il testo incollato",
+    "close": "Chiudi"
   },
   "errors": {
     "generic": "Si è verificato un errore",
@@ -660,5 +688,20 @@
       "required": "Compila questo campo",
       "wrongTransport": "Questo campo appartiene all’altro tipo di connessione"
     }
+  },
+  "modelMetadata": {
+    "title": "Editor dei metadati del modello",
+    "intro": "Regola i limiti, le capacità e i parametri di ragionamento del modello quando il motore non li indica o li indica in modo errato. Ogni campo mostra il valore attualmente in vigore. Le modifiche valgono solo per questo modello sul motore attuale. Usa il pulsante di ripristino accanto a un campo modificato per tornare al valore del motore",
+    "limits": "Limiti",
+    "capabilities": "Capacità",
+    "thinkParamName": "Parametro dell'interruttore",
+    "thinkLevelParamName": "Parametro di livello",
+    "thinkLevelOptions": "Valori di livello",
+    "optionsHint": "Valori separati da virgole",
+    "on": "Attivo",
+    "reset": "Reimposta",
+    "resetField": "Ripristina il valore del motore",
+    "invalidNumber": "I limiti devono essere numeri interi positivi",
+    "missingNotice": "Il motore non ha fornito metadati completi per questo modello. Inserisci i valori mancanti, inclusa la lunghezza del contesto, nell'editor dei metadati del modello"
   }
 }

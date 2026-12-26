@@ -449,13 +449,15 @@
   position: relative;
 }
 
-.ollama-models-hint {
+.ollama-models-hint,
+.settings-notice {
   padding: 8px;
   border-radius: var(--r-sm);
   background: var(--surface-tertiary);
   color: var(--c-text);
   font-size: var(--font-size-caption-1);
   line-height: var(--leading-ui);
+  overflow-wrap: anywhere;
 }
 
 .ollama-models-hint p {
@@ -851,7 +853,6 @@
   min-height: 28px;
   color: var(--c-text);
   font-size: var(--font-size-caption-2);
-  cursor: pointer;
   -webkit-user-select: none;
   -moz-user-select: none;
   -ms-user-select: none;
@@ -900,6 +901,7 @@
   border-radius: 999px;
   background: var(--surface-tertiary);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.02);
+  pointer-events: none;
   transition: background var(--t-fast), border-color var(--t-fast), box-shadow var(--t-fast);
 }
 
@@ -991,7 +993,6 @@
 /* Inline label + switch (boolean params and optional-value toggles). */
 .setting-label-switch {
   gap: 10px;
-  cursor: pointer;
 }
 
 .setting-label-text {
@@ -1575,8 +1576,24 @@
   cursor: pointer;
 }
 
-.file-preview-chip.is-pasted:hover {
+.file-preview-insert-text {
+  grid-column: 2;
+  justify-self: start;
+  margin-top: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface-tertiary);
+  color: var(--c-text);
+  font-size: var(--font-size-caption-2);
+  line-height: var(--leading-ui);
+  cursor: pointer;
+}
+
+.file-preview-insert-text:focus-visible {
   border-color: var(--c-primary);
+  color: var(--c-primary);
+  outline: none;
 }
 
 .file-preview-chip.is-url {
@@ -1797,7 +1814,6 @@
   bottom: calc(100% + 8px);
   z-index: 60;
   width: min(268px, calc(100vw - 36px));
-  max-height: min(380px, 52vh);
   overflow: visible;
   padding: 8px;
   border: 1px solid var(--c-border-strong);
@@ -3439,6 +3455,25 @@
   white-space: normal;
 }
 
+.msg-upload-file-chip.is-pasted {
+  cursor: pointer;
+}
+
+.msg-upload-file-chip.is-pasted:focus-visible {
+  border-color: var(--activity-card-border-hover);
+  background: var(--activity-card-bg-hover);
+  outline: none;
+}
+
+.msg-upload-file-chip.is-pasted .msg-upload-file-badge {
+  box-sizing: border-box;
+  padding: 0 2px;
+  overflow: hidden;
+  font-size: 9px;
+  line-height: 1.05;
+  text-align: center;
+}
+
 .msg-upload-file-badge {
   display: flex;
   align-items: center;
@@ -4709,22 +4744,6 @@
   white-space: pre-wrap;
 }
 
-.msg-stream-reveal-tail {
-  animation-duration: 150ms;
-  animation-delay: var(--stream-reveal-delay, 0ms);
-  animation-timing-function: cubic-bezier(0.16, 0.82, 0.24, 1);
-  animation-fill-mode: both;
-  will-change: opacity;
-}
-
-.msg-stream-reveal-tail--even {
-  animation-name: msg-stream-reveal-tail-in-even;
-}
-
-.msg-stream-reveal-tail--odd {
-  animation-name: msg-stream-reveal-tail-in-odd;
-}
-
 .typing-indicator {
   display: flex;
   gap: 4px;
@@ -4772,29 +4791,8 @@
   }
 }
 
-@keyframes msg-stream-reveal-tail-in-even {
-  from {
-    opacity: var(--stream-reveal-start-opacity, 0.28);
-  }
-
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes msg-stream-reveal-tail-in-odd {
-  from {
-    opacity: var(--stream-reveal-start-opacity, 0.28);
-  }
-
-  to {
-    opacity: 1;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .msg-stream-text.is-live,
-  .msg-stream-reveal-tail {
+  .msg-stream-text.is-live {
     animation: none !important;
   }
 }
@@ -6569,14 +6567,14 @@ body.is-resizing-reasoning-drawer * {
 }
 
 .aslm-dialog--editor {
-  width: min(720px, 94vw);
-  max-height: 72vh;
+  width: min(936px, 94vw);
+  max-height: 94vh;
 }
 
 .aslm-dialog-textarea {
   width: 100%;
-  min-height: 220px;
-  max-height: 48vh;
+  min-height: 286px;
+  max-height: 62vh;
   resize: vertical;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   font-size: 13px;
@@ -6586,14 +6584,199 @@ body.is-resizing-reasoning-drawer * {
   border-radius: var(--r-sm);
   background: var(--surface-primary);
   color: var(--c-text);
-  white-space: pre;
-  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .aslm-dialog-textarea:focus {
   outline: none;
   border-color: var(--c-primary);
   box-shadow: 0 0 0 1px var(--focus-ring);
+}
+
+.aslm-dialog-textarea--readonly {
+  resize: none;
+  cursor: text;
+}
+
+/* Model metadata editor */
+.model-metadata-dialog {
+  width: min(560px, 100%);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.model-metadata-dialog .aslm-dialog-title {
+  margin-bottom: var(--space-3);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.model-metadata-intro {
+  padding: var(--space-2);
+  border-radius: var(--r-sm);
+  background: var(--surface-tertiary);
+  color: var(--c-text);
+  font-size: var(--font-size-caption-1);
+  line-height: var(--leading-ui);
+}
+
+.model-metadata-intro p {
+  margin: 0;
+}
+
+.model-metadata-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  min-height: 0;
+  margin-top: var(--space-4);
+  overflow-y: auto;
+}
+
+.model-metadata-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.model-metadata-section-title {
+  color: var(--c-text);
+  font-size: var(--font-size-body-2);
+  font-weight: 700;
+  line-height: var(--leading-ui);
+}
+
+.model-metadata-row {
+  display: grid;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+  column-gap: var(--space-4);
+  align-items: start;
+}
+
+.model-metadata-label {
+  padding-top: 10px;
+  color: var(--c-text);
+  font-size: var(--font-size-caption-1);
+  line-height: var(--leading-ui);
+  overflow-wrap: anywhere;
+}
+
+.model-metadata-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.model-metadata-control {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.model-metadata-control > .aslm-dialog-input,
+.model-metadata-control > .settings-select-wrap {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+
+.model-metadata-input {
+  min-width: 0;
+}
+
+.model-metadata-description {
+  color: var(--c-text-muted);
+  font-size: var(--font-size-caption-2);
+  line-height: var(--leading-ui);
+}
+
+.model-metadata-reset {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--r-md);
+  background: var(--surface-tertiary);
+  color: var(--c-text-muted);
+  cursor: pointer;
+  animation: model-metadata-reset-in var(--t-fast);
+  transition: border-color var(--t-fast), background var(--t-fast), color var(--t-fast);
+}
+
+.model-metadata-reset:hover:not(:disabled) {
+  border-color: var(--c-gray-2);
+  background: var(--surface-hover);
+  color: var(--c-text);
+}
+
+.model-metadata-reset:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 2px;
+}
+
+.model-metadata-reset:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.model-metadata-reset-icon {
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  -webkit-mask: url("../../img/ui/state-refresh.svg") center / contain no-repeat;
+  mask: url("../../img/ui/state-refresh.svg") center / contain no-repeat;
+}
+
+.model-metadata-actions {
+  flex-shrink: 0;
+}
+
+.model-metadata-actions .preset-action-btn {
+  min-height: 34px;
+  padding: 7px 14px;
+  font-weight: 600;
+  animation: model-metadata-action-in var(--t-base);
+}
+
+.model-metadata-actions .preset-action-btn:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 2px;
+}
+
+@keyframes model-metadata-action-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes model-metadata-reset-in {
+  from {
+    opacity: 0;
+    transform: scale(0.85);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 /* Add-skills dialog */

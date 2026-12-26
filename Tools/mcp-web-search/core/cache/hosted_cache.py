@@ -19,14 +19,14 @@ logger = logging.getLogger("core.cache.hosted_cache")
 # bumping the version invalidates every previously stored entry. Shopping results are
 # capped at a one hour lifetime because prices go stale quickly.
 _CACHE_PATH = Path(__file__).resolve().parents[2] / "_cache" / "hosted_cache.db"
-_CACHE_KEY_VERSION = "v4"
+_CACHE_KEY_VERSION = "v5"
 _SHOPPING_TTL_SECONDS = 60 * 60
 
 
 # SQLite-backed cache for whole web_search result payloads, keyed by the normalized query plus
-# the parameters that change the result (region, safesearch, timelimit, effort, shopping,
-# academic). It uses one flat TTL for every query; empty or failed result sets get a short
-# negative TTL so a broken query is not hammered at every retry.
+# the parameters that change the result (safesearch, timelimit, effort, shopping, academic).
+# It uses one flat TTL for every query; empty or failed result sets get a short negative TTL
+# so a broken query is not hammered at every retry.
 class HostedSearchCache:
     # Store the TTL settings (clamped to at least one second), create the database directory
     # and the table. Connections are opened lazily, one per thread.
@@ -78,7 +78,6 @@ class HostedSearchCache:
     def make_key(
         query: str,
         *,
-        region: str = "",
         safesearch: str = "moderate",
         timelimit: str | None = None,
         effort: str = "low",
@@ -87,7 +86,7 @@ class HostedSearchCache:
     ) -> str:
         normalized = normalize_query_key(query)
         raw = (
-            f"{_CACHE_KEY_VERSION}|{normalized}|{region}|{safesearch}|{timelimit or ''}|{effort}"
+            f"{_CACHE_KEY_VERSION}|{normalized}|{safesearch}|{timelimit or ''}|{effort}"
             f"|{int(bool(shopping))}|{int(bool(academic))}"
         )
         return hashlib.sha256(raw.encode()).hexdigest()
@@ -97,7 +96,6 @@ class HostedSearchCache:
         self,
         query: str,
         *,
-        region: str = "",
         safesearch: str = "moderate",
         timelimit: str | None = None,
         effort: str = "low",
@@ -105,7 +103,7 @@ class HostedSearchCache:
         academic: bool = False,
     ) -> Optional[dict[str, Any]]:
         key = self.make_key(
-            query, region=region, safesearch=safesearch, timelimit=timelimit,
+            query, safesearch=safesearch, timelimit=timelimit,
             effort=effort, shopping=shopping, academic=academic,
         )
 
@@ -136,7 +134,6 @@ class HostedSearchCache:
         query: str,
         payload: dict[str, Any],
         *,
-        region: str = "",
         safesearch: str = "moderate",
         timelimit: str | None = None,
         effort: str = "low",
@@ -149,7 +146,7 @@ class HostedSearchCache:
         if shopping and not is_empty:
             ttl = min(ttl, _SHOPPING_TTL_SECONDS)
         key = self.make_key(
-            query, region=region, safesearch=safesearch, timelimit=timelimit,
+            query, safesearch=safesearch, timelimit=timelimit,
             effort=effort, shopping=shopping, academic=academic,
         )
 

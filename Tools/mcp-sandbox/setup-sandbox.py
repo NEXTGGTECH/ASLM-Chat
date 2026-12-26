@@ -20,7 +20,7 @@ from sandbox.config_bridge import sync_sandbox_env
 # Default image name, and the image label and value that mark an image with the current supervisor runtime.
 _DEFAULT_IMAGE = "nggtlightkeeper/aslm-chat-sandbox:latest"
 _REQUIRED_LABEL = "org.aslm.sandbox.supervisor-runtime"
-_REQUIRED_LABEL_VALUE = "container-v2"
+_REQUIRED_LABEL_VALUE = "container-v3"
 
 
 # Parse key=value lines from a sandbox.env file; a missing or unreadable file yields an empty dict.

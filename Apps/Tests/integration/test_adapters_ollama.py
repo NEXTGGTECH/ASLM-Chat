@@ -10,7 +10,17 @@ import pytest
 
 from API import ollama as ollama_api
 from Apps.Tests.fakes.ollama_server import ollama_server  # noqa: F401 - registers the fixture
-from Tools.generative_ui import SERVER_ID as WIDGET_SERVER_ID, TOOL_NAME as WIDGET_TOOL_NAME, WIDGET_REJECTED
+from Services import ollama_inventory
+from Settings import settings as project_settings
+from Tools.generative_ui.server import (
+    CUSTOM_TOOL_NAME,
+    EDIT_TOOL_NAME,
+    SERVER_ID as WIDGET_SERVER_ID,
+    TOOL_NAME as WIDGET_TOOL_NAME,
+    WIDGET_CALL_QUOTA,
+    WIDGET_REJECTED,
+    latest_widget_entries,
+)
 
 
 pytestmark = [pytest.mark.integration]
@@ -77,6 +87,23 @@ def test_get_models_survives_server_outage(ollama_server, isolated_settings):
     assert ollama_api.get_models() == []
 
 
+# Verify that chat reuses a warmed catalog and requests fresh data on a directory change or forced refresh.
+def test_get_models_shares_inventory_scoped_to_models_directory(ollama_endpoint):
+    ollama_endpoint.tags_payload = {"models": [{"model": "first"}]}
+    assert ollama_inventory.read_model_entries(refresh=True) == [{"model": "first"}]
+
+    ollama_endpoint.tags_payload = {"models": []}
+    assert [entry.model for entry in ollama_api.get_models()] == ["first"]
+    assert ollama_api.get_models(raise_on_error=True, refresh=True) == []
+
+    ollama_endpoint.tags_payload = {"models": [{"model": "second"}]}
+    assert ollama_api.get_models() == []
+    project_settings.save_settings({
+        "ollama-service": True, "ollama-service_port": ollama_endpoint.port, "ollama-service_models": "other-models",
+    }, sync_tool_configs=False)
+    assert [entry.model for entry in ollama_api.get_models(raise_on_error=True)] == ["second"]
+
+
 # Streaming generation
 
 # Verify that plain generation streams the NDJSON chunks through the SDK and ends with the final done
@@ -122,8 +149,7 @@ def test_generate_error_response_raises(ollama_endpoint):
         list(ollama_api.generate("fake-model", [{"role": "user", "content": "hi"}], stream=True))
 
 
-# Verify that an optional widget rejected during decoding, cut short, or returned with invalid
-# arguments leaves a plain-text answer instead of an aborted generation or repeated tool loop.
+# Verify that widget failures leave a plain-text answer and validation errors keep tools available.
 @pytest.mark.parametrize("failure", ["sdk", "runtime", "length", "validation"])
 def test_generate_continues_after_widget_failure(monkeypatch, isolated_settings, failure):
     requests = []
@@ -156,12 +182,119 @@ def test_generate_continues_after_widget_failure(monkeypatch, isolated_settings,
     expected_prefix = "The setup.\n\n" if failure == "runtime" else ""
     assert _chunk_text(chunks) == expected_prefix + "Here is the result."
     assert requests[0]["tools"][0]["function"]["name"] == WIDGET_TOOL_NAME
-    assert not requests[-1].get("tools")
+    assert bool(requests[-1].get("tools")) == (failure == "validation")
     if expected_prefix:
         assert requests[-1]["messages"][-2]["content"] == expected_prefix
     if failure == "validation":
         results = [chunk["tool_result"]["content"] for chunk in chunks if "tool_result" in chunk]
         assert len(results) == 2 and all(result.startswith(WIDGET_REJECTED) for result in results)
+
+
+# Verify that multiple invalid calls leave five successful creations available across both tools.
+def test_generate_shares_widget_quota_between_tools(monkeypatch, isolated_settings):
+    rejected = 6
+    calls = [WIDGET_TOOL_NAME] * rejected + [WIDGET_TOOL_NAME, CUSTOM_TOOL_NAME] * 3
+    structured = {"controls": [{"id": "units", "type": "number", "label": "Amount", "min": 0, "max": 100, "value": 10}],
+                  "blocks": [{"type": "grid", "cards": [{"title": "Basic", "value": "10"}]},
+                             {"type": "metrics", "items": [{"label": "Total", "expression": "units * 2"}]}]}
+    custom = {"html": "<canvas></canvas>", "javascript": "document.querySelector('canvas').width = 320;",
+              "sizing": "canvas", "width": 640, "height": 360}
+    requests = []
+
+    # Emit one distinct tool call per round, followed by ordinary answer text.
+    def respond(request):
+        index = len(requests)
+        requests.append(json.loads(request.content))
+        message = {"role": "assistant", "content": ""}
+        if index < len(calls):
+            name = calls[index]
+            if index < rejected:
+                arguments = {"title": "Invalid", "summary": "The result", "blocks": [{"type": "media"}]}
+            else:
+                arguments = {"title": f"Widget {index}", "summary": "The result", **(
+                    structured if name == WIDGET_TOOL_NAME else custom
+                )}
+            message["tool_calls"] = [{"function": {"name": name, "arguments": arguments}}]
+        else:
+            message["content"] = "Done."
+        return httpx.Response(200, text=json.dumps({"message": message, "done": True}))
+
+    client = ollama.Client(host="http://ollama.test", transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(ollama_api, "get_client", lambda: client)
+    output = list(ollama_api.generate(
+        "fake-model", [{"role": "user", "content": "Show the widgets."}],
+        stream=True, tool_server_ids=[WIDGET_SERVER_ID],
+    ))
+
+    results = [chunk["tool_result"] for chunk in output if "tool_result" in chunk]
+    widgets = [result["structured_content"]["widget"] for result in results if result.get("structured_content")]
+    assert all("blocks[0] (media): cards is required" in result["content"] for result in results[:rejected])
+    assert len(widgets) == WIDGET_CALL_QUOTA
+    assert widgets[0]["blocks"][0]["cards"][0]["title"] == "Basic"
+    assert widgets[0]["blocks"][1]["items"][0]["expression"] == ["*", "units", 2]
+    assert widgets[1]["custom"]["javascript"] == custom["javascript"]
+    assert "until the next user message" in results[-1]["content"]
+    assert _chunk_text(output) == "Done."
+
+
+# Verify that editing the returned ID updates blocks in place and leaves the creation quota separate.
+def test_generate_applies_widget_revisions(monkeypatch, isolated_settings):
+    requests = []
+    first = {
+        "title": "Workshop", "summary": "Equipment", "controls": {"name": {"type": "text", "label": "Name"}},
+        "blocks": [
+            {"type": "media", "items": [{"title": "Bench"}, {"title": "Shelf"}]},
+            {"type": "comparison", "before": {"title": "Before"}, "after": {"title": "After"}},
+            {"type": "metrics", "items": [{"label": "Greeting", "expression": '\"Hello \" + name'}]},
+        ],
+    }
+    calls = [WIDGET_TOOL_NAME, EDIT_TOOL_NAME] + [EDIT_TOOL_NAME] * (WIDGET_CALL_QUOTA + 1) + [WIDGET_TOOL_NAME]
+
+    # Read the first widget's actual ID from the tool result and send subsequent patches to that ID.
+    def respond(request):
+        index = len(requests)
+        payload = json.loads(request.content)
+        requests.append(payload)
+        message = {"role": "assistant", "content": ""}
+        if index < len(calls):
+            if index == 0:
+                arguments = first
+            elif index == len(calls) - 1:
+                arguments = {"title": "Second widget", "summary": "Still available",
+                             "blocks": [{"type": "grid", "cards": [{"title": "One more"}]}]}
+            else:
+                first_result = next(entry["content"] for entry in payload["messages"]
+                                    if entry["role"] == "tool" and "Widget displayed: Workshop" in entry["content"])
+                widget_id = first_result.split("(ID ", 1)[1].split(")", 1)[0]
+                arguments = {"widget_id": widget_id, "block_edits": [
+                    {"op": "update", "index": 9 if index == 1 else 0, "block": {"title": f"Updated {index}"}},
+                ]}
+            message["tool_calls"] = [{"function": {"name": calls[index], "arguments": arguments}}]
+        else:
+            message["content"] = "Done."
+        return httpx.Response(200, text=json.dumps({"message": message, "done": True}))
+
+    client = ollama.Client(host="http://ollama.test", transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(ollama_api, "get_client", lambda: client)
+    output = list(ollama_api.generate(
+        "fake-model", [{"role": "user", "content": "Create a widget and edit it."}],
+        stream=True, tool_server_ids=[WIDGET_SERVER_ID],
+    ))
+
+    results = [chunk["tool_result"] for chunk in output if "tool_result" in chunk]
+    snapshot_entries = [result for result in results if result.get("structured_content")]
+    revisions = [result["structured_content"]["widget"] for result in snapshot_entries]
+    assert len(revisions) == WIDGET_CALL_QUOTA + 2
+    assert [widget["revision"] for widget in revisions[:-1]] == list(range(1, WIDGET_CALL_QUOTA + 2))
+    assert len({widget["id"] for widget in revisions[:-1]}) == 1
+    assert revisions[0]["blocks"][0]["cards"][1]["title"] == "Shelf"
+    assert revisions[-2]["blocks"][0]["title"] == f"Updated {WIDGET_CALL_QUOTA + 1}"
+    assert revisions[-2]["blocks"][1]["after"][0]["title"] == "After"
+    assert revisions[-2]["controls"][0]["type"] == "text"
+    assert "No quota was used" in results[1]["content"]
+    assert "Widget edit quota exceeded" in results[-2]["content"]
+    assert latest_widget_entries(snapshot_entries) == snapshot_entries[-2:]
+    assert _chunk_text(output) == "Done."
 
 
 # Verify that unsupported runtime options (vocab_only, numa) are dropped from the request options.

@@ -217,3 +217,18 @@ def test_invalid_rewrite_preserves_valid_original_plan(monkeypatch, search_serve
     monkeypatch.setattr(rewriter, "expanded_queries", expand)
     args = {"query": "valid query"}
     assert asyncio.run(search_server._rewrite_search_args(args)) == args
+
+
+# Verify that a JSON-encoded query array string reaches the rewriter as separate query strings.
+def test_json_encoded_query_array_is_decoded_before_rewrite(monkeypatch, search_server):
+    seen = []
+
+    # Record the queries passed to the rewriter and report no change.
+    async def rewrite(queries):
+        seen.append(list(queries))
+        return ["first query", "second query"], False
+
+    monkeypatch.setattr(rewriter, "rewrite_queries", rewrite)
+    args = {"query": '["first query", "second query"]'}
+    asyncio.run(search_server._rewrite_search_args(args))
+    assert seen == [["first query", "second query"]]

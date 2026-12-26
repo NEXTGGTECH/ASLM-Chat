@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 from django.test import SimpleTestCase
 from Settings.proxy_policy import apply_loopback_proxy_bypass, build_proxy_environment_overlay, urlopen_direct, urlopen_with_loopback_bypass
+from Settings import proxy_policy
 
 
 pytestmark = [pytest.mark.unit]
@@ -245,3 +246,107 @@ class LoopbackProxyPolicyTests(SimpleTestCase):
             # Always stop both servers, even when an assertion fails.
             self._stop_http_server(origin, origin_thread)
             self._stop_http_server(proxy, proxy_thread)
+
+
+# SSRF host policy
+
+# Point the shared resolver at fixed IP address strings for one test.
+def _pin_dns(monkeypatch, *addresses):
+    infos = [
+        (
+            socket.AF_INET6 if ":" in address else socket.AF_INET,
+            socket.SOCK_STREAM,
+            6,
+            "",
+            (address, 0),
+        )
+        for address in addresses
+    ]
+    monkeypatch.setattr(proxy_policy.socket, "getaddrinfo", lambda *_args, **_kwargs: infos)
+
+
+# Raise a DNS lookup error for the shared resolver.
+def _fail_dns(*_args, **_kwargs):
+    raise socket.gaierror(11004, "no dns")
+
+
+# Verify that a hostname resolving only to proxy fake-IP addresses passes the public-host policy.
+def test_fake_ip_resolution_is_public(monkeypatch):
+    _pin_dns(monkeypatch, "198.18.0.200")
+    monkeypatch.setattr(proxy_policy, "url_uses_proxy", lambda _scheme, _host: False)
+
+    assert proxy_policy.is_public_host("example.com") is True
+
+
+# Verify that a fake-IP answer does not hide a real private address from the same resolution.
+def test_fake_ip_does_not_mask_private_address(monkeypatch):
+    _pin_dns(monkeypatch, "198.18.0.200", "10.0.0.5")
+    monkeypatch.setattr(proxy_policy, "url_uses_proxy", lambda _scheme, _host: False)
+
+    assert proxy_policy.is_public_host("example.com") is False
+
+
+# Verify that internal names stay blocked even when fake-IP DNS would answer them.
+@pytest.mark.parametrize(
+    "host",
+    ["metadata.google.internal", "router.lan", "foo.local", "intranet"],
+)
+def test_internal_names_stay_blocked_with_fake_ip_dns(monkeypatch, host):
+    _pin_dns(monkeypatch, "198.18.0.200")
+
+    assert proxy_policy.is_public_host(host) is False
+
+
+# Verify that a local DNS failure is tolerated only when a configured proxy resolves the host.
+def test_dns_failure_follows_proxy_routing(monkeypatch):
+    monkeypatch.setattr(proxy_policy.socket, "getaddrinfo", _fail_dns)
+    monkeypatch.setattr(proxy_policy, "url_uses_proxy", lambda _scheme, _host: True)
+    assert proxy_policy.is_public_host("example.com") is True
+
+    monkeypatch.setattr(proxy_policy, "url_uses_proxy", lambda _scheme, _host: False)
+    assert proxy_policy.is_public_host("example.com") is False
+
+
+# Verify that the IPv6 fake-IP range is ignored only for proxied hosts or alongside an IPv4 fake-IP.
+def test_ipv6_fake_ip_requires_proxy_or_fake_ipv4(monkeypatch):
+    _pin_dns(monkeypatch, "fc00::1")
+    monkeypatch.setattr(proxy_policy, "url_uses_proxy", lambda _scheme, _host: False)
+    assert proxy_policy.is_public_host("example.com") is False
+
+    monkeypatch.setattr(proxy_policy, "url_uses_proxy", lambda _scheme, _host: True)
+    assert proxy_policy.is_public_host("example.com") is True
+
+    _pin_dns(monkeypatch, "198.18.0.200", "fc00::1")
+    monkeypatch.setattr(proxy_policy, "url_uses_proxy", lambda _scheme, _host: False)
+    assert proxy_policy.is_public_host("example.com") is True
+
+
+# Verify that literal addresses in the fake-IP range stay blocked while public literals pass.
+def test_literal_addresses_are_classified_directly():
+    assert proxy_policy.is_public_host("198.18.0.1") is False
+    assert proxy_policy.is_public_host("10.0.0.1") is False
+    assert proxy_policy.is_public_host("8.8.8.8") is True
+
+
+# Verify that a hostname resolving to a public address passes the policy.
+def test_public_resolution_is_allowed(monkeypatch):
+    _pin_dns(monkeypatch, "93.184.216.34")
+    monkeypatch.setattr(proxy_policy, "url_uses_proxy", lambda _scheme, _host: False)
+
+    assert proxy_policy.is_public_host("example.com") is True
+
+
+# Verify that proxy detection uses the scheme proxy and respects the no-proxy list.
+def test_url_uses_proxy_respects_scheme_and_bypass(monkeypatch):
+    monkeypatch.setattr(
+        "urllib.request.getproxies",
+        lambda: {"https": "http://proxy.example:8080"},
+    )
+    monkeypatch.setattr(
+        "urllib.request.proxy_bypass",
+        lambda host: host.endswith("bypass.example"),
+    )
+
+    assert proxy_policy.url_uses_proxy("https", "example.com") is True
+    assert proxy_policy.url_uses_proxy("https", "site.bypass.example") is False
+    assert proxy_policy.url_uses_proxy("http", "example.com") is False

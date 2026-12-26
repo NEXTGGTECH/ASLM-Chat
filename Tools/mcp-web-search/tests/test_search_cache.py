@@ -22,13 +22,13 @@ def test_hosted_cache_roundtrip(tmp_path):
     assert got is not None and got["sources"][0]["url"] == "https://a.com"
 
 
-# Verify that the cache key depends on the effort and region parameters: a different effort or region
-# misses, the same parameters hit.
+# Verify that the cache key depends on the effort and shopping parameters: a different effort or
+# shopping flag misses, the same parameters hit.
 def test_hosted_cache_key_is_param_sensitive(tmp_path):
     cache = HostedSearchCache(str(tmp_path / "h.db"))
     cache.set("q", {"x": 1}, effort="low")
     assert cache.get("q", effort="medium") is None
-    assert cache.get("q", region="ru-ru", effort="low") is None
+    assert cache.get("q", shopping=True, effort="low") is None
     assert cache.get("q", effort="low") == {"x": 1}
 
 

@@ -115,8 +115,8 @@ def _cleanup_orphaned_job_dirs() -> None:
         shutil.rmtree(entry, ignore_errors=True)
 
 
-# Start FastMCP with sandbox tools. With --healthcheck, register the tools, print the pong line and
-# exit instead of serving.
+# Start the MCP server with sandbox tools. With --healthcheck, register the tools, print the pong
+# line and exit instead of serving.
 def main() -> None:
     # Process setup: import path, OOM protection, title and leftovers of earlier sessions.
     _prefer_supervisor_source()
@@ -125,18 +125,18 @@ def main() -> None:
     _cleanup_orphaned_job_dirs()
 
     # Imported late so the settings and paths above are in place first.
-    from mcp.server.fastmcp import FastMCP
+    from mcp.server.mcpserver import MCPServer
     from sandbox.tools import register_tools
 
     # Healthcheck: prove that the tools register, without serving.
     if "--healthcheck" in sys.argv[1:]:
-        mcp = FastMCP("SandboxHealthcheck")
+        mcp = MCPServer("SandboxHealthcheck")
         register_tools(mcp)
         print("sandbox-supervisor-pong-v2", flush=True)
         return
 
     # Serve the tools over stdio.
-    mcp = FastMCP("Sandbox")
+    mcp = MCPServer("Sandbox")
     register_tools(mcp)
     mcp.run()
 

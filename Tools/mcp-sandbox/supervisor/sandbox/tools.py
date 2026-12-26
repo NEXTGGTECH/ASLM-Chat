@@ -6,7 +6,7 @@ import asyncio
 import inspect
 from typing import Annotated, Any
 
-from mcp.server.fastmcp import Context
+from mcp.server.mcpserver import Context
 from pydantic import Field
 
 from sandbox.api import TOOLS, handle_tool
@@ -31,7 +31,7 @@ async def _report_progress(ctx: Context | None, progress: float, message: str) -
         pass
 
 
-# Build a FastMCP annotation that preserves parameter guidance in its public schema.
+# Build an MCP tool annotation that preserves parameter guidance in its public schema.
 def _parameter_annotation(schema: dict[str, Any]) -> Any:
     field_options: dict[str, Any] = {}
     if schema.get("description"):
@@ -45,9 +45,9 @@ def _parameter_annotation(schema: dict[str, Any]) -> Any:
     return Annotated[Any, Field(**field_options)]
 
 
-# Register sandbox tools on a FastMCP instance. For every entry of TOOLS a handler is built whose
-# signature, annotations and docstring are generated from the tool definition, so FastMCP publishes
-# the tool's parameter schema; the handler runs the blocking tool code in a worker thread.
+# Register sandbox tools on an MCP server instance. For every entry of TOOLS a handler is built
+# whose signature, annotations and docstring are generated from the tool definition, so the server
+# publishes the tool's parameter schema; the handler runs the blocking tool code in a worker thread.
 def register_tools(mcp) -> None:
     for tool_definition in TOOLS:
         tool_id = tool_definition["id"]
@@ -84,7 +84,7 @@ def register_tools(mcp) -> None:
             return await asyncio.to_thread(handle_tool, _tool_id, kwargs, {})
 
         # Give the handler the tool's name, description, annotations and an explicit keyword-only
-        # signature (required parameters without default) so FastMCP derives the input schema from them.
+        # signature (required parameters without default) so the MCP server derives the input schema.
         _tool_impl.__name__ = f"sandbox_{tool_id}"
         _tool_impl.__doc__ = tool_definition["description"]
         parameter_annotations = {key: _parameter_annotation(schema) for key, schema in parameters.items()}

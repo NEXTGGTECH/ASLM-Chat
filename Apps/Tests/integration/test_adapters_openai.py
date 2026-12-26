@@ -94,6 +94,17 @@ def test_generate_streams_content(openai_endpoint):
     assert "from fake OpenAI" in visible
 
 
+# Verify that streamed chat requests ask for an identity-encoded event stream.
+def test_generate_requests_identity_event_stream(openai_endpoint):
+    openai_endpoint.enqueue_text("ok")
+
+    list(openai_api.generate("gpt-fake", [{"role": "user", "content": "hi"}], stream=True))
+
+    headers = openai_endpoint.request_headers[0]
+    assert headers.get("accept-encoding") == "identity"
+    assert headers.get("accept") == "text/event-stream"
+
+
 # Verify that the model, runtime options and the reasoning level (under its configured parameter
 # name) reach the chat request payload.
 def test_generate_forwards_options_and_reasoning_level(openai_endpoint):

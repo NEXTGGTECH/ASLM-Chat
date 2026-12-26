@@ -11,19 +11,19 @@ from nltk.corpus.reader.wordlist import NonbreakingPrefixesCorpusReader
 from nltk.stem.snowball import SnowballStemmer
 from nltk.tokenize import RegexpTokenizer
 
-from core.search.query_locales import LOCALE_PROFILES, analyze_query, locale_profile
+from core.search.query_locales import LANGUAGE_PROFILES, analyze_query
 
-# NLTK language layer for the 20 locales the project supports (query_locales), ported
+# NLTK language layer for the supported languages (query_locales), ported
 # from ASLM-Search core/search/nltk_languages.py. Per language it resolves what NLTK
 # offers - Snowball stemmer, trained Punkt model, stopword list - by the language's NLTK
 # name (nltk.langnames over the bcp47 data). Language scripts come from the project's own
-# locale labels; sentence terminators come from Unicode (Sentence_Terminal), so there
+# language labels; sentence terminators come from Unicode (Sentence_Terminal), so there
 # are no per-language tables except the commerce seed words below.
 
 TOKENIZER = RegexpTokenizer(r"[^\W_]+(?:[-_.][^\W_]+)*")
 
-PROJECT_LANGUAGES: tuple[str, ...] = tuple(dict.fromkeys(profile.language for profile in LOCALE_PROFILES))
-DEFAULT_LANGUAGE = locale_profile("").language
+PROJECT_LANGUAGES: tuple[str, ...] = tuple(dict.fromkeys(profile.language for profile in LANGUAGE_PROFILES))
+DEFAULT_LANGUAGE = "en"
 
 # Commerce seed words for every project language. Snowball (or the prefix fallback) expands
 # their inflections; NLTK has no multilingual commerce lexicon (WordNet/OMW lacks ru, de,
@@ -101,7 +101,7 @@ def script_of(text: str) -> str:
 @lru_cache(maxsize=None)
 def language_script(code: str) -> str:
     code = base_code(code)
-    profile = next((p for p in LOCALE_PROFILES if p.language == code), None)
+    profile = next((p for p in LANGUAGE_PROFILES if p.language == code), None)
     return script_of(profile.label) if profile else "latin"
 
 

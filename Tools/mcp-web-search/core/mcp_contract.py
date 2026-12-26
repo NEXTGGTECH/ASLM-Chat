@@ -31,42 +31,70 @@ MCP_SERVER_DESCRIPTION = "Search and page-reading tools."
 # Model-facing description of the web_search tool in the legacy schema mode (vertical flags such as
 # shopping and academic are separate arguments).
 LEGACY_WEB_SEARCH_TOOL_DESCRIPTION = """Search the web for facts, sources, and documentation.
-Pass query as one focused string or up to three independent queries. Use shopping=true for
+Pass query as one focused string or up to three independent queries. For several queries pass
+a JSON array of strings, never a JSON-encoded string as one query. Use shopping=true for
 prices/offers or academic=true for papers. Effort defaults to medium. Optional search
 operators (site:, quoted phrases, after:) belong in query. Cite returned source handles
-and use read_page for full text when needed."""
+and use read_page for full text when needed.
+Fact-check unfamiliar or uncertain entities, terms and numbers before answering, never from
+memory. An unfamiliar product, term, handle or identifier in the task is a search topic, not
+a user mistake: build the query from the wording given. When a query returns nothing, retry
+a variant: simpler wording, different transliteration or spelling, or translation into English."""
 
 
 # Model-facing description of the web_search tool in the advanced schema mode (a vertical argument
 # selects web, academic, shopping or onion).
 ADVANCED_WEB_SEARCH_TOOL_DESCRIPTION = """Search the web for facts, sources, documentation, and research.
-Pass query as a focused string or up to three independent query strings. Optional vertical
+Pass query as a focused string or up to three independent query strings. For several queries pass
+a JSON array of strings, never a JSON-encoded string as one query. Optional vertical
 selects web (default), academic (papers), shopping (prices/offers), or onion when available.
 Optional description is a short UI label; effort defaults to medium. Search operators such
 as site:, quoted phrases, and after: can be included in query when needed.
 Inspect the returned evidence, cite its exact source handles, and use read_page for full text.
+Fact-check unfamiliar or uncertain entities, terms and numbers before answering, never from
+memory. An unfamiliar product, term, handle or identifier in the task is a search topic, not
+a user mistake: build the query from the wording given. When a query returns nothing, retry
+a variant: simpler wording, different transliteration or spelling, or translation into English.
 Example: {"query":"M2 high speed steel thermal conductivity","vertical":"academic"}."""
+
+
+# Vertical value aliases models use instead of the enum names, keyed by the lower-cased value.
+_VERTICAL_VALUE_ALIASES = {
+    "": "web",
+    "general": "web", "search": "web", "internet": "web", "websearch": "web", "normal": "web",
+    "shop": "shopping", "buy": "shopping", "price": "shopping", "prices": "shopping",
+    "product": "shopping", "products": "shopping", "store": "shopping", "market": "shopping",
+    "paper": "academic", "papers": "academic", "scholar": "academic", "science": "academic",
+    "research": "academic", "journal": "academic", "articles": "academic", "literature": "academic",
+    "tor": "onion", "darknet": "onion",
+}
+
+
+# Map a model-supplied vertical value onto the enum name; an unrecognized value stays unchanged.
+def normalize_vertical_value(value: Any) -> str:
+    text = re.sub(r"[\s\-/]+", "_", str(value or "").strip().casefold())
+    return _VERTICAL_VALUE_ALIASES.get(text, text)
 
 
 # Compatibility export for callers that do not use the config-aware builder.
 WEB_SEARCH_TOOL_DESCRIPTION = ADVANCED_WEB_SEARCH_TOOL_DESCRIPTION
 
 
-# Model-facing description of the image search tool, including the display token the model must put
-# in its answer so the chat UI renders an image gallery.
+# Model-facing description of image references and the plain-text gallery token.
 IMAGE_SEARCH_TOOL_DESCRIPTION = (
     "Search the web for images matching a query. Returns normalized image results: "
-    "full image URL, thumbnail, source page, dimensions. The query's own language "
-    "and region are auto-detected, so write it in the user's language. Offered only "
+    "full image URL, thumbnail, source page, dimensions. Write the query in the "
+    "user's language. Offered only "
     "to multimodal (vision-capable) models: you can pass any returned image_url to "
     "your image input to actually look at it.\n\n"
-    "When this tool returns images, you MUST include the display token "
+    "To show a standalone gallery, include the display token "
     "[[images: search terms]] in your final answer, replacing search terms with "
     "the search query (2-140 characters). Put the token on its own line in plain "
     "text, outside code blocks, inline code, quotes, links, and lists. The chat UI "
     "replaces this service token with a native image gallery, just as citation "
     "handles render search citations. URLs or img IDs alone do not display the "
-    "gallery. Do not emit an image token when no images were found.\n\n"
+    "gallery. A widget can embed a result with its search_query and result_id, or its image_url. "
+    "Omit the gallery token for images already displayed in a widget.\n\n"
     "Example after searching for red pandas:\n[[images: red pandas]]\n\n"
     "You can also use this token without calling the tool: the chat UI runs the "
     "image search automatically."
@@ -87,7 +115,9 @@ Use it when you need:
 
 It works best as the second step after search, once discovery is done and you want to
 read the sources. PDFs, YouTube transcripts, Reddit threads, GitHub pages, StackExchange
-questions, and X/Twitter posts are handled automatically from their URL.
+questions, X/Twitter posts, and MediaWiki wikis (Wikipedia, Fandom, wiki.gg and other
+MediaWiki sites) are handled automatically from their URL. Pass the normal article URL for a
+wiki page; JSON API responses are also decoded into readable text.
 
 Very long pages are compressed in proportion to their size: weaker prose is shortened or
 omitted (gaps marked "[… omitted …]") while code, tables, formulas and headings stay
@@ -217,7 +247,8 @@ def build_search_schema() -> dict[str, Any]:
                 },
                 "vertical": {"type": "string", "enum": verticals, "default": "web",
                              "description": "web: general; academic: papers; shopping: prices/offers."},
-                "effort": {"type": "string", "enum": list(_EFFORT_VALUES), "default": "medium"},
+                "effort": {"type": "string", "enum": list(_EFFORT_VALUES), "default": "medium",
+                           "description": "Search depth: low quick, medium default, high for rare or hard-to-find content."},
                 "description": {"type": "string", "minLength": 1, "maxLength": 80,
                                 "description": "Optional short UI action label in the user's language."},
             },
@@ -242,6 +273,19 @@ def _try_parse_json(value: str) -> Any:
         return json.loads(stripped)
     except Exception:  # noqa: BLE001
         return None
+
+
+# Decode a JSON-encoded query array passed as a string; other shapes stay unchanged.
+def decode_query_list_string(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    stripped = value.strip()
+    if len(stripped) < 2 or stripped[0] != "[" or not stripped.endswith("]"):
+        return value
+    parsed = _try_parse_json(stripped)
+    if isinstance(parsed, list) and parsed and all(isinstance(item, str) and item.strip() for item in parsed):
+        return list(parsed)
+    return value
 
 
 # Collapse whitespace and cap a free-text query at 220 characters.
@@ -467,7 +511,7 @@ def prepare_instant_search_arguments(arguments: Any) -> dict[str, Any]:
         issues.append({"path": "$.description", "message": "must be a non-empty string"})
 
     # Check that there is at least one query and no more than the instant batch limit.
-    raw_query = args.get("query")
+    raw_query = decode_query_list_string(args.get("query"))
     raw_queries = list(raw_query) if isinstance(raw_query, list) else [raw_query]
     if not raw_queries or raw_queries == [None]:
         issues.append({"path": "$.query", "message": "must contain at least one query"})
@@ -601,6 +645,23 @@ def prepare_search_arguments(arguments: Any, *, instant_mode: bool = False) -> d
     # Advanced schema.
     if search_schema_mode() == "advanced":
         normalized_arguments = _recover_public_query_wrappers(arguments)
+
+        # Decode a JSON-encoded query array string in the compact shape or any vertical field.
+        if isinstance(normalized_arguments, dict):
+            if "query" in normalized_arguments:
+                normalized_arguments = {
+                    **normalized_arguments,
+                    "query": decode_query_list_string(normalized_arguments.get("query")),
+                }
+            else:
+                normalized_arguments = {
+                    key: (
+                        decode_query_list_string(value)
+                        if key in {"web", "academic", "shopping", "onion"}
+                        else value
+                    )
+                    for key, value in normalized_arguments.items()
+                }
         simple_shape = isinstance(normalized_arguments, dict) and "query" in normalized_arguments
 
         # The compact shape (query, vertical, effort, description) is validated here and rewritten
@@ -608,7 +669,7 @@ def prepare_search_arguments(arguments: Any, *, instant_mode: bool = False) -> d
         if simple_shape:
             # Keep the existing plan/execution pipeline behind a compact public interface.
             args = normalized_arguments
-            vertical = args.get("vertical", "web")
+            vertical = normalize_vertical_value(args.get("vertical", "web"))
             allowed_verticals = {"web", "academic", "shopping", "onion"}
             issues = []
             for key in sorted(set(args) - {"query", "vertical", "effort", "description"}):

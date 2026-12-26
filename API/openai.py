@@ -5,28 +5,19 @@ from __future__ import annotations
 import json
 import logging
 import re
-import threading
 import unicodedata
-import urllib.error
-import urllib.parse
-import urllib.request
 from typing import Any
 
 from API import mcp as tool_registry
 from API.generation_cancellation import CancellationSignal
 from API.generation_metrics import GenerationMetrics, InferenceRound
 from Settings import settings
-from Settings.proxy_policy import urlopen_with_loopback_bypass
 
 logger = logging.getLogger(__name__)
 
 # Process-wide abort flag: set by abort_generation, cleared when a new generation starts and checked
 # while a response is streamed.
 _abort_event = CancellationSignal()
-
-# Cache of companion model catalogs by URL, guarded by its lock because requests run on several threads.
-_metadata_cache_lock = threading.Lock()
-_supplemental_models_cache: dict[str, list[dict[str, Any]]] = {}
 
 # Default cap on model rounds in one tool loop; the request context may lower or raise it.
 MAX_TOOL_ROUNDS = 100
@@ -54,8 +45,41 @@ CONTROL_TOKEN_PATTERNS = (
 )
 
 # Provider parameter names that switch thinking on or off, and that choose the reasoning level.
-THINK_PARAM_NAMES = {"think", "thinking", "reasoning"}
-THINK_LEVEL_PARAM_NAMES = {"think_level", "thinking_level", "reasoning_effort"}
+# The order is the resolution priority, so a payload declaring several names always resolves the same way.
+THINK_PARAM_NAMES = ("enable_thinking", "thinking", "reasoning", "think")
+THINK_LEVEL_PARAM_NAMES = ("reasoning_effort", "thinking_level", "think_level")
+
+# Metadata keys that describe the maximum generated tokens of a model.
+OUTPUT_TOKEN_LIMIT_KEYS = {
+    "max_completion_tokens",
+    "max_output_length",
+    "max_output_tokens",
+    "output_token_limit",
+}
+
+# Context-length metadata keys excluding ambiguous output-cap names such as max_tokens.
+CONTEXT_LENGTH_KEYS = {
+    "context_length",
+    "context_size",
+    "context_window",
+    "input_token_limit",
+    "max_context_length",
+    "max_context_window",
+    "max_input_tokens",
+    "max_model_len",
+    "max_sequence_length",
+    "n_ctx",
+}
+
+# Reasoning effort option names that are folded into an object-shaped reasoning control.
+REASONING_EFFORT_KEYS = {
+    "reasoning_effort",
+    "think_level",
+    "thinking_level",
+}
+
+# Identity keys only; a model payload containing nothing beyond these has no usable metadata.
+MODEL_IDENTITY_KEYS = {"created", "id", "model", "name", "object", "owned_by"}
 
 # Normalized capability, tag or flag names that providers use to advertise a model feature
 # (tool calling, image input, audio input, video input and reasoning).
@@ -121,19 +145,6 @@ DIRECT_OPTION_KEYS = {
     "top_p",
     "user",
     "verbosity",
-}
-
-# Endpoint hosts (including their subdomains) that expect reasoning controls as a single
-# "reasoning" object instead of separate flat options.
-OBJECT_REASONING_ENDPOINT_HOSTS = {
-    "openrouter.ai",
-}
-
-# Option names that carry the reasoning effort and are folded into the reasoning object.
-REASONING_EFFORT_KEYS = {
-    "reasoning_effort",
-    "think_level",
-    "thinking_level",
 }
 
 # Metadata keys whose nested values hold default parameter values.
@@ -394,15 +405,22 @@ def _extract_capability_tokens(raw_model: dict[str, Any]) -> set[str]:
             "capabilities",
             "features",
             "feature_flags",
-            "input_modalities",
-            "modalities",
-            "output_modalities",
-            "supported_modalities",
             "tags",
             "traits",
         },
     ):
         capability_tokens.update(_extract_named_values(container))
+    for modality_value in _iter_values_for_keys(
+        raw_model,
+        {
+            "input_modalities",
+            "modalities",
+            "modality",
+            "output_modalities",
+            "supported_modalities",
+        },
+    ):
+        capability_tokens.update(_collect_modality_tokens(modality_value))
     return capability_tokens
 
 
@@ -621,8 +639,8 @@ def _extract_reasoning_metadata(raw_model: dict[str, Any]) -> tuple[Any | None, 
     return toggle_default, level_default, level_options
 
 
-# Return the default runtime options a model exposes: the merged defaults of every config container,
-# plus the reasoning toggle ("think") and level ("reasoning_effort") defaults when they are not set yet.
+# Return the default runtime options a model exposes from config containers; reasoning defaults
+# are added later under the provider's resolved parameter names.
 def _extract_defaults(raw_model: dict[str, Any]) -> dict[str, Any]:
     defaults: dict[str, Any] = {}
 
@@ -631,13 +649,6 @@ def _extract_defaults(raw_model: dict[str, Any]) -> dict[str, Any]:
         extracted = _extract_defaults_from_container(container)
         if extracted:
             defaults = _merge_nested_dicts(defaults, extracted)
-
-    # Add the reasoning defaults without overriding explicit ones.
-    reasoning_toggle_default, reasoning_level_default, _reasoning_level_options = _extract_reasoning_metadata(raw_model)
-    if reasoning_toggle_default is not None and "think" not in defaults:
-        defaults["think"] = reasoning_toggle_default
-    if reasoning_level_default is not None and "reasoning_effort" not in defaults:
-        defaults["reasoning_effort"] = reasoning_level_default
 
     cleaned_defaults = _clean_nested_config(defaults)
     return cleaned_defaults if isinstance(cleaned_defaults, dict) else {}
@@ -764,11 +775,11 @@ def _extract_parameter_option_values(raw_model: dict[str, Any], parameter_names:
 
 
 # Find which of the provider's parameter names stands for a candidate concept (for example the
-# thinking toggle). An exact match on the normalized name wins, then a name that ends with a
-# candidate; otherwise the default name is returned.
+# thinking toggle). Candidates are tried in their declared priority order: an exact match on the
+# normalized name wins, then a name that ends with a candidate; otherwise the default name is returned.
 def _resolve_parameter_name(
     parameter_names: set[str],
-    candidate_names: set[str],
+    candidate_names: tuple[str, ...],
     default_name: str,
 ) -> str:
     normalized_map = {
@@ -782,7 +793,7 @@ def _resolve_parameter_name(
         if resolved:
             return resolved
 
-    for normalized_name, original_name in normalized_map.items():
+    for normalized_name, original_name in sorted(normalized_map.items()):
         for candidate_name in candidate_names:
             normalized_candidate = _normalize_key_name(candidate_name)
             if normalized_candidate and normalized_name.endswith(normalized_candidate):
@@ -791,23 +802,12 @@ def _resolve_parameter_name(
     return default_name
 
 
-# Return the largest context length found in the model metadata, or 8192 when it states none.
+# Return the largest context length found in the model metadata, or 0 when it states none.
 def _extract_context_length(raw_model: dict[str, Any]) -> int:
     # Gather every positive number under a context-size key; a dict value may nest it under
     # limit, max or value.
     context_values: list[int] = []
-    for value in _iter_values_for_keys(
-        raw_model,
-        {
-            "context_length",
-            "context_window",
-            "input_token_limit",
-            "max_context_length",
-            "max_context_window",
-            "max_input_tokens",
-            "max_tokens",
-        },
-    ):
+    for value in _iter_values_for_keys(raw_model, CONTEXT_LENGTH_KEYS):
         if isinstance(value, dict):
             for key in ("limit", "max", "value"):
                 numeric_value = _coerce_positive_int(value.get(key))
@@ -818,32 +818,53 @@ def _extract_context_length(raw_model: dict[str, Any]) -> int:
             if numeric_value is not None:
                 context_values.append(numeric_value)
 
-    return max(context_values) if context_values else 8192
+    return max(context_values) if context_values else 0
+
+
+# Return the largest generated-token limit found in the model metadata, or None when it states none.
+def _extract_output_token_limit(raw_model: dict[str, Any]) -> int | None:
+    output_values: list[int] = []
+    for value in _iter_values_for_keys(raw_model, OUTPUT_TOKEN_LIMIT_KEYS):
+        if isinstance(value, dict):
+            for key in ("limit", "max", "value"):
+                numeric_value = _coerce_positive_int(value.get(key))
+                if numeric_value is not None:
+                    output_values.append(numeric_value)
+        else:
+            numeric_value = _coerce_positive_int(value)
+            if numeric_value is not None:
+                output_values.append(numeric_value)
+    return max(output_values) if output_values else None
+
+
+# Return whether a model payload carries any metadata beyond the standard identity fields.
+def _has_model_metadata(raw_model: dict[str, Any]) -> bool:
+    if not isinstance(raw_model, dict) or not raw_model:
+        return False
+    return any(_normalize_key_name(key) not in MODEL_IDENTITY_KEYS for key in raw_model)
+
+
+# Add modality tokens from an explicit modality value, splitting compound strings such as
+# "text+image->text" into separate tokens.
+def _collect_modality_tokens(value: Any) -> set[str]:
+    tokens: set[str] = set()
+    if isinstance(value, dict):
+        for child in value.values():
+            tokens.update(_collect_modality_tokens(child))
+    elif isinstance(value, (list, tuple, set)):
+        for child in value:
+            tokens.update(_collect_modality_tokens(child))
+    elif isinstance(value, str):
+        tokens.update(part for part in re.split(r"[^a-z0-9]+", value.lower()) if part)
+    return tokens
 
 
 # Provider-specific reasoning controls
 
-# Return whether a hostname is the expected host or one of its subdomains, ignoring case.
-def _endpoint_host_matches(hostname: str, expected_host: str) -> bool:
-    normalized_hostname = str(hostname or "").strip().lower()
-    normalized_expected = str(expected_host or "").strip().lower()
-    return normalized_hostname == normalized_expected or normalized_hostname.endswith(f".{normalized_expected}")
-
-
-# Return whether the endpoint expects reasoning controls as one "reasoning" object. The endpoint is
-# the given base URL, or the configured OpenAI engine URL when none is given.
-def _uses_object_reasoning_controls(base_url: Any = None) -> bool:
-    configured_base_url = str(base_url if base_url is not None else settings.get_engine_url("openai") or "").strip()
-    if not configured_base_url:
-        return False
-
-    try:
-        parsed = urllib.parse.urlsplit(configured_base_url)
-    except ValueError:
-        return False
-
-    hostname = parsed.hostname or ""
-    return any(_endpoint_host_matches(hostname, expected_host) for expected_host in OBJECT_REASONING_ENDPOINT_HOSTS)
+# Return whether the resolved thinking parameter name implies an object-shaped reasoning control
+# used by some OpenAI-compatible providers.
+def _reasoning_style_from_parameter(think_param_name: Any) -> str:
+    return "object" if _normalize_key_name(think_param_name) == "reasoning" else "flat"
 
 
 # Convert a reasoning control (dict, boolean, on/off word, effort name or None) into the object shape
@@ -873,16 +894,16 @@ def _coerce_reasoning_control_object(value: Any, effort: Any = None) -> dict[str
     return {"effort": value}
 
 
-# Rewrite the reasoning controls of the request options in place for endpoints that expect the
-# object shape: flat effort options and any "reasoning" option are removed from both dicts and
-# replaced by one "reasoning" object in extra_body. Other endpoints are left untouched.
+# Rewrite the reasoning controls of the request options in place when the provider uses the object
+# shape: flat effort options and any "reasoning" option are removed from both dicts and replaced
+# by one "reasoning" object in extra_body. Flat-style providers are left untouched.
 def _normalize_reasoning_request_options(
     direct_options: dict[str, Any],
     extra_body: dict[str, Any],
     *,
-    base_url: Any = None,
+    use_object: bool = False,
 ) -> None:
-    if not _uses_object_reasoning_controls(base_url):
+    if not use_object:
         return
 
     # Take the first effort value found and remove every flat effort option.
@@ -916,93 +937,13 @@ def _normalize_reasoning_request_options(
         extra_body["reasoning"] = cleaned_reasoning
 
 
-# Companion metadata
-
-# Return the candidate roots of the companion catalog API: the configured OpenAI base URL and, when
-# it ends with a version segment such as /v1, the same URL without that segment.
-def _iter_companion_metadata_roots() -> list[str]:
-    configured_base_url = str(settings.get_engine_url("openai") or "").strip().rstrip("/")
-    if not configured_base_url:
-        return []
-
-    roots = [configured_base_url]
-    try:
-        parsed = urllib.parse.urlsplit(configured_base_url)
-    except ValueError:
-        return roots
-
-    path = parsed.path.rstrip("/")
-    if re.search(r"/v\d+$", path, flags=re.IGNORECASE):
-        trimmed_path = re.sub(r"/v\d+$", "", path, flags=re.IGNORECASE)
-        companion_root = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, trimmed_path or "/", "", "")).rstrip("/")
-        if companion_root and companion_root not in roots:
-            roots.append(companion_root)
-
-    return roots
+# Endpoint/model pairs whose direct model retrieval endpoint is unavailable.
+_model_retrieve_unavailable: set[tuple[str, str]] = set()
 
 
-# Fetch one URL and return its JSON object, or None on a network error, a bad response or a
-# non-object payload. Loopback URLs bypass the configured proxy.
-def _fetch_json_url(url: str) -> dict[str, Any] | None:
-    request = urllib.request.Request(url, headers={"Accept": "application/json"})
-    try:
-        with urlopen_with_loopback_bypass(request, timeout=10) as response:
-            payload = json.loads(response.read().decode("utf-8", "replace"))
-    except (OSError, ValueError, urllib.error.URLError, urllib.error.HTTPError):
-        return None
-
-    return payload if isinstance(payload, dict) else None
-
-
-# Convert one companion catalog payload ("models" or "data" list) into a list of plain model dicts.
-def _extract_model_catalog_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    raw_items: Any = payload.get("models", payload.get("data", []))
-    if not isinstance(raw_items, list):
-        return []
-
-    normalized_items: list[dict[str, Any]] = []
-    for raw_item in raw_items:
-        item = _to_plain_data(raw_item)
-        if isinstance(item, dict):
-            normalized_items.append(item)
-    return normalized_items
-
-
-# Load the model catalog of one companion endpoint, serving it from the process-wide cache when
-# possible. A failed fetch gives an empty list and is not cached.
-def _load_companion_model_catalog(url: str) -> list[dict[str, Any]]:
-    with _metadata_cache_lock:
-        if url in _supplemental_models_cache:
-            return list(_supplemental_models_cache[url])
-
-    payload = _fetch_json_url(url)
-    if payload is None:
-        return []
-
-    models = _extract_model_catalog_items(payload)
-
-    with _metadata_cache_lock:
-        _supplemental_models_cache[url] = list(models)
-    return models
-
-
-# Return the record of a model from the companion catalogs (supplemental, read-only metadata), or
-# an empty dict when no catalog lists it.
-def _get_companion_model_payload(model_name: str) -> dict[str, Any]:
-    for root in _iter_companion_metadata_roots():
-        for relative_path in ("/api/v1/models", "/api/v0/models"):
-            models = _load_companion_model_catalog(f"{root}{relative_path}")
-            for payload in models:
-                candidate_name = payload.get("id", payload.get("key", payload.get("model", payload.get("name"))))
-                if _model_identifiers_match(model_name, candidate_name):
-                    return payload
-
-    return {}
-
-
-# Return the richest metadata available for a model by merging three sources: the model list of the
-# endpoint, the companion catalogs and the direct model retrieval. When retrieval fails and the model
-# is not listed either, the retrieval error is raised.
+# Return the richest metadata available for a model by merging the endpoint's model list entry and
+# the direct model retrieval. When retrieval fails and the model is not listed either, the retrieval
+# error is raised.
 def _get_model_payload(client: Any, model_name: str) -> dict[str, Any]:
     # Look the model up in the endpoint's model list.
     listed_match: dict[str, Any] = {}
@@ -1024,27 +965,30 @@ def _get_model_payload(client: Any, model_name: str) -> dict[str, Any]:
             listed_match = payload
             break
 
-    # Retrieve the model directly and keep the error for the decision below.
+    # Retrieve the model directly unless this endpoint already rejected retrieval for the model.
+    base_url = str(settings.get_engine_url("openai") or "").strip().rstrip("/")
+    probe_key = (base_url, model_name)
     retrieved_payload: dict[str, Any] = {}
     retrieve_error: Exception | None = None
-    try:
-        # Retrieval is authoritative when it works, so merge it last.
-        raw_model = client.models.retrieve(model_name)
-        payload = _to_plain_data(raw_model)
-        if isinstance(payload, dict):
-            retrieved_payload = payload
-    except Exception as exc:
-        retrieve_error = exc
+    if probe_key not in _model_retrieve_unavailable:
+        try:
+            # Retrieval is authoritative when it works, so merge it last.
+            raw_model = client.models.retrieve(model_name)
+            payload = _to_plain_data(raw_model)
+            if isinstance(payload, dict):
+                retrieved_payload = payload
+        except Exception as exc:
+            retrieve_error = exc
+            status_code = getattr(exc, "status_code", None)
+            if status_code in {404, 405, 501}:
+                _model_retrieve_unavailable.add(probe_key)
 
     if retrieve_error is not None and not listed_match:
         logger.error("[OpenAI API] Error fetching settings for %s: %s", model_name, retrieve_error)
         raise retrieve_error
 
-    # Merge from lowest to highest confidence so provider-specific catalog
-    # hints can fill gaps without overriding explicit model data.
-    companion_payload = _get_companion_model_payload(model_name)
-    merged_payload = _merge_nested_dicts(listed_match, companion_payload)
-    merged_payload = _merge_nested_dicts(merged_payload, retrieved_payload)
+    # The direct retrieval wins over the list entry when both provide the same field.
+    merged_payload = _merge_nested_dicts(listed_match, retrieved_payload)
     if not merged_payload:
         merged_payload = {"id": model_name, "model": model_name}
     return merged_payload
@@ -1063,6 +1007,7 @@ def _get_client():
     return OpenAI(
         base_url=settings.get_engine_url("openai"),
         api_key=settings.get_openai_api_key() or "not-needed",
+        default_headers={"Accept-Encoding": "identity"},
     )
 
 
@@ -1388,6 +1333,9 @@ def _build_openai_request_options(
     think_level = kwargs.get("think_level")
     think_param_name = str(kwargs.get("think_param_name", "think") or "think")
     think_level_param_name = str(kwargs.get("think_level_param_name", "reasoning_effort") or "reasoning_effort")
+    reasoning_style = str(kwargs.get("reasoning_style", "") or "").strip().lower()
+    if reasoning_style not in {"object", "flat"}:
+        reasoning_style = _reasoning_style_from_parameter(think_param_name)
 
     if think is not None and think_param_name:
         normalized_think_key = DIRECT_OPTION_ALIASES.get(think_param_name, think_param_name)
@@ -1399,8 +1347,10 @@ def _build_openai_request_options(
         target_options = direct_options if normalized_level_key in DIRECT_OPTION_KEYS else extra_body
         target_options.setdefault(normalized_level_key, think_level)
 
-    # Convert the reasoning options for endpoints that need the object shape.
-    _normalize_reasoning_request_options(direct_options, extra_body)
+    # Convert the reasoning options when metadata indicates an object-shaped reasoning control.
+    _normalize_reasoning_request_options(
+        direct_options, extra_body, use_object=reasoning_style == "object",
+    )
 
     # Merge into an extra_body the caller may already have passed as an option.
     if extra_body:
@@ -1638,10 +1588,13 @@ def create_chat_completion(
         stream and metrics is not None and metrics.request_stream_usage
         and (stream_options is None or isinstance(stream_options, dict) and "include_usage" not in stream_options)
     )
+    extra_headers = {"Accept": "text/event-stream"} if stream else None
     if request_usage:
         with_usage = {**request_kwargs, "stream_options": {**(stream_options or {}), "include_usage": True}}
         try:
-            return client.chat.completions.create(model=model_name, messages=conversation, stream=True, **with_usage)
+            return client.chat.completions.create(
+                model=model_name, messages=conversation, stream=True, extra_headers=extra_headers, **with_usage,
+            )
         except Exception as exc:
             error = str(exc).casefold().replace("_", "")
             rejected = "streamoptions" in error or "includeusage" in error
@@ -1649,7 +1602,9 @@ def create_chat_completion(
                 raise
             metrics.request_stream_usage = False
 
-    return client.chat.completions.create(model=model_name, messages=conversation, stream=stream, **request_kwargs)
+    return client.chat.completions.create(
+        model=model_name, messages=conversation, stream=stream, extra_headers=extra_headers, **request_kwargs,
+    )
 
 
 # Run one model request and yield {"message": ...} chunks as text arrives (streamed or not). The
@@ -1869,6 +1824,7 @@ def _run_tool_loop(
     # the supervisor may still send.
     conversation = conversation if conversation is not None else _build_openai_messages(messages)
     conversation = tool_registry.with_available_tools_prompt(conversation, tool_lookup)
+    tool_context = tool_registry.with_widget_turn(tool_context, tool_lookup)
     tool_quota_counters: dict[str, int] = {}
     seen_tool_signatures: set[str] = set()
     consecutive_blocked_tool_results = 0
@@ -2026,7 +1982,6 @@ def _run_tool_loop(
                             tool_event,
                             tool_quota_counters,
                             arguments=tool_call.get("arguments") or {},
-                            context=tool_context,
                         )
                         if quota_error is not None:
                             tool_result = quota_error
@@ -2128,15 +2083,79 @@ def _conversation_uses_tools(messages: list[dict[str, Any]]) -> bool:
     return False
 
 
+# Endpoint/model pairs whose server has no Responses input token count endpoint; the absence disables
+# further count requests for that pair until the process restarts.
+_input_token_count_unavailable: set[tuple[str, str]] = set()
+
+
+# Convert normalized text-only messages into Responses API input items, or return None when the
+# messages contain tool state or media that need provider-native encoding.
+def _build_responses_token_count_input(messages: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    items: list[dict[str, Any]] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        role = str(message.get("role", "user") or "user").lower()
+        if role == "tool" or message.get("tool_calls") or message.get("images") or message.get("media"):
+            return None
+        content = message.get("content", "")
+        if not isinstance(content, str):
+            return None
+        if role not in {"system", "developer", "user", "assistant"}:
+            return None
+        items.append({"role": role, "content": content})
+    return items
+
+
+# Count prompt tokens with the native OpenAI Responses input token count endpoint when the
+# configured provider supports it; return None otherwise.
+def count_tokens(model_name: str, messages: list[dict[str, Any]]) -> int | None:
+    items = _build_responses_token_count_input(messages)
+    if not items:
+        return None
+
+    base_url = str(settings.get_engine_url("openai") or "").strip().rstrip("/")
+    probe_key = (base_url, model_name)
+    if probe_key in _input_token_count_unavailable:
+        return None
+
+    client = _get_client()
+    try:
+        counter = getattr(getattr(client, "responses", None), "input_tokens", None)
+        count_method = getattr(counter, "count", None)
+        if not callable(count_method):
+            _input_token_count_unavailable.add(probe_key)
+            return None
+        response = count_method(model=model_name, input=items)
+        payload = _to_plain_data(response)
+        input_tokens = None
+        if isinstance(payload, dict):
+            input_tokens = payload.get("input_tokens")
+        if input_tokens is None:
+            input_tokens = getattr(response, "input_tokens", None)
+        return _coerce_positive_int(input_tokens)
+    except Exception as exc:
+        # Endpoint rejection disables further probes; a transient failure must not stop counting
+        # for the rest of the process lifetime.
+        if getattr(exc, "status_code", None) in {400, 404, 405, 422, 501}:
+            _input_token_count_unavailable.add(probe_key)
+        logger.debug("[OpenAI API] Native token counting unavailable for %s: %s", model_name, exc)
+        return None
+    finally:
+        _close_client(client)
+
+
 # Return the models exposed by the configured OpenAI-compatible endpoint as plain dicts. An error
 # is logged and gives an empty list.
-def get_models() -> list[Any]:
+def get_models(*, raise_on_error: bool = False) -> list[Any]:
     client = _get_client()
     try:
         response = client.models.list()
         return [_to_plain_data(item) for item in list(getattr(response, "data", []) or [])]
     except Exception as exc:
         logger.error("[OpenAI API] Error listing models: %s", exc)
+        if raise_on_error:
+            raise
         return []
     finally:
         _close_client(client)
@@ -2258,10 +2277,39 @@ def get_model_settings(model_name: str) -> dict[str, Any]:
             capabilities.append("thinking")
         capabilities.append("files")
 
+        # Extract limits and mark payloads that carry no capability or limit metadata, such as a
+        # standard OpenAI-compatible list entry with only id, object, created and owned_by.
+        context_length = _extract_context_length(raw_model)
+        output_token_limit = _extract_output_token_limit(raw_model)
+        runtime_limits: dict[str, Any] = {}
+        if output_token_limit is not None:
+            runtime_limits["output_token_limit"] = output_token_limit
+        metadata_complete = bool(
+            _has_model_metadata(raw_model)
+            and (
+                context_length
+                or output_token_limit is not None
+                or defaults
+                or supported_parameter_names
+                or capability_tokens
+                or any(
+                    flag is not None
+                    for flag in (
+                        explicit_tool_support,
+                        explicit_vision_support,
+                        explicit_audio_input_support,
+                        explicit_video_input_support,
+                        explicit_reasoning_support,
+                    )
+                )
+            )
+        )
+
         # Assemble the settings payload for the UI.
         return {
             "model": model_name,
-            "context_length": _extract_context_length(raw_model),
+            "context_length": context_length,
+            "output_token_limit": output_token_limit,
             "defaults": defaults,
             "supported_parameters": sorted(supported_parameter_names, key=str.casefold),
             "supports_thinking": supports_thinking,
@@ -2269,6 +2317,7 @@ def get_model_settings(model_name: str) -> dict[str, Any]:
             "supports_think_level": supports_think_level,
             "think_param_name": think_param_name,
             "think_level_param_name": think_level_param_name,
+            "think_request_style": _reasoning_style_from_parameter(think_param_name),
             "think_level_options": reasoning_level_options,
             "supports_vision": supports_vision,
             "supports_audio_input": supports_audio_input,
@@ -2277,7 +2326,8 @@ def get_model_settings(model_name: str) -> dict[str, Any]:
             # ASLM-Chat file attachments are serialized into universal text context.
             "supports_files": True,
             "capabilities": capabilities,
-            "runtime_limits": {},
+            "metadata_complete": metadata_complete,
+            "runtime_limits": runtime_limits,
             "custom_fields": [],
             "raw": raw_model,
         }
@@ -2309,6 +2359,7 @@ def generate(model_name: str, messages: list[dict[str, Any]], **kwargs: Any):
         think_level=kwargs.get("think_level"),
         think_param_name=kwargs.get("think_param_name", "think"),
         think_level_param_name=kwargs.get("think_level_param_name", "reasoning_effort"),
+        reasoning_style=kwargs.get("think_request_style", ""),
     )
     client = _get_client()
     try:

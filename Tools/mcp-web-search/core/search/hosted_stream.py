@@ -95,7 +95,6 @@ def _engine_payload(provider_name: str, family: str, results: list[HostedResult]
 async def hosted_search_stream(
     query: str,
     *,
-    region: str = "us-en",
     max_results: int = 5,
     deadline_seconds: float = 8.0,
     providers: list[HostedProvider] | None = None,

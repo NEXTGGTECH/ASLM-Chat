@@ -87,13 +87,6 @@ class LlmApiRuntimeSyncTests(SimpleTestCase):
         mock_cleanup.assert_any_call("openai")
         mock_cleanup.assert_any_call("google-genai")
 
-    # Verify that handling an engine transition triggers a runtime sync.
-    @patch("API.llm_api.sync_enabled_engine_runtimes")
-    def test_handle_engine_transition_calls_sync(self, mock_sync):
-        llm_api.handle_engine_transition("ollama-service", "lms")
-
-        mock_sync.assert_called_once()
-
 
 # Cover the resolution of the engine for one API request.
 class RequestEngineResolutionTests(SimpleTestCase):
@@ -269,10 +262,9 @@ class RuntimeSettingsApiTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()["error"], "Invalid JSON format")
 
-    # Verify that posting runtime settings switches the active engine, normalizes the saved URL (scheme
-    # removed), reports no saved API key and triggers an engine transition to the new engine.
-    @patch("Apps.UI.views.llm_api.handle_engine_transition")
-    def test_post_runtime_settings_updates_engine(self, mock_transition):
+    # Verify that runtime settings save the engine and normalized URL without syncing engine processes.
+    @patch("API.llm_api.sync_enabled_engine_runtimes")
+    def test_post_runtime_settings_updates_engine(self, mock_sync):
         with self.isolated_settings_payload(
             {
                 "llm-engine": "ollama-service",
@@ -295,13 +287,10 @@ class RuntimeSettingsApiTests(TestCase):
             self.assertEqual(payload["openai_url"], "127.0.0.1:1234/v1")
             self.assertNotIn("models", payload)
             self.assertFalse(payload["has_openai_api_key"])
-            mock_transition.assert_called_once()
-            self.assertEqual(mock_transition.call_args.args[1], "openai")
+            mock_sync.assert_not_called()
 
-    # Verify that posting a disabled engine as the active one is ignored: the active engine stays on the
-    # enabled engine, the engine options list only it, and the transition is from and to that engine.
-    @patch("Apps.UI.views.llm_api.handle_engine_transition")
-    def test_post_runtime_settings_ignores_disabled_engine(self, mock_transition):
+    # Verify that posting a disabled engine keeps the enabled engine selected and available.
+    def test_post_runtime_settings_ignores_disabled_engine(self):
         with self.isolated_settings_payload(
             {
                 "llm-engine": "ollama-service",
@@ -321,7 +310,6 @@ class RuntimeSettingsApiTests(TestCase):
             payload = response.json()
             self.assertEqual(payload["llm-engine"], "ollama-service")
             self.assertEqual(payload["engine_options"], [{"id": "ollama-service", "label": "Ollama"}])
-            mock_transition.assert_called_once_with("ollama-service", "ollama-service")
 
     # Verify that the models endpoint returns the models loaded for the requested engine.
     @patch("Apps.API.views._load_models_for_engine", return_value=["llama3"])
@@ -330,7 +318,17 @@ class RuntimeSettingsApiTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"engine": "lms", "models": ["llama3"]})
-        mock_models.assert_called_once_with("lms")
+        mock_models.assert_called_once_with("lms", raise_on_error=True, refresh=False)
+
+    # Verify that a failed model listing is distinguishable from a successful empty inventory.
+    @patch("Apps.API.views._load_models_for_engine", side_effect=[ConnectionError("Starting"), []])
+    def test_models_api_can_recover_after_a_listing_error(self, _mock_models):
+        url = reverse("models_api")
+        query = {"engine": "lms"}
+        self.assertEqual(self.client.get(url, query).status_code, 503)
+        recovered = self.client.get(url, query)
+        self.assertEqual(recovered.status_code, 200)
+        self.assertEqual(recovered.json()["models"], [])
 
     # Verify that the model info endpoint returns a 400 error when the model parameter is missing.
     def test_model_info_api_requires_model_parameter(self):

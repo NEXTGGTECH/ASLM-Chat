@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import socket
 
 import httpx
 
@@ -178,11 +179,16 @@ class _FakeProvider:
 def test_stream_emits_events_and_feeds_cache(monkeypatch, tmp_path):
     from core.cache.source_cache import SourceCache
     from core.read.service import _cache_key_for_read, _variant_label
+    from Settings import proxy_policy
 
-    # Cache safety checks resolve DNS; pin them to a public address so the
-    # test stays offline (fake-IP proxies resolve x.com to private ranges).
+    # Cache safety checks resolve DNS; pin the shared resolver to a public address so the
+    # test stays offline (fake-IP proxies resolve x.com to synthetic ranges).
     monkeypatch.setattr(
-        "core.fetch.url_utils._resolve_host_ips", lambda host: {"93.184.216.34"}
+        proxy_policy.socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))
+        ],
     )
 
     cache = SourceCache(str(tmp_path / "src.db"))

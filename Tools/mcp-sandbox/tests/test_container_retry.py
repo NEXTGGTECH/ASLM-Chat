@@ -26,6 +26,30 @@ import sandbox.docker_host as docker_host_mod  # noqa: E402
 container_mod = docker_host_mod
 
 
+# Build the docker inspect mount entries for a container with the expected workspace and read-only upload mounts.
+def _expected_mounts(include_user_files: bool = True, user_files_read_write: bool = False) -> list[dict]:
+    from sandbox.config import (
+        DEFAULT_TASK_DIR,
+        HOST_WORKSPACE,
+        MODEL_WORKSPACE_CONTAINER,
+        USER_FILES_CONTAINER,
+        USER_FILES_HOST,
+    )
+    mount = os.path.normpath(os.path.join(HOST_WORKSPACE, DEFAULT_TASK_DIR))
+    mounts = [{
+        "Source": mount,
+        "Destination": MODEL_WORKSPACE_CONTAINER,
+        "RW": True,
+    }]
+    if include_user_files:
+        mounts.append({
+            "Source": USER_FILES_HOST,
+            "Destination": USER_FILES_CONTAINER,
+            "RW": user_files_read_write,
+        })
+    return mounts
+
+
 # Build a fake subprocess result with returncode 0.
 def _ok(stdout: str = "", stderr: str = "") -> MagicMock:
     m = MagicMock()
@@ -58,12 +82,9 @@ class TestInspectContainer(unittest.TestCase):
     # as existing, running and with a correct volume.
     def test_returns_running_true_when_up(self) -> None:
         import json
-        from sandbox.config import HOST_WORKSPACE, DEFAULT_TASK_DIR
-        import os as os_mod
-        mount = os_mod.path.normpath(os_mod.path.join(HOST_WORKSPACE, DEFAULT_TASK_DIR))
         payload = json.dumps([{
             "State": {"Running": True, "Status": "running"},
-            "Mounts": [{"Source": mount}],
+            "Mounts": _expected_mounts(),
         }])
         with patch.object(docker_host_mod, "_run_command", return_value=_ok(payload)):
             result = container_mod._inspect_container()
@@ -75,11 +96,38 @@ class TestInspectContainer(unittest.TestCase):
     # Verify that a running container mounting an unexpected source path is reported with volume_ok False.
     def test_detects_volume_mismatch(self) -> None:
         import json
-        payload = json.dumps([{"State": {"Running": True, "Status": "running"}, "Mounts": [{"Source": "/wrong/path"}]}])
+        payload = json.dumps([{
+            "State": {"Running": True, "Status": "running"},
+            "Mounts": [{"Source": "/wrong/path", "Destination": "/workspace/_sandbox", "RW": True}],
+        }])
         with patch.object(docker_host_mod, "_run_command", return_value=_ok(payload)):
             result = container_mod._inspect_container()
         self.assertIsNotNone(result)
         self.assertFalse(result["volume_ok"], "Volume mismatch should be detected")
+
+    # Verify that an older running container without the read-only upload mount needs recreation.
+    def test_detects_missing_user_files_mount(self) -> None:
+        import json
+        payload = json.dumps([{
+            "State": {"Running": True, "Status": "running"},
+            "Mounts": _expected_mounts(include_user_files=False),
+        }])
+        with patch.object(docker_host_mod, "_run_command", return_value=_ok(payload)):
+            result = container_mod._inspect_container()
+        self.assertIsNotNone(result)
+        self.assertFalse(result["volume_ok"])
+
+    # Verify that a writable upload mount is treated as an invalid container configuration.
+    def test_detects_writable_user_files_mount(self) -> None:
+        import json
+        payload = json.dumps([{
+            "State": {"Running": True, "Status": "running"},
+            "Mounts": _expected_mounts(user_files_read_write=True),
+        }])
+        with patch.object(docker_host_mod, "_run_command", return_value=_ok(payload)):
+            result = container_mod._inspect_container()
+        self.assertIsNotNone(result)
+        self.assertFalse(result["volume_ok"])
 
     # Verify that docker inspect output that is not valid JSON yields None.
     def test_returns_none_on_invalid_json(self) -> None:
@@ -118,12 +166,10 @@ class TestStartExisting(unittest.TestCase):
     # Verify that the start succeeds when docker start succeeds and the following inspect shows the
     # container running with the correct volume.
     def test_returns_true_when_container_running_after_start(self) -> None:
-        import json, os as os_mod
-        from sandbox.config import HOST_WORKSPACE, DEFAULT_TASK_DIR
-        mount = os_mod.path.normpath(os_mod.path.join(HOST_WORKSPACE, DEFAULT_TASK_DIR))
+        import json
         running_payload = json.dumps([{
             "State": {"Running": True, "Status": "running"},
-            "Mounts": [{"Source": mount}],
+            "Mounts": _expected_mounts(),
         }])
 
         # docker start → OK; docker inspect → running
@@ -164,6 +210,7 @@ class TestBuildRunCommand(unittest.TestCase):
 
         task_host_path = os.path.join(container_mod.HOST_WORKSPACE, DEFAULT_TASK_DIR)
         self.assertIn(f"{task_host_path}:{MODEL_WORKSPACE_CONTAINER}", cmd)
+        self.assertIn(f"{container_mod.USER_FILES_HOST}:{container_mod.USER_FILES_CONTAINER}:ro", cmd)
         self.assertIn("-w", cmd)
         self.assertEqual(cmd[cmd.index("-w") + 1], MODEL_WORKSPACE_CONTAINER)
         self.assertNotIn("--security-opt", cmd)
@@ -303,12 +350,10 @@ class TestEnsureContainerRunning(unittest.TestCase):
 
     # Verify that a container that is already running with the correct volume is reused and reported as running.
     def test_returns_true_when_already_running_correct_volume(self) -> None:
-        import json, os as os_mod
-        from sandbox.config import HOST_WORKSPACE, DEFAULT_TASK_DIR
-        mount = os_mod.path.normpath(os_mod.path.join(HOST_WORKSPACE, DEFAULT_TASK_DIR))
+        import json
         payload = json.dumps([{
             "State": {"Running": True, "Status": "running"},
-            "Mounts": [{"Source": mount}],
+            "Mounts": _expected_mounts(),
         }])
 
         with patch.object(docker_host_mod, "_ensure_docker_running",
@@ -350,12 +395,10 @@ class TestEnsureContainerRunning(unittest.TestCase):
     # Verify that a "name already in use" error while creating the container triggers a retry that ends in
     # success once the container is found running.
     def test_retries_on_name_conflict(self) -> None:
-        import json, os as os_mod
-        from sandbox.config import HOST_WORKSPACE, DEFAULT_TASK_DIR
-        mount = os_mod.path.normpath(os_mod.path.join(HOST_WORKSPACE, DEFAULT_TASK_DIR))
+        import json
         running_payload = json.dumps([{
             "State": {"Running": True, "Status": "running"},
-            "Mounts": [{"Source": mount}],
+            "Mounts": _expected_mounts(),
         }])
 
         call_count = {"n": 0}

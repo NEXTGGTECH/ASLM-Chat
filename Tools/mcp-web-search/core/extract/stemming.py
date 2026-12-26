@@ -15,7 +15,7 @@ from core.search.nltk_languages import (
     stemmer_for,
 )
 
-# Word stems for read_page `find` and product relevance across the project's 20 locales,
+# Word stems for read_page `find` and product relevance across the supported languages,
 # so the same word with different endings matches. Query and page go through the same
 # function with the query language. Per token, by its script:
 #   * the query language's rules if it is written in that script, else the default

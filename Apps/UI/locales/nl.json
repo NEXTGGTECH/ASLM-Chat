@@ -57,7 +57,8 @@
     "requiresDocker": "Voor deze tool is Docker vereist",
     "refreshDocker": "Docker opnieuw controleren",
     "unsupportedByModel": "Het model ondersteunt geen tools",
-    "dockerRequiredShort": "Docker vereist"
+    "dockerRequiredShort": "Docker vereist",
+    "webSearchApiHint": "Voor betere zoekresultaten voeg je API-sleutels van zoekproviders toe in Instellingen -> ASLM-Chat -> WebSearch API"
   },
   "common": {
     "download": "Downloaden",
@@ -234,6 +235,28 @@
   },
   "messages": {
     "widgetReset": "Parameters herstellen",
+    "widget": {
+      "source": "Bron",
+      "copy": "Kopiëren",
+      "copied": "Gekopieerd",
+      "copyFailed": "Kopiëren mislukt",
+      "insertDraft": "In bericht invoegen",
+      "draftInserted": "In bericht ingevoegd",
+      "draftUnavailable": "Berichtveld niet beschikbaar",
+      "resetZoom": "Zoom herstellen",
+      "zoomIn": "Inzoomen",
+      "zoomOut": "Uitzoomen",
+      "panLeft": "Naar links schuiven",
+      "panRight": "Naar rechts schuiven",
+      "swapUnits": "Eenheden omwisselen",
+      "fromAmount": "Beginwaarde",
+      "toAmount": "Doelwaarde",
+      "fromUnit": "Broneenheid",
+      "toUnit": "Doeleenheid",
+      "matchOverview": "Overzicht",
+      "matchTeam": "Team",
+      "matchTotal": "Totaal"
+    },
     "branch": "Vanaf hier vertakken",
     "editMessage": "Bericht bewerken",
     "editTitle": "Bericht bewerken",
@@ -378,7 +401,12 @@
     "pastedUploadFailed": "Upload mislukt",
     "pastedTypeLabel": "Geplakt",
     "editPastedTitle": "Geplakte inhoud bewerken",
-    "editPastedPlaceholder": "Bewerk de geplakte tekst. Gebruik Ctrl/Cmd+Enter om op te slaan."
+    "editPastedPlaceholder": "Bewerk de geplakte tekst. Gebruik Ctrl/Cmd+Enter om op te slaan.",
+    "pastedName": "Geplakte tekst",
+    "pasteAsText": "Als tekst plakken",
+    "viewPastedTitle": "Geplakte tekst",
+    "viewPastedFailed": "Kan de geplakte tekst niet laden",
+    "close": "Sluiten"
   },
   "errors": {
     "generic": "Er is iets misgegaan",
@@ -652,5 +680,20 @@
       "required": "Vul dit veld in",
       "wrongTransport": "Dit veld hoort bij het andere verbindingstype"
     }
+  },
+  "modelMetadata": {
+    "title": "Editor voor modelmetagegevens",
+    "intro": "Pas modelgrenzen, mogelijkheden en redeneerparameters aan wanneer de engine ze niet of onjuist meldt. Elk veld toont de waarde die nu geldt. Wijzigingen gelden alleen voor dit model op de huidige engine. Gebruik de knop voor herstellen naast een gewijzigd veld om de enginewaarde terug te zetten",
+    "limits": "Limieten",
+    "capabilities": "Mogelijkheden",
+    "thinkParamName": "Schakelaarparameter",
+    "thinkLevelParamName": "Niveauparameter",
+    "thinkLevelOptions": "Niveaawaarden",
+    "optionsHint": "Waarden gescheiden door komma's",
+    "on": "Aan",
+    "reset": "Herstellen",
+    "resetField": "Terugzetten naar enginewaarde",
+    "invalidNumber": "Limieten moeten positieve gehele getallen zijn",
+    "missingNotice": "De engine heeft geen volledige metadata voor dit model geleverd. Vul de ontbrekende waarden, inclusief de contextlengte, in bij de modelmetadata-editor"
   }
 }

@@ -64,6 +64,12 @@ export function getJson(url, options) {
   });
 }
 
+// Identify a failed read that may succeed once the service is available again.
+export function isTransientRequestError(error) {
+  const status = error.response?.status;
+  return error.name !== 'AbortError' && (!status || status === 408 || status === 429 || (status >= 500 && status !== 501));
+}
+
 // Send one JSON POST request.
 export function postJson(url, payload, options) {
   return requestJson(url, {

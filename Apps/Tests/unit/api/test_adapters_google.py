@@ -306,7 +306,8 @@ class GoogleGenAiAdapterTests(SimpleTestCase):
         # Act: read the model settings.
         payload = get_google_genai_model_settings("gemini-2.5-flash")
 
-        # Assert: thinking toggle, media inputs, defaults and limits come from the metadata.
+        # Assert: thinking toggle, media inputs and defaults come from the metadata, and the published
+        # output ceiling is reported as a limit instead of being preset as the generation length.
         self.assertTrue(payload["supports_thinking"])
         self.assertTrue(payload["supports_think_toggle"])
         self.assertFalse(payload["supports_think_level"])
@@ -315,7 +316,8 @@ class GoogleGenAiAdapterTests(SimpleTestCase):
         self.assertTrue(payload["supports_video_input"])
         self.assertEqual(payload["think_level_options"], [])
         self.assertTrue(payload["defaults"]["include_thoughts"])
-        self.assertEqual(payload["defaults"]["max_output_tokens"], 8192)
+        self.assertNotIn("max_output_tokens", payload["defaults"])
+        self.assertEqual(payload["output_token_limit"], 65536)
         self.assertEqual(payload["runtime_limits"]["output_token_limit"], 65536)
         self.assertNotIn("thinking_level", payload["supported_parameters"])
         client.models.generate_content.assert_not_called()
@@ -425,3 +427,90 @@ class GoogleGenAiAdapterTests(SimpleTestCase):
         self.assertEqual([entry["model"] for entry in models], ["gemini-3.1-pro"])
         self.assertEqual(client_blocked.models.generate_content.call_count, 1)
         client_allowed.models.generate_content.assert_not_called()
+
+    # Verify that native token counting asks the Google countTokens API for the prompt tokens and closes
+    # the client.
+    @patch("API.google_genai._close_client")
+    @patch("API.google_genai._get_client")
+    def test_count_tokens_uses_google_count_tokens_api(self, mock_get_client, mock_close_client):
+        client = Mock()
+        client.models.count_tokens.return_value = {"total_tokens": 23}
+        mock_get_client.return_value = client
+
+        count = google_genai_api.count_tokens("gemini-test", [{"role": "user", "content": "Hi"}])
+
+        self.assertEqual(count, 23)
+        self.assertEqual(client.models.count_tokens.call_args.kwargs["model"], "gemini-test")
+        mock_close_client.assert_called_once_with(client)
+
+    # Verify that the Gemini client uses the stable v1 API for an unversioned configured endpoint.
+    @patch("API.google_genai._get_sdk")
+    @patch("API.google_genai.settings.get_engine_url", return_value="https://generativelanguage.googleapis.com")
+    @patch("API.google_genai.settings.get_google_genai_api_key", return_value="key-a")
+    def test_client_uses_v1_api_by_default(
+        self,
+        _mock_api_key,
+        _mock_engine_url,
+        mock_get_sdk,
+    ):
+        # Arrange: a fake SDK whose Client factory returns a sentinel client.
+        client = Mock()
+        mock_get_sdk.return_value.Client.return_value = client
+
+        # Act: create the client for an endpoint without a version suffix.
+        result = google_genai_api._get_client()
+
+        # Assert: the stable v1 API is requested and the endpoint stays authoritative.
+        self.assertIs(result, client)
+        mock_get_sdk.return_value.Client.assert_called_once_with(
+            api_key="key-a",
+            http_options={
+                "api_version": "v1",
+                "base_url": "https://generativelanguage.googleapis.com",
+            },
+        )
+
+    # Verify that an API version explicitly embedded in the endpoint stays authoritative.
+    @patch("API.google_genai._get_sdk")
+    @patch("API.google_genai.settings.get_engine_url", return_value="https://gateway.example.com/v1beta")
+    @patch("API.google_genai.settings.get_google_genai_api_key", return_value="key-a")
+    def test_client_preserves_configured_endpoint_api_version(
+        self,
+        _mock_api_key,
+        _mock_engine_url,
+        mock_get_sdk,
+    ):
+        # Arrange: a fake SDK whose Client factory returns a sentinel client.
+        client = Mock()
+        mock_get_sdk.return_value.Client.return_value = client
+
+        # Act: create the client for an endpoint with an explicit version suffix.
+        result = google_genai_api._get_client()
+
+        # Assert: the extracted version is forwarded and not replaced by the default.
+        self.assertIs(result, client)
+        mock_get_sdk.return_value.Client.assert_called_once_with(
+            api_key="key-a",
+            http_options={
+                "api_version": "v1beta",
+                "base_url": "https://gateway.example.com/",
+            },
+        )
+
+    # Verify that options available only in the beta API are dropped from generation requests.
+    def test_v1beta_only_request_options_are_dropped(self):
+        config = google_genai_api._build_google_request_config(
+            {
+                "labels": {"env": "test"},
+                "cached_content": "cachedContents/test",
+                "speech_config": {"language_code": "en-US"},
+                "temperature": 0.5,
+                "include_thoughts": True,
+            }
+        )
+
+        self.assertNotIn("labels", config)
+        self.assertNotIn("cached_content", config)
+        self.assertNotIn("speech_config", config)
+        self.assertEqual(config["temperature"], 0.5)
+        self.assertEqual(config["thinking_config"], {"include_thoughts": True})

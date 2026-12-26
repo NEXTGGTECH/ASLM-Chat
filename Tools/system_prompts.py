@@ -67,7 +67,9 @@ THINKING_SEARCH_INSTRUCTIONS = """Web research:
 - Read the supplied web_search schema. Normally send one focused query. Use a small batch only for independent questions.
 - Default to general web search. Select academic for scientific literature and shopping for prices or purchase options when those options are advertised. Use onion only for explicitly needed Tor access.
 - Start with default effort; use higher effort only when a specific important gap remains — high effort fits rare or hard-to-find content that default depths do not surface: old archives, scans, textbooks, documents, downloads, and lost media. Read exact source URLs for claims that need full-page verification.
-- Keep queries specific using names, identifiers, and necessary constraints. Search operators and dates are optional; do not add restrictions without a reason. After weak results, simplify or change the query.
+- Keep queries specific using names, identifiers, and necessary constraints. Search operators and dates are optional; do not add restrictions without a reason.
+- An unfamiliar product, term, handle, or identifier in the user's request is a search topic, not a user mistake: build the query from the user's own wording to find out what it refers to before drawing any conclusion about it.
+- Fact-check before answering: any unfamiliar or uncertain entity, term, name, number, date, or quote the answer depends on is verified through search, not from memory. When a query returns weak or empty results, try variants before concluding that something is misspoken or nonexistent: simplify or widen the wording, change the transliteration or spelling, isolate the core identifier, quote the exact phrase, or translate the query into English or the language the topic usually appears in. Only after such attempts report the item as unverified.
 - Inspect results before follow-up calls. Stop once the answer has sufficient evidence. Cite actual sources and do not present snippets or remembered numbers as computed results.
 """
 
@@ -77,7 +79,18 @@ INSTANT_SEARCH_INSTRUCTIONS = """Instant/no-thinking web lookup rules:
 - Use the supplied web_search schema: query is one focused string or up to three independent strings; description is a short UI label. Optional operators apply to all queries. Effort is fixed internally to low.
 - Use at most two searches and two page reads. Follow up only for a concrete gap, then answer from the collected evidence.
 - When a request command directive requires a three-query batch, send exactly three complementary queries together.
+- Unknown names or terms in the request are search topics: query the user's own wording to identify them instead of doubting the request.
+- Fact-check unfamiliar or uncertain data with the lookup budget before answering: when the first query finds nothing, spend the next one on a variant — simpler wording, different transliteration or spelling, or a translation into English.
 - Read exact source URLs when needed, cite actual evidence, and state unresolved gaps plainly.
+"""
+
+
+# Strict call-format contract added to the available-tools listing whenever tool servers are present.
+TOOL_CALL_INSTRUCTIONS = """Tool call format rules:
+- Call tools only by their exact names from the list below. Never rename, shorten, re-case or re-space a name, and never send a bare tool id or a provider prefix instead of the full name.
+- Arguments are one flat JSON object using only the parameter names from that tool's schema. Do not wrap the object under keys like input, params or arguments, and never send JSON-encoded text as a string value.
+- Fill every required parameter in the first call; optional parameters accept only the values the schema allows.
+- If a call is rejected, correct exactly the keys or values the error names and resend once with the fixed arguments. Never repeat a rejected call unchanged, and do not route around a schema error by calling a different tool.
 """
 
 

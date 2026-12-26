@@ -1,6 +1,6 @@
 ﻿// Copyright NEXTGGTECH. Elastic License 2.0.
 
-import { deleteJson, getJson, patchJson, postJson } from './api.js';
+import { deleteJson, getJson, isTransientRequestError, patchJson, postJson } from './api.js';
 import { intlLocaleTag, t } from './i18n.js';
 import { confirmDialog, largeTextDialog, messageDialog, textDialog } from '../ui/dialogs.js';
 
@@ -21,8 +21,9 @@ export function createChatController(context, dependencies) {
   let contextUsagePollTimer = null;
   let contextUsageRefreshPromise = null;
   let contextCompressionInFlight = false;
-  const savedChatKey = 'aslm-chat.open-chat';
-  const pendingRequestKey = 'aslm-chat.pending-first-message';
+  const draftToolSelectionKey = 'aslm-chat.draft-tools';
+  let draftToolSelectionLoad = null;
+  const toolSelectionWrites = new Set();
   const visibleGenerations = new Map();
   let viewVersion = 0;
   let navigationVersion = 0;
@@ -43,11 +44,17 @@ export function createChatController(context, dependencies) {
   };
 
   // Chat lifecycle helpers.
+  // Remember the current page path in the UI server process memory for this module run.
+  function rememberCurrentPage() {
+    postJson('/api/ui/last-page/', { path: window.location.pathname }, { keepalive: true })
+      .catch(function ignoreRememberPageError() {
+        // Failing to remember the page only affects restoring it when the page reopens.
+      });
+  }
+
   // Reset the page into a fresh chat state.
   function startNewChat(pushState) {
     resetVisibleGenerations();
-    sessionStorage.removeItem(savedChatKey);
-    sessionStorage.removeItem(pendingRequestKey);
     dom.$chatTitle.text(t('chat.newChat', {}, 'New Chat'));
     document.title = t('meta.appTitle', {}, 'ASLM Chat');
     dom.$messagesInner.find('.msg').remove();
@@ -56,6 +63,11 @@ export function createChatController(context, dependencies) {
     dom.$chatInput.val('').css('height', 'auto').focus();
     dom.$chatInputConv.val('').css('height', 'auto');
     state.currentChatId = null;
+    if (pushState === true) {
+      sessionStorage.removeItem(draftToolSelectionKey);
+    }
+    applyDraftToolSelection();
+    refreshDraftToolSelection();
     hideCompressedIndicator = false;
     clearCompressedIndicatorAfterNextAssistant = false;
     historyUi.clearActiveChat();
@@ -65,8 +77,89 @@ export function createChatController(context, dependencies) {
     refreshContextUsageNow();
 
     // Navigate to the new-chat page so the URL reflects it (mirrors loadChat's pushState).
-    if (pushState === true && window.location.pathname !== '/') {
-      history.pushState({ chatId: null }, '', '/');
+    if (pushState === true) {
+      if (window.location.pathname !== '/') {
+        history.pushState({ chatId: null }, '', '/');
+      }
+      rememberCurrentPage();
+    }
+  }
+
+  // Keep the draft and each chat's unacknowledged selection separate across navigations.
+  function toolSelectionKey(chatId) {
+    return chatId ? 'aslm-chat.pending-tools.' + chatId : draftToolSelectionKey;
+  }
+
+  // Restore pending choices before applying an older snapshot from the server.
+  function readToolSelection(chatId) {
+    return JSON.parse(sessionStorage.getItem(toolSelectionKey(chatId)) || 'null');
+  }
+
+  // Seed the composer from the last submission unless the current draft has checkbox changes.
+  function applyDraftToolSelection() {
+    parametersUi.applySelectedToolServerIds(readToolSelection(null) || state.lastUsedToolServerIds);
+  }
+
+  // Use the latest server defaults for this draft without overwriting local checkbox changes.
+  function refreshDraftToolSelection() {
+    const version = viewVersion;
+    const request = getJson('/api/chat/', { cache: 'no-store' }).then(function applyPreferences(payload) {
+      if (version === viewVersion && !state.currentChatId && Array.isArray(payload?.last_used_tool_server_ids)) {
+        state.lastUsedToolServerIds = payload.last_used_tool_server_ids;
+        applyDraftToolSelection();
+      }
+    }).catch(function keepKnownPreferences(error) {
+      // The page snapshot still provides a default if the module is temporarily unavailable.
+      console.debug('Failed to refresh new chat tool selection:', error);
+    }).finally(function finishPreferencesRequest() {
+      if (draftToolSelectionLoad === request) {
+        draftToolSelectionLoad = null;
+      }
+    });
+    draftToolSelectionLoad = request;
+  }
+
+  // Serialize saves per chat and retry a pending change if the module is restarting.
+  async function flushToolSelection(chatId) {
+    const key = toolSelectionKey(chatId);
+    const pending = sessionStorage.getItem(key);
+    if (!pending || toolSelectionWrites.has(chatId)) {
+      return;
+    }
+
+    toolSelectionWrites.add(chatId);
+    let retryDelay = 0;
+    try {
+      await patchJson(`/api/chat/${chatId}/`, { active_tool_server_ids: JSON.parse(pending) }, { keepalive: true });
+      if (sessionStorage.getItem(key) === pending) {
+        sessionStorage.removeItem(key);
+      }
+    } catch (error) {
+      if (isTransientRequestError(error)) {
+        retryDelay = 2000;
+      } else {
+        if (sessionStorage.getItem(key) === pending) {
+          sessionStorage.removeItem(key);
+        }
+        console.error('Failed to save chat tool selection:', error);
+      }
+    } finally {
+      toolSelectionWrites.delete(chatId);
+    }
+    if (sessionStorage.getItem(key)) {
+      if (retryDelay) {
+        window.setTimeout(() => void flushToolSelection(chatId), retryDelay);
+      } else {
+        void flushToolSelection(chatId);
+      }
+    }
+  }
+
+  // Record explicit checkbox changes immediately, even before a new chat has an ID.
+  function saveToolSelection(ids, chatId = state.currentChatId) {
+    sessionStorage.setItem(toolSelectionKey(chatId), JSON.stringify(ids));
+    if (chatId) {
+      void flushToolSelection(chatId);
     }
   }
 
@@ -223,6 +316,15 @@ export function createChatController(context, dependencies) {
   // Fetch fresh context usage metrics from the backend.
   async function refreshContextUsageNow(options) {
     const refreshOptions = options || {};
+    const engine = engineManager.getActiveEngine();
+    const model = engineManager.getSelectedModelName();
+    const chatId = state.currentChatId;
+    if (!model || (engine === 'ollama-service' && state.currentModelInfo?.model !== model)) {
+      if (state.contextUsage?.model) {
+        setContextUsageUi({});
+      }
+      return state.contextUsage || {};
+    }
     if (contextUsageRefreshPromise && !refreshOptions.force) {
       return contextUsageRefreshPromise;
     }
@@ -231,8 +333,11 @@ export function createChatController(context, dependencies) {
       const draftText = getContextUsageDraftText(refreshOptions.draftText);
       const systemPrompt = String(dom.$systemPrompt && dom.$systemPrompt.length ? dom.$systemPrompt.val() : '');
       const instantMode = !requestWantsReasoning(parametersUi.collectOptionsPayload());
-      const payload = await getJson(`/api/context_usage/?engine=${encodeURIComponent(engineManager.getActiveEngine())}&model=${encodeURIComponent(engineManager.getSelectedModelName() || '')}&chat_id=${encodeURIComponent(state.currentChatId || '')}&draft=${encodeURIComponent(draftText)}&system_prompt=${encodeURIComponent(systemPrompt)}&instant_mode=${instantMode ? '1' : '0'}`);
-      setContextUsageUi(payload || {});
+      const payload = await getJson(`/api/context_usage/?engine=${encodeURIComponent(engine)}&model=${encodeURIComponent(model)}&chat_id=${encodeURIComponent(chatId || '')}&draft=${encodeURIComponent(draftText)}&system_prompt=${encodeURIComponent(systemPrompt)}&instant_mode=${instantMode ? '1' : '0'}`);
+      if (engine === engineManager.getActiveEngine() && model === engineManager.getSelectedModelName()
+          && chatId === state.currentChatId) {
+        setContextUsageUi(payload || {});
+      }
       return payload || {};
     })();
     contextUsageRefreshPromise = requestPromise;
@@ -613,6 +718,7 @@ export function createChatController(context, dependencies) {
       model: engineManager.getSelectedModelName() || state.modelsCache[engine]?.[0] || '',
       options: parametersUi.collectOptionsPayload(),
       system_prompt: dom.$systemPrompt.val(),
+      active_tool_server_ids: Array.from(state.selectedToolServerIds),
       tool_server_ids: !deepResearch && state.toolState.supported ? parametersUi.getSelectedToolServerIds() : [],
       deep_research: deepResearch
     };
@@ -637,6 +743,14 @@ export function createChatController(context, dependencies) {
 
   // Commit a new user turn and keep its streaming subscription separate from the send request.
   async function sendMessage(text, $input) {
+    const version = viewVersion;
+    if (!state.currentChatId && draftToolSelectionLoad) {
+      await draftToolSelectionLoad;
+      if (version !== viewVersion) {
+        return;
+      }
+    }
+
     const message = String(text || '');
     const pending = state.attachmentState.pending.slice();
     if (submissionView === viewVersion || Date.now() < sendCooldownUntil
@@ -645,24 +759,17 @@ export function createChatController(context, dependencies) {
       return;
     }
 
-    const version = viewVersion;
     submissionView = version;
     sendCooldownUntil = Date.now() + sendCooldownMs;
     const payload = buildSubmission();
     payload.chat_id = state.currentChatId;
     payload.message = message.trim() ? message : '';
     const attachments = clonePendingAttachments(pending);
-    if (!payload.chat_id) {
-      sessionStorage.setItem(pendingRequestKey, payload.request_id);
-    }
 
     try {
       payload.attachments = await buildAttachmentPayloads(attachments);
       payload.uploaded_file_ids = collectUploadedFileIds(attachments);
       const accepted = await submitTurn('/api/chat/', payload);
-      if (sessionStorage.getItem(pendingRequestKey) === payload.request_id) {
-        sessionStorage.removeItem(pendingRequestKey);
-      }
 
       updateChatTitle(accepted.chat_id, accepted.title);
       if (version !== viewVersion) {
@@ -674,10 +781,15 @@ export function createChatController(context, dependencies) {
       }
       if (!state.currentChatId) {
         state.currentChatId = accepted.chat_id;
+        const selected = Array.from(state.selectedToolServerIds);
+        if (JSON.stringify(selected) !== JSON.stringify(payload.active_tool_server_ids)) {
+          saveToolSelection(selected, accepted.chat_id);
+        }
+        sessionStorage.removeItem(draftToolSelectionKey);
         historyUi.setActiveChat(accepted.chat_id);
-        sessionStorage.setItem(savedChatKey, accepted.chat_id);
         updateChatTitle(accepted.chat_id, accepted.title);
         history.pushState({ chatId: accepted.chat_id }, accepted.title, `/chat/${accepted.chat_id}/`);
+        rememberCurrentPage();
         dom.$welcomeScreen.hide();
         dom.$conversationInput.show();
       }
@@ -711,9 +823,6 @@ export function createChatController(context, dependencies) {
       syncGenerationControls();
       refreshContextUsageNow();
     } catch (error) {
-      if (error.response && sessionStorage.getItem(pendingRequestKey) === payload.request_id) {
-        sessionStorage.removeItem(pendingRequestKey);
-      }
       if (version === viewVersion) {
         await showSubmissionError(error);
       }
@@ -1215,6 +1324,8 @@ export function createChatController(context, dependencies) {
   // Bind one textarea and send button pair to the chat workflow.
   function wireInput($input, $button) {
     $input.on('input', function onInput() {
+      // Any composer edit ends the insert-as-text window of pending pasted artifacts.
+      attachmentUi.invalidatePasteInsertions();
       this.style.height = 'auto';
       this.style.height = `${Math.min(this.scrollHeight, 200)}px`;
       messagesUi.updateSendButtons();
@@ -1248,7 +1359,7 @@ export function createChatController(context, dependencies) {
       const clipboardData = event.originalEvent && event.originalEvent.clipboardData
         ? event.originalEvent.clipboardData
         : event.clipboardData;
-      if (attachmentUi.handleClipboardPaste(clipboardData)) {
+      if (attachmentUi.handleClipboardPaste(clipboardData, { input: $input })) {
         event.preventDefault();
       }
     });
@@ -1268,30 +1379,16 @@ export function createChatController(context, dependencies) {
 
 
   // Chat history loading.
-  // Restore a chat on page reload or when ASLM revisits the WebView at the module root.
+  // Restore the chat requested by the URL or remembered by the UI server process.
   async function restoreOpenChat(preloadChatId) {
     const version = navigationVersion;
-    let chatId = preloadChatId ? String(preloadChatId) : sessionStorage.getItem(savedChatKey);
-    const pendingId = sessionStorage.getItem(pendingRequestKey);
+    const chatId = preloadChatId ? String(preloadChatId) : '';
+    applyDraftToolSelection();
 
-    // A reloaded document can ask about the first turn before its commit is visible.
-    if (!preloadChatId && pendingId) {
-      for (let attempt = 0; attempt < 4 && navigationVersion === version; attempt += 1) {
-        try {
-          const accepted = await getJson(`/api/chat/generations/${pendingId}/`);
-          chatId = accepted.chat_id;
-          break;
-        } catch (error) {
-          if (error.response?.status !== 404) {
-            break;
-          }
-          await new Promise(resolve => window.setTimeout(resolve, 150));
-        }
-      }
-    }
     if (chatId && navigationVersion === version && await loadChat(chatId, false)) {
       history.replaceState({ chatId }, document.title, `/chat/${chatId}/`);
     }
+    rememberCurrentPage();
   }
 
   // Load the persisted conversation and attach its unfinished turns to the visible message rows.
@@ -1304,24 +1401,28 @@ export function createChatController(context, dependencies) {
       return true;
     }
 
+    const pendingSelection = readToolSelection(chatId);
     try {
-      const data = await getJson(`/api/chat/${chatId}/`);
+      const data = await getJson(`/api/chat/${chatId}/`, { cache: 'no-store' });
       if (version !== navigationVersion || !Array.isArray(data.messages)) {
         return false;
       }
 
       resetVisibleGenerations();
-      sessionStorage.removeItem(pendingRequestKey);
+      const sameChat = state.currentChatId === chatId;
       state.currentChatId = chatId;
-      sessionStorage.setItem(savedChatKey, chatId);
       hideCompressedIndicator = false;
       clearCompressedIndicatorAfterNextAssistant = false;
       historyUi.setActiveChat(chatId);
-      parametersUi.applySelectedToolServerIds(data.active_tool_server_ids || []);
+      if (!sameChat) {
+        parametersUi.applySelectedToolServerIds(readToolSelection(chatId) || pendingSelection || data.active_tool_server_ids);
+      }
+      void flushToolSelection(chatId);
       updateChatTitle(chatId, data.title);
 
       if (pushState !== false) {
         history.pushState({ chatId }, data.title, `/chat/${chatId}/`);
+        rememberCurrentPage();
       }
 
       dom.$messagesInner.find('.msg').remove();
@@ -1543,11 +1644,13 @@ export function createChatController(context, dependencies) {
     downloadActiveMenuChat,
     editUserMessage,
     loadChat,
+    rememberCurrentPage,
     restoreOpenChat,
     regenerateFromUserMessage,
     regenerateLastResponse,
     renameActiveMenuChat,
     sendMessage,
+    saveToolSelection,
     startNewChat,
     wireInput,
     refreshContextUsageNow,

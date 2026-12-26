@@ -49,7 +49,8 @@
     "requiresDocker": "Công cụ này yêu cầu Docker",
     "refreshDocker": "Kiểm tra lại Docker",
     "unsupportedByModel": "Mô hình không hỗ trợ công cụ",
-    "dockerRequiredShort": "Cần có Docker"
+    "dockerRequiredShort": "Cần có Docker",
+    "webSearchApiHint": "Để có kết quả tìm kiếm tốt nhất, hãy thêm khóa API nhà cung cấp tìm kiếm trong Cài đặt -> ASLM-Chat -> WebSearch API"
   },
   "common": {
     "download": "Tải xuống",
@@ -169,7 +170,7 @@
     "model": "Mô hình",
     "modelsLoadOnDemand": "Mô hình tải theo yêu cầu",
     "ollamaModelsDownloadHint": "Để tải một mô hình, hãy mở mục \"Tải xuống\" trong ASLM và chọn \"ASLM Chat - Ollama\" hoặc \"ASLM Chat - Ollama (HF)\"",
-    "ollamaModelsPathHint": "Nếu bạn đã tải mô hình Ollama bên ngoài ASLM, hãy mở \"Cài đặt -> ASLM Chat -> Công cụ\" và chọn thư mục trong mục \"Sử dụng đường dẫn mô hình Ollama tùy chỉnh\"",
+    "ollamaModelsPathHint": "Nếu bạn đã tải mô hình Ollama bên ngoài ASLM, hãy mở \"Cài đặt -> ASLM Chat -> Engines\" và chọn thư mục trong mục \"Sử dụng đường dẫn mô hình Ollama tùy chỉnh\"",
     "ollamaNoModels": "Không tìm thấy mô hình Ollama",
     "ollamaUnavailable": "Không tải được danh sách mô hình Ollama",
     "visionModel": "Mô hình thị giác",
@@ -226,6 +227,28 @@
   },
   "messages": {
     "widgetReset": "Đặt lại tham số",
+    "widget": {
+      "source": "Nguồn",
+      "copy": "Sao chép",
+      "copied": "Đã sao chép",
+      "copyFailed": "Không thể sao chép",
+      "insertDraft": "Chèn vào tin nhắn",
+      "draftInserted": "Đã chèn vào tin nhắn",
+      "draftUnavailable": "Không thể mở ô soạn tin nhắn",
+      "resetZoom": "Đặt lại mức thu phóng",
+      "zoomIn": "Phóng to",
+      "zoomOut": "Thu nhỏ",
+      "panLeft": "Dịch sang trái",
+      "panRight": "Dịch sang phải",
+      "swapUnits": "Hoán đổi đơn vị",
+      "fromAmount": "Giá trị gốc",
+      "toAmount": "Giá trị quy đổi",
+      "fromUnit": "Đơn vị gốc",
+      "toUnit": "Đơn vị đích",
+      "matchOverview": "Tổng quan",
+      "matchTeam": "Đội",
+      "matchTotal": "Tổng"
+    },
     "branch": "Tạo nhánh từ đây",
     "editMessage": "Chỉnh sửa tin nhắn",
     "editTitle": "Chỉnh sửa tin nhắn",
@@ -370,7 +393,12 @@
     "pastedUploadFailed": "Tải lên thất bại",
     "pastedTypeLabel": "Đã dán",
     "editPastedTitle": "Chỉnh sửa nội dung đã dán",
-    "editPastedPlaceholder": "Chỉnh sửa văn bản đã dán. Sử dụng Ctrl/Cmd+Enter để lưu."
+    "editPastedPlaceholder": "Chỉnh sửa văn bản đã dán. Sử dụng Ctrl/Cmd+Enter để lưu.",
+    "pastedName": "Văn bản đã dán",
+    "pasteAsText": "Dán dưới dạng văn bản",
+    "viewPastedTitle": "Văn bản đã dán",
+    "viewPastedFailed": "Không thể tải văn bản đã dán",
+    "close": "Đóng"
   },
   "errors": {
     "generic": "Đã xảy ra lỗi",
@@ -644,5 +672,20 @@
       "required": "Điền vào trường này",
       "wrongTransport": "Trường này dành cho loại kết nối còn lại"
     }
+  },
+  "modelMetadata": {
+    "title": "Trình chỉnh sửa siêu dữ liệu mô hình",
+    "intro": "Điều chỉnh giới hạn, khả năng và tham số suy luận của mô hình khi engine không báo cáo hoặc báo cáo sai. Mỗi trường hiển thị giá trị đang được áp dụng. Thay đổi chỉ áp dụng cho mô hình này trên engine hiện tại. Nhấn nút đặt lại bên cạnh trường đã thay đổi để trở về giá trị của engine",
+    "limits": "Giới hạn",
+    "capabilities": "Khả năng",
+    "thinkParamName": "Tham số công tắc",
+    "thinkLevelParamName": "Tham số mức",
+    "thinkLevelOptions": "Giá trị mức",
+    "optionsHint": "Các giá trị cách nhau bằng dấu phẩy",
+    "on": "Bật",
+    "reset": "Đặt lại",
+    "resetField": "Đặt lại về giá trị của engine",
+    "invalidNumber": "Giới hạn phải là số nguyên dương",
+    "missingNotice": "Engine không cung cấp siêu dữ liệu đầy đủ cho mô hình này. Nhập các giá trị còn thiếu, bao gồm độ dài ngữ cảnh, trong trình chỉnh sửa siêu dữ liệu mô hình"
   }
 }

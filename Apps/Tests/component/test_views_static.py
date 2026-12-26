@@ -53,6 +53,10 @@ class StaticCacheVersionTests(SimpleTestCase):
             imports["/static/js/main/api.js"],
             f"/static/js/main/api.js?v={STATIC_CACHE_VERSION}",
         )
+        self.assertEqual(
+            imports["/static/js/generative_ui/generative-ui.js"],
+            f"/static/js/generative_ui/generative-ui.js?v={STATIC_CACHE_VERSION}",
+        )
         self.assertTrue(
             all(target == f"{source}?v={STATIC_CACHE_VERSION}" for source, target in imports.items())
         )

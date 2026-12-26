@@ -173,6 +173,9 @@ def cmd_runserver(port: int, log: bool) -> None:
     from ASLM.wsgi import application
     from Apps.UI.chat_generation import recover_interrupted
     from Services.ollama_inventory import watch_models
+    from Services.upload_storage import migrate_legacy_uploads
+
+    migrate_legacy_uploads()
 
     app = application
     with make_server(

@@ -49,7 +49,8 @@
     "requiresDocker": "此工具需要 Docker",
     "refreshDocker": "重新檢查 Docker",
     "unsupportedByModel": "此模型不支援工具",
-    "dockerRequiredShort": "需要 Docker"
+    "dockerRequiredShort": "需要 Docker",
+    "webSearchApiHint": "為獲得最佳搜尋結果，請在 設定 -> ASLM-Chat -> WebSearch API 中填寫搜尋引擎 API 金鑰"
   },
   "common": {
     "download": "下載",
@@ -169,7 +170,7 @@
     "model": "模型",
     "modelsLoadOnDemand": "模型隨需載入",
     "ollamaModelsDownloadHint": "若要下載模型，請在 ASLM 中開啟\"下載\"，然後選擇\"ASLM Chat - Ollama\"或\"ASLM Chat - Ollama (HF)\"",
-    "ollamaModelsPathHint": "如果已在 ASLM 之外下載 Ollama 模型，請開啟\"設定 -> ASLM Chat -> 引擎\"，在\"使用自訂 Ollama 模型路徑\"中指定資料夾",
+    "ollamaModelsPathHint": "如果已在 ASLM 之外下載 Ollama 模型，請開啟\"設定 -> ASLM Chat -> Engines\"，在\"使用自訂 Ollama 模型路徑\"中指定資料夾",
     "ollamaNoModels": "找不到 Ollama 模型",
     "ollamaUnavailable": "無法載入 Ollama 模型清單",
     "visionModel": "視覺模型",
@@ -226,6 +227,28 @@
   },
   "messages": {
     "widgetReset": "重設參數",
+    "widget": {
+      "source": "來源",
+      "copy": "複製",
+      "copied": "已複製",
+      "copyFailed": "無法複製",
+      "insertDraft": "插入訊息",
+      "draftInserted": "已插入訊息",
+      "draftUnavailable": "訊息輸入欄無法使用",
+      "resetZoom": "重設縮放",
+      "zoomIn": "放大",
+      "zoomOut": "縮小",
+      "panLeft": "向左平移",
+      "panRight": "向右平移",
+      "swapUnits": "交換單位",
+      "fromAmount": "原始數值",
+      "toAmount": "換算結果",
+      "fromUnit": "原始單位",
+      "toUnit": "目標單位",
+      "matchOverview": "概覽",
+      "matchTeam": "隊伍",
+      "matchTotal": "總分"
+    },
     "branch": "從這裡建立分支",
     "editMessage": "編輯訊息",
     "editTitle": "編輯訊息",
@@ -370,7 +393,12 @@
     "pastedUploadFailed": "上傳失敗",
     "pastedTypeLabel": "已貼上",
     "editPastedTitle": "編輯已貼上的內容",
-    "editPastedPlaceholder": "編輯已貼上的文字。使用 Ctrl/Cmd+Enter 儲存。"
+    "editPastedPlaceholder": "編輯已貼上的文字。使用 Ctrl/Cmd+Enter 儲存。",
+    "pastedName": "已貼上的文字",
+    "pasteAsText": "作為文字貼上",
+    "viewPastedTitle": "已貼上的文字",
+    "viewPastedFailed": "無法載入已貼上的文字",
+    "close": "關閉"
   },
   "errors": {
     "generic": "發生錯誤",
@@ -644,5 +672,20 @@
       "required": "請填寫此欄位",
       "wrongTransport": "此欄位適用於另一種連線方式"
     }
+  },
+  "modelMetadata": {
+    "title": "模型中繼資料編輯器",
+    "intro": "當引擎未回報或錯誤回報模型的限制、能力和推理參數時，可在此調整。每個欄位都會顯示目前生效的值。變更僅適用於目前引擎上的此模型。使用已變更欄位旁的重設按鈕可恢復為引擎值",
+    "limits": "上限",
+    "capabilities": "能力",
+    "thinkParamName": "開關參數",
+    "thinkLevelParamName": "層級參數",
+    "thinkLevelOptions": "層級值",
+    "optionsHint": "以逗號分隔的值",
+    "on": "開",
+    "reset": "重設",
+    "resetField": "重設為引擎值",
+    "invalidNumber": "上限必須為正整數",
+    "missingNotice": "引擎未提供此模型的完整中繼資料。請在模型中繼資料編輯器中填寫缺少的值，包括上下文長度"
   }
 }

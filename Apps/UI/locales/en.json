@@ -57,7 +57,8 @@
     "requiresDocker": "This tool requires Docker",
     "refreshDocker": "Re-check Docker",
     "unsupportedByModel": "Model does not support tools",
-    "dockerRequiredShort": "Docker required"
+    "dockerRequiredShort": "Docker required",
+    "webSearchApiHint": "For the best search results, add search provider API keys in Settings -> ASLM-Chat -> WebSearch API"
   },
   "common": {
     "download": "Download",
@@ -234,6 +235,28 @@
   },
   "messages": {
     "widgetReset": "Reset parameters",
+    "widget": {
+      "source": "Source",
+      "copy": "Copy",
+      "copied": "Copied",
+      "copyFailed": "Could not copy",
+      "insertDraft": "Insert into message",
+      "draftInserted": "Inserted into message",
+      "draftUnavailable": "Message editor unavailable",
+      "resetZoom": "Reset zoom",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out",
+      "panLeft": "Pan left",
+      "panRight": "Pan right",
+      "swapUnits": "Swap units",
+      "fromAmount": "Source amount",
+      "toAmount": "Target amount",
+      "fromUnit": "Source unit",
+      "toUnit": "Target unit",
+      "matchOverview": "Overview",
+      "matchTeam": "Team",
+      "matchTotal": "Total"
+    },
     "branch": "Branch from here",
     "editMessage": "Edit message",
     "editTitle": "Edit message",
@@ -433,7 +456,12 @@
     "pastedUploadFailed": "Upload failed",
     "pastedTypeLabel": "Pasted",
     "editPastedTitle": "Edit pasted content",
-    "editPastedPlaceholder": "Edit the pasted text. Use Ctrl/Cmd+Enter to save."
+    "editPastedPlaceholder": "Edit the pasted text. Use Ctrl/Cmd+Enter to save.",
+    "pastedName": "Pasted text",
+    "pasteAsText": "Paste as text",
+    "viewPastedTitle": "Pasted text",
+    "viewPastedFailed": "Could not load the pasted text",
+    "close": "Close"
   },
   "errors": {
     "generic": "Something went wrong",
@@ -652,5 +680,20 @@
     "logit_bias": {
       "label": "Logit Bias"
     }
+  },
+  "modelMetadata": {
+    "title": "Model metadata editor",
+    "intro": "Adjust model limits, capabilities, and reasoning parameters when the engine does not report them or reports them incorrectly. Every field shows the value currently in effect. Changes apply only to this model on the current engine. Use the reset button next to a changed field to return to the engine value",
+    "limits": "Limits",
+    "capabilities": "Capabilities",
+    "thinkParamName": "Toggle parameter",
+    "thinkLevelParamName": "Level parameter",
+    "thinkLevelOptions": "Level options",
+    "optionsHint": "Comma-separated values",
+    "on": "On",
+    "reset": "Reset",
+    "resetField": "Reset to engine value",
+    "invalidNumber": "Limits must be positive whole numbers",
+    "missingNotice": "The engine did not provide complete metadata for this model. Enter the missing values, including the context length, in the model metadata editor"
   }
 }

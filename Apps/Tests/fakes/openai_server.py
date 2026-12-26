@@ -10,14 +10,15 @@ import pytest
 
 
 # In-process fake of an OpenAI-compatible endpoint speaking SSE streaming. It answers
-# GET /v1/models and POST /v1/chat/completions on a free localhost port and records the
-# Authorization header of every request; tests tune its payloads and status before issuing requests.
+# GET /v1/models and POST /v1/chat/completions on a free localhost port and records request headers;
+# tests tune its payloads and status before issuing requests.
 class FakeOpenAiServer:
     # Start the HTTP server on a free localhost port in a daemon thread.
     def __init__(self):
-        # Recorded chat request bodies and Authorization headers, plus the canned responses.
+        # Recorded chat request bodies and headers, plus the canned responses.
         self.chat_requests: list[dict] = []
         self.auth_headers: list[str] = []
+        self.request_headers: list[dict[str, str]] = []
         self.models_payload: dict = {"object": "list", "data": []}
         self.chat_status = 200
         self.chat_chunks: list[dict] = []
@@ -69,6 +70,9 @@ class FakeOpenAiServer:
                     with server._lock:
                         server.chat_requests.append(body)
                         server.auth_headers.append(self.headers.get("Authorization") or "")
+                        server.request_headers.append(
+                            {str(key).lower(): str(value) for key, value in self.headers.items()}
+                        )
 
                     # Failures answer as JSON errors instead of a stream.
                     if server.chat_status != 200:

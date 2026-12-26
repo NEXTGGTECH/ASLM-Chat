@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -232,10 +231,7 @@ class PrimpTransport:
         prefix = f"{host}:"
         doomed = [key for key in self._clients if key.startswith(prefix)]
         for key in doomed:
-            client = self._clients.pop(key, None)
-            if client is not None:
-                with contextlib.suppress(Exception):
-                    client.close()
+            self._clients.pop(key, None)
         return len(doomed)
 
     # Execute one HTTP request synchronously using the matching primp client.

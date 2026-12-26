@@ -189,8 +189,9 @@ class GoogleParser:
             safesearch, "medium"
         )
 
-        # Query parameters of the JSONP search element call: the token, language and country restrictions,
-        # 20 results per page and the callback name that wraps the response.
+        # Query parameters of the JSONP search element call: the token, interface language and
+        # geolocation, 20 results per page and the callback name that wraps the response. No lr or cr:
+        # results are not restricted by language or country.
         params = {
             "rsz": "filtered_cse",
             "num": "20",
@@ -203,8 +204,6 @@ class GoogleParser:
             "callback": "__aslm_cse",
             "rurl": "",
             "searchtype": "",
-            "lr": f"lang_{language}",
-            "cr": f"country{country.upper()}",
             "gl": country.upper(),
         }
 

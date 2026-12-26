@@ -65,7 +65,8 @@
     "requiresDocker": "To narzędzie wymaga Dockera",
     "refreshDocker": "Sprawdź Docker ponownie",
     "unsupportedByModel": "Model nie obsługuje narzędzi",
-    "dockerRequiredShort": "Wymagany Docker"
+    "dockerRequiredShort": "Wymagany Docker",
+    "webSearchApiHint": "Aby uzyskać lepsze wyniki wyszukiwania, dodaj klucze API dostawców wyszukiwania w Ustawieniach -> ASLM-Chat -> WebSearch API"
   },
   "common": {
     "download": "Pobierz",
@@ -185,7 +186,7 @@
     "model": "Model",
     "modelsLoadOnDemand": "Modele ładują się na żądanie",
     "ollamaModelsDownloadHint": "Aby pobrać model, otwórz \"Pobieranie\" w ASLM i wybierz \"ASLM Chat - Ollama\" lub \"ASLM Chat - Ollama (HF)\"",
-    "ollamaModelsPathHint": "Jeśli masz już modele Ollama pobrane poza ASLM, otwórz \"Ustawienia -> ASLM Chat -> Silniki\" i wskaż folder w polu \"Użyj niestandardowej ścieżki modeli Ollama\"",
+    "ollamaModelsPathHint": "Jeśli masz już modele Ollama pobrane poza ASLM, otwórz \"Ustawienia -> ASLM Chat -> Engines\" i wskaż folder w polu \"Użyj niestandardowej ścieżki modeli Ollama\"",
     "ollamaNoModels": "Nie znaleziono modeli Ollama",
     "ollamaUnavailable": "Nie udało się wczytać listy modeli Ollama",
     "visionModel": "Model wizji",
@@ -242,6 +243,28 @@
   },
   "messages": {
     "widgetReset": "Resetuj parametry",
+    "widget": {
+      "source": "Źródło",
+      "copy": "Kopiuj",
+      "copied": "Skopiowano",
+      "copyFailed": "Nie udało się skopiować",
+      "insertDraft": "Wstaw do wiadomości",
+      "draftInserted": "Wstawiono do wiadomości",
+      "draftUnavailable": "Edytor wiadomości jest niedostępny",
+      "resetZoom": "Przywróć powiększenie",
+      "zoomIn": "Powiększ",
+      "zoomOut": "Pomniejsz",
+      "panLeft": "Przesuń w lewo",
+      "panRight": "Przesuń w prawo",
+      "swapUnits": "Zamień jednostki",
+      "fromAmount": "Wartość początkowa",
+      "toAmount": "Wartość po przeliczeniu",
+      "fromUnit": "Jednostka początkowa",
+      "toUnit": "Jednostka docelowa",
+      "matchOverview": "Przegląd",
+      "matchTeam": "Drużyna",
+      "matchTotal": "Razem"
+    },
     "branch": "Utwórz odgałęzienie od tego miejsca",
     "editMessage": "Edytuj wiadomość",
     "editTitle": "Edytuj wiadomość",
@@ -386,7 +409,12 @@
     "pastedUploadFailed": "Przesyłanie nie powiodło się",
     "pastedTypeLabel": "Wklejono",
     "editPastedTitle": "Edytuj wklejoną zawartość",
-    "editPastedPlaceholder": "Edytuj wklejony tekst. Użyj Ctrl/Cmd+Enter, aby zapisać."
+    "editPastedPlaceholder": "Edytuj wklejony tekst. Użyj Ctrl/Cmd+Enter, aby zapisać.",
+    "pastedName": "Wklejony tekst",
+    "pasteAsText": "Wklej jako tekst",
+    "viewPastedTitle": "Wklejony tekst",
+    "viewPastedFailed": "Nie udało się wczytać wklejonego tekstu",
+    "close": "Zamknij"
   },
   "errors": {
     "generic": "Coś poszło nie tak",
@@ -660,5 +688,20 @@
       "required": "Wypełnij to pole",
       "wrongTransport": "To pole dotyczy innego typu połączenia"
     }
+  },
+  "modelMetadata": {
+    "title": "Edytor metadanych modelu",
+    "intro": "Dostosuj limity modelu, możliwości i parametry rozumowania, gdy silnik ich nie podaje lub podaje błędnie. Każde pole pokazuje wartość aktualnie obowiązującą. Zmiany dotyczą tylko tego modelu na bieżącym silniku. Użyj przycisku resetowania obok zmienionego pola, aby przywrócić wartość silnika",
+    "limits": "Limity",
+    "capabilities": "Możliwości",
+    "thinkParamName": "Parametr przełącznika",
+    "thinkLevelParamName": "Parametr poziomu",
+    "thinkLevelOptions": "Wartości poziomów",
+    "optionsHint": "Wartości oddzielone przecinkami",
+    "on": "Wł.",
+    "reset": "Resetuj",
+    "resetField": "Przywróć wartość silnika",
+    "invalidNumber": "Limity muszą być dodatnimi liczbami całkowitymi",
+    "missingNotice": "Silnik nie przekazał pełnych metadanych tego modelu. Uzupełnij brakujące wartości, w tym długość kontekstu, w edytorze metadanych modelu"
   }
 }

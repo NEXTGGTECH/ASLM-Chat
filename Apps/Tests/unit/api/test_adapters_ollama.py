@@ -72,7 +72,7 @@ class OllamaOptionMappingTests(SimpleTestCase):
         self.assertEqual(payload["think"], True)
         self.assertEqual(payload["options"]["temperature"], 0.7)
 
-    # Verify that preparing the runtime starts the managed Ollama service for the requested engine.
+    # Verify that preparing the runtime waits for the dedicated service for the requested engine.
     @patch("API.ollama._get_ollama_service_module")
     def test_prepare_runtime_passes_requested_engine_to_managed_service(self, mock_get_service):
         mock_service = Mock()
@@ -80,7 +80,7 @@ class OllamaOptionMappingTests(SimpleTestCase):
 
         prepare_ollama_runtime("ollama-service")
 
-        mock_service.start_ollama.assert_called_once_with(engine="ollama-service")
+        mock_service.wait_for_ollama.assert_called_once_with(engine="ollama-service")
 
     # Verify that the local Ollama client connects to the configured loopback port and ignores proxy settings from
     # the environment.
@@ -132,3 +132,24 @@ class OllamaModelInfoTests(SimpleTestCase):
         })
 
         self.assertTrue(payload["supports_tool_calling"])
+
+    # Verify that Ollama metadata never publishes a generated-token ceiling, keeps a Modelfile num_predict
+    # as a default only, and marks metadata complete solely when the server described the model.
+    def test_ollama_metadata_reports_no_output_ceiling(self):
+        described = _extract_ollama_model_info({
+            "modelinfo": {"llama.context_length": 131072},
+            "capabilities": ["completion", "tools"],
+            "parameters": "num_predict 4096",
+        })
+
+        self.assertEqual(described["context_length"], 131072)
+        self.assertEqual(described["defaults"]["num_predict"], 4096)
+        self.assertIsNone(described["output_token_limit"])
+        self.assertNotIn("output_token_limit", described["runtime_limits"])
+        self.assertTrue(described["metadata_complete"])
+
+        bare = _extract_ollama_model_info({"template": "{{ if .Messages }}{{ end }}"})
+
+        self.assertEqual(bare["context_length"], 0)
+        self.assertIsNone(bare["output_token_limit"])
+        self.assertFalse(bare["metadata_complete"])

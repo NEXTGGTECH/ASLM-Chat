@@ -23,11 +23,14 @@ from typing import TYPE_CHECKING, Any, Callable
 from django.http import JsonResponse, StreamingHttpResponse
 from django.db.models import Q
 from django.utils import timezone
+from ollama import ResponseError as OllamaResponseError
 
 from API import llm_api, mcp as tool_registry
 from API import ollama as ollama_api
+from API import openai as openai_api
+from API import token_counting
 from API.generation_metrics import GenerationMetrics
-from Apps.Data import model_capabilities
+from Apps.Data import model_capabilities, model_metadata
 from Apps.Data.ollama_presets import get_ollama_preset_payload
 from Apps.Data.lms_presets import get_lms_preset_payload
 from Apps.Data.openai_presets import get_openai_preset_payload
@@ -40,6 +43,7 @@ from Apps.Data.models import (
     MessageAttachmentKind,
     MessageImage,
 )
+from Services import ollama_inventory
 from Services.upload_storage import (
     load_upload_manifest,
     model_upload_payload,
@@ -48,7 +52,7 @@ from Services.upload_storage import (
 )
 from Settings import settings
 from Settings import skills as skills_config
-from Tools.generative_ui import SNAPSHOT_PREFIX, widget_text
+from Tools.generative_ui.server import SNAPSHOT_PREFIX, widget_text
 from Tools.system_prompts import get_system_prompt, is_instant_generation
 
 logger = logging.getLogger(__name__)
@@ -71,9 +75,10 @@ from context_compression.history_compressor import (  # noqa: E402
 )
 
 # Option and capability names that engines use for thinking, thinking level and tool calling,
-# plus the chat-template substrings that reveal tool support of an Ollama model.
-THINK_PARAM_NAMES = {"think", "thinking", "reasoning"}
-THINK_LEVEL_PARAM_NAMES = {"think_level", "thinking_level", "reasoning_effort"}
+# plus the chat-template substrings that reveal tool support of an Ollama model. The thinking names
+# are ordered by resolution priority, so a model declaring several of them always picks the same one.
+THINK_PARAM_NAMES = ("think", "thinking", "reasoning")
+THINK_LEVEL_PARAM_NAMES = ("reasoning_effort", "thinking_level", "think_level")
 TOOL_CAPABILITY_NAMES = {"tools", "tool", "tool-calling", "tool_calling"}
 OLLAMA_TOOL_TEMPLATE_MARKERS = (
     ".Tools",
@@ -272,12 +277,13 @@ TEXT_ATTACHMENT_FILENAMES = {
 # Maximum number of characters of one text attachment that is inlined into the prompt.
 ATTACHMENT_TEXT_CHAR_LIMIT = 24000
 
-# Limits for the chat history sent to the model: the message window, the default character budget
-# and the settings of the history compression (trigger ratio, summary size limits and how many
-# recent user and directive messages are carried into the summary).
+# Limits for the chat history sent to the model: the message window, the default token budget used
+# when the model publishes no context window, and the settings of the history compression (trigger
+# ratio, summary size limits and how many recent user and directive messages are carried into it).
 LLM_HISTORY_MAX_MESSAGES = 40
 LLM_HISTORY_MIN_MESSAGES = 8
-LLM_HISTORY_DEFAULT_CHAR_BUDGET = 48000
+LLM_HISTORY_DEFAULT_TOKEN_BUDGET = 16000
+LLM_HISTORY_MIN_TOKEN_BUDGET = 1024
 LLM_HISTORY_COMPRESSION_TRIGGER_RATIO = 0.80
 LLM_HISTORY_COMPRESSION_MAX_CHARS = 90000
 LLM_HISTORY_COMPRESSION_MAX_LINES = 120
@@ -285,10 +291,19 @@ LLM_HISTORY_COMPRESSION_MAX_ITEMS = 120
 LLM_HISTORY_COMPRESSION_RECENT_USER_MESSAGES = 5
 LLM_HISTORY_COMPRESSION_DIRECTIVE_MESSAGES = 20
 
+# Output ceiling ASLM imposes on its own compression summary request; it is a request policy, not a
+# model property, and is lowered to the model's published output limit when that limit is smaller.
+LLM_SUMMARY_OUTPUT_TOKEN_LIMIT = 8192
+
 # Throttle for persisting the partial assistant message while a response streams: the minimum
 # interval and the minimum number of new characters between two snapshots.
 STREAMING_ASSISTANT_SNAPSHOT_INTERVAL_SECONDS = 1.0
 STREAMING_ASSISTANT_SNAPSHOT_MIN_CHAR_DELTA = 256
+
+# Throttle for checking context compression while reasoning streams; checks use a local token
+# estimate so they never pause the stream for a provider request.
+STREAM_CONTEXT_COMPRESSION_CHECK_INTERVAL_SECONDS = 1.0
+STREAM_CONTEXT_COMPRESSION_CHECK_MIN_CHAR_DELTA = 256
 
 # Model metadata caching: the schema version is part of the cache key so a payload format change
 # invalidates old entries; the TTLs are in seconds. The runtime metadata file is a JSON file that
@@ -544,14 +559,16 @@ OUTPUT_TOKEN_KEYS = (
 
 
 # Return a stable runtime scope for model metadata caches.
-# The scope is the engine endpoint plus a short hash of its API key, so cached entries are never
-# shared across different connections and the key itself is never stored.
+# Scope Ollama by its endpoint and models directory, and remote engines by endpoint and API key hash.
 def _engine_metadata_scope(engine: str) -> tuple[str, str]:
     # Unreadable settings fall back to empty values instead of failing the request.
     try:
         endpoint = settings.get_engine_url(engine)
     except Exception:
         endpoint = ""
+
+    if settings.is_ollama_engine(engine):
+        return endpoint, ollama_inventory.model_directory()
 
     try:
         api_key = settings.get_engine_api_key(engine)
@@ -645,8 +662,8 @@ def _resolve_inference_model(engine: str, requested_model: str | None = None) ->
 
 # Return cached model info when it is still fresh.
 def _get_cached_model_info(engine: str, model_name: str) -> dict[str, Any] | None:
-    endpoint, api_key_hash = _engine_metadata_scope(engine)
-    cache_key = (engine, model_name, endpoint, f"{api_key_hash}:{MODEL_INFO_CACHE_SCHEMA_VERSION}")
+    endpoint, connection_scope = _engine_metadata_scope(engine)
+    cache_key = (engine, model_name, endpoint, f"{connection_scope}:{MODEL_INFO_CACHE_SCHEMA_VERSION}")
     now = time.monotonic()
 
     with _metadata_cache_lock:
@@ -661,9 +678,11 @@ def _get_cached_model_info(engine: str, model_name: str) -> dict[str, Any] | Non
 
 
 # Store model info in the runtime cache.
-def _set_cached_model_info(engine: str, model_name: str, payload: dict[str, Any]) -> dict[str, Any]:
-    endpoint, api_key_hash = _engine_metadata_scope(engine)
-    cache_key = (engine, model_name, endpoint, f"{api_key_hash}:{MODEL_INFO_CACHE_SCHEMA_VERSION}")
+def _set_cached_model_info(
+    engine: str, model_name: str, payload: dict[str, Any], scope: tuple[str, str],
+) -> dict[str, Any]:
+    endpoint, connection_scope = scope
+    cache_key = (engine, model_name, endpoint, f"{connection_scope}:{MODEL_INFO_CACHE_SCHEMA_VERSION}")
     cached_payload = _clone_metadata_payload(payload)
 
     with _metadata_cache_lock:
@@ -690,8 +709,8 @@ def _get_cached_model_list(engine: str) -> list[str] | None:
 
 
 # Store model names in the runtime cache.
-def _set_cached_model_list(engine: str, models: list[str]) -> list[str]:
-    endpoint, api_key_hash = _engine_metadata_scope(engine)
+def _set_cached_model_list(engine: str, models: list[str], scope: tuple[str, str]) -> list[str]:
+    endpoint, api_key_hash = scope
     cache_key = (engine, endpoint, api_key_hash)
     cached_models = list(models)
 
@@ -1189,9 +1208,9 @@ def _extract_attachment_text(attachment: dict[str, Any]) -> str:
     suffix = Path(attachment_name).suffix.lower()
     if mime_type == "application/pdf" or suffix == ".pdf":
         try:
-            import fitz
+            import pymupdf
 
-            with fitz.open(stream=file_bytes, filetype="pdf") as document:
+            with pymupdf.open(stream=file_bytes, filetype="pdf") as document:
                 pages = [page.get_text("text") for page in document]
             return _cache_attachment_text(attachment, _truncate_attachment_text("\n".join(pages)))
         except Exception:
@@ -1673,28 +1692,39 @@ def _extract_model_name(model_entry: Any) -> str:
     return ""
 
 
-# Return sorted, deduplicated model names. Propagate Ollama listing failures when the selector needs
-# to distinguish an unavailable runtime from an empty inventory.
-def _load_models_for_engine(engine: str, *, raise_ollama_errors: bool = False) -> list[str]:
-    cached_models = _get_cached_model_list(engine)
-    if cached_models is not None:
-        return cached_models
+# Return sorted model names, using the shared Ollama catalog or the cache for other engines.
+def _load_models_for_engine(engine: str, *, raise_on_error: bool = False, refresh: bool = False) -> list[str]:
+    is_ollama = settings.is_ollama_engine(engine)
+    if not is_ollama:
+        if refresh:
+            _clear_cached_model_list(engine)
+        cached_models = _get_cached_model_list(engine)
+        if cached_models is not None:
+            return cached_models
 
+    scope = _engine_metadata_scope(engine)
     try:
-        if raise_ollama_errors:
+        if is_ollama:
+            raw_models = llm_api.get_models(engine, raise_on_error=raise_on_error, refresh=refresh)
+        elif raise_on_error and engine != "google-genai":
             raw_models = llm_api.get_models(engine, raise_on_error=True)
         else:
             raw_models = llm_api.get_models(engine)
+        if scope != _engine_metadata_scope(engine):
+            raise RuntimeError("Engine connection changed while loading models")
     except NotImplementedError:
         logger.info("Model listing is not implemented for engine %s", engine)
         _print_runtime_event(f"Models not supported for engine={engine}.")
-        if raise_ollama_errors:
+        if raise_on_error:
             raise
         return []
     except Exception as exc:
-        logger.warning("Failed to load models for engine %s: %s", engine, exc)
-        _print_runtime_event(f"Model list failed: engine={engine}, error={exc}")
-        if raise_ollama_errors:
+        if is_ollama and _is_expected_runtime_error(exc):
+            logger.debug("Ollama catalog is unavailable: %s", exc)
+        else:
+            logger.warning("Failed to load models for engine %s: %s", engine, exc)
+            _print_runtime_event(f"Model list failed: engine={engine}, error={exc}")
+        if raise_on_error:
             raise
         return []
 
@@ -1704,12 +1734,12 @@ def _load_models_for_engine(engine: str, *, raise_ollama_errors: bool = False) -
         if model_name:
             model_names.append(model_name)
 
-    # An empty Ollama list is not cached, so a freshly started server is probed again next time.
+    # Ollama owns the cache for successful reads. Keep empty responses uncached for the other engines.
     sorted_model_names = sorted(set(model_names), key=str.casefold)
-    if not sorted_model_names and settings.is_ollama_engine(engine):
-        return []
+    if is_ollama or not sorted_model_names:
+        return sorted_model_names
 
-    return _set_cached_model_list(engine, sorted_model_names)
+    return _set_cached_model_list(engine, sorted_model_names, scope)
 
 
 # Transcripts and history
@@ -2355,7 +2385,7 @@ def _ollama_metadata_supports_tool_calling(
 # Parse Ollama-specific model metadata into a frontend-friendly payload.
 def _extract_ollama_model_info(settings_data: Any) -> dict[str, Any]:
     # Starting values that the metadata below overrides when it provides them.
-    context_length = 8192
+    context_length = 0
     model_layers = 0
     defaults: dict[str, Any] = {}
 
@@ -2412,22 +2442,23 @@ def _extract_ollama_model_info(settings_data: Any) -> dict[str, Any]:
             else:
                 defaults[key] = normalized
 
-    # Detect supported features from the template, defaults, and capabilities. A default option
-    # named like a thinking parameter also decides the request field name used for it.
+    # Detect supported features from the explicit capabilities list first and fall back to the chat
+    # template only when the server does not expose capabilities. A default option named like a
+    # thinking parameter also decides the request field name used for it.
     think_param_name = "think"
     think_level_param_name = "think_level"
     normalized_capabilities = _normalize_capability_tokens(capabilities)
-    supports_thinking = any(
-        marker in template_str
-        for marker in (".Think ", ".Think\n", ".ThinkLevel", ".Reasoning", ".Reason ")
-    )
+    if capabilities is not None:
+        supports_thinking = "thinking" in normalized_capabilities
+    else:
+        supports_thinking = any(
+            marker in template_str
+            for marker in (".Think ", ".Think\n", ".ThinkLevel", ".Reasoning", ".Reason ")
+        )
     supports_think_level = any(
         marker in template_str for marker in (".ThinkLevel", ".ReasoningEffort")
     )
     supports_think_toggle = False
-
-    if "thinking" in normalized_capabilities:
-        supports_thinking = True
 
     for candidate in THINK_PARAM_NAMES:
         if candidate in defaults:
@@ -2458,8 +2489,13 @@ def _extract_ollama_model_info(settings_data: Any) -> dict[str, Any]:
     gpu_devices = _get_local_gpu_devices()
     gpu_count = len(gpu_devices)
 
+    # Ollama publishes no generated-token ceiling: /api/show carries the training context window,
+    # capabilities and Modelfile defaults only, so the output limit stays unknown rather than guessed.
+    # Metadata counts as complete when the server described the model itself, by window or capabilities.
     return {
         "context_length": context_length,
+        "output_token_limit": None,
+        "metadata_complete": bool(context_length) or capabilities is not None,
         "model_layers": model_layers,
         "defaults": defaults,
         "supports_thinking": supports_thinking,
@@ -2498,7 +2534,9 @@ def _ollama_model_is_cloud(model_name: str, settings_data: Any) -> bool:
 def _extract_generic_model_info(settings_data: Any) -> dict[str, Any]:
     if not isinstance(settings_data, dict):
         return {
-            "context_length": 8192,
+            "context_length": 0,
+            "output_token_limit": None,
+            "metadata_complete": False,
             "defaults": {},
             "supports_thinking": False,
             "supports_think_toggle": False,
@@ -2538,23 +2576,24 @@ def _extract_generic_model_info(settings_data: Any) -> dict[str, Any]:
         else:
             think_level_options = ["low", "medium", "high"]
 
-    # The context length falls back from the explicit limit to the window and token limits.
+    # The context length falls back from the explicit limit to the window limit only.
     context_length = (
         settings_data.get("context_length")
         or settings_data.get("max_context_window")
-        or settings_data.get("max_tokens")
-        or 8192
+        or 0
     )
 
     # Copy the known fields, coercing each to the type the frontend expects.
     return {
         "context_length": int(context_length),
+        "output_token_limit": _coerce_positive_int(settings_data.get("output_token_limit")),
         "defaults": defaults,
         "supports_thinking": bool(settings_data.get("supports_thinking", False)),
         "supports_think_toggle": bool(settings_data.get("supports_think_toggle", False)),
         "supports_think_level": supports_think_level,
         "think_param_name": settings_data.get("think_param_name", "think"),
         "think_level_param_name": think_level_param_name,
+        "think_request_style": str(settings_data.get("think_request_style", "") or ""),
         "think_level_options": think_level_options,
         "supported_parameters": settings_data.get("supported_parameters", []) if isinstance(settings_data.get("supported_parameters", []), list) else [],
         "supports_vision": "vision" in normalized_capabilities or bool(settings_data.get("supports_vision", False)),
@@ -2569,6 +2608,7 @@ def _extract_generic_model_info(settings_data: Any) -> dict[str, Any]:
         "supports_tool_calling": bool(settings_data.get("supports_tool_calling", False)),
         "supports_files": bool(settings_data.get("supports_files", False)),
         "capabilities_source": settings_data.get("capabilities_source", ""),
+        "metadata_complete": bool(settings_data.get("metadata_complete", True)),
         "metadata_fallback": bool(settings_data.get("metadata_fallback", False)),
         "runtime_limits": settings_data.get("runtime_limits", {}) if isinstance(settings_data.get("runtime_limits", {}), dict) else {},
         "custom_fields": settings_data.get("custom_fields", []) if isinstance(settings_data.get("custom_fields", []), list) else [],
@@ -2581,6 +2621,7 @@ def _build_fallback_model_info_payload(engine: str, model_name: str) -> dict[str
     payload = _extract_generic_model_info({})
     payload["model"] = model_name
     payload["engine"] = engine
+    payload["engine_label"] = _get_engine_label(engine)
     payload["metadata_fallback"] = True
     return payload
 
@@ -2625,6 +2666,93 @@ def _with_ollama_placement(
     return {**options, **placement}, {**model_info, "ollama_placement_options": placement}
 
 
+# Return the UI capability labels of a model info payload, rebuilt from its capability flags.
+def _metadata_capability_labels(payload: dict[str, Any]) -> list[str]:
+    labels: list[str] = []
+    for flag, label in (
+        ("supports_vision", "vision"),
+        ("supports_audio_input", "audio_input"),
+        ("supports_video_input", "video_input"),
+        ("supports_tool_calling", "tools"),
+        ("supports_thinking", "thinking"),
+        ("supports_files", "files"),
+    ):
+        if payload.get(flag):
+            labels.append(label)
+    return labels
+
+
+# Overlay the user-supplied metadata of one model on the engine payload. Saved values win; fields the
+# user left unset keep the engine value, so the editor fills what the engine did not publish.
+def _apply_model_metadata_overrides(engine: str, model_name: str, payload: dict[str, Any]) -> dict[str, Any]:
+    override = model_metadata.get_metadata(engine, model_name)
+    if not override:
+        return payload
+
+    merged = dict(payload)
+
+    # Keep the engine-reported values beside the merged ones so the editor can show what the engine
+    # itself published instead of presenting a saved value as engine metadata.
+    merged["engine_metadata"] = {key: payload.get(key) for key in model_metadata.MODEL_METADATA_FIELDS}
+
+    # Limits: the output ceiling is also published through the runtime limits the parameter controls read.
+    for key in ("context_length", "output_token_limit"):
+        if key in override:
+            merged[key] = override[key]
+    runtime_limits = merged.get("runtime_limits", {})
+    runtime_limits = dict(runtime_limits) if isinstance(runtime_limits, dict) else {}
+    if "output_token_limit" in override:
+        runtime_limits["output_token_limit"] = override["output_token_limit"]
+    merged["runtime_limits"] = runtime_limits
+
+    # Capabilities: flags and the exported label list are kept consistent with each other.
+    for key in (
+        "supports_vision",
+        "supports_audio_input",
+        "supports_video_input",
+        "supports_tool_calling",
+        "supports_thinking",
+        "supports_think_level",
+    ):
+        if key in override:
+            merged[key] = override[key]
+    # Thinking without levels can always be switched off, while disabled thinking leaves no reasoning
+    # capabilities; keep the toggle and level flags consistent with the merged thinking flag.
+    if not merged.get("supports_thinking"):
+        merged["supports_think_toggle"] = False
+        merged["supports_think_level"] = False
+    elif not merged.get("supports_think_level"):
+        merged["supports_think_toggle"] = True
+    if isinstance(merged.get("capabilities"), list):
+        merged["capabilities"] = _metadata_capability_labels(merged)
+
+    # Reasoning: parameter names, level options and the request style implied by the toggle name.
+    for key in ("think_param_name", "think_level_param_name"):
+        if key in override:
+            merged[key] = override[key]
+    if "think_level_options" in override:
+        merged["think_level_options"] = override["think_level_options"]
+    if engine == "openai":
+        merged["think_request_style"] = openai_api._reasoning_style_from_parameter(merged.get("think_param_name"))
+
+    # Parameters the engine declares stay in sync with the capabilities the user enabled.
+    supported = merged.get("supported_parameters")
+    if isinstance(supported, list):
+        names = {str(name) for name in supported}
+        if merged.get("supports_tool_calling"):
+            names.update({"tools", "tool_choice"})
+        if merged.get("supports_think_toggle") and merged.get("think_param_name"):
+            names.add(str(merged["think_param_name"]))
+        if merged.get("supports_think_level") and merged.get("think_level_param_name"):
+            names.add(str(merged["think_level_param_name"]))
+        merged["supported_parameters"] = sorted(names, key=str.casefold)
+
+    # The model is described now, so its metadata is no longer treated as an incomplete guess.
+    merged["metadata_complete"] = True
+    merged["metadata_override"] = True
+    return merged
+
+
 # Build and cache adapter metadata and active presets, then mirror model capabilities to disk.
 # With allow_fallback, a metadata load failure returns a minimal payload instead of raising.
 def _build_model_info_payload(
@@ -2645,19 +2773,22 @@ def _build_model_info_payload(
         )
         return cached_payload
 
-    # Load the adapter metadata; the endpoint is remembered so a mid-flight engine switch is detected.
+    # Bind the adapter response to the address and credentials used to read it.
+    scope = _engine_metadata_scope(engine)
     endpoint = model_capabilities.get_endpoint(engine)
     try:
         settings_data = llm_api.get_model_settings(engine, model_name)
     except Exception:
         if not allow_fallback:
             raise
-        return _build_fallback_model_info_payload(engine, model_name)
+        fallback_payload = _build_fallback_model_info_payload(engine, model_name)
+        return _apply_model_metadata_overrides(engine, model_name, fallback_payload)
     payload = _extract_model_info(engine, model_name, settings_data)
+    payload = _apply_model_metadata_overrides(engine, model_name, payload)
 
     # Keep only capability facts on disk, not presets, API keys or runtime settings.
-    if endpoint != model_capabilities.get_endpoint(engine):
-        raise RuntimeError("Engine endpoint changed while loading model metadata")
+    if scope != _engine_metadata_scope(engine):
+        raise RuntimeError("Engine connection changed while loading model metadata")
     model_capabilities.store(engine, model_name, endpoint, payload)
 
     # Overlay the active preset of the engine on the model defaults and attach the preset list.
@@ -2691,9 +2822,12 @@ def _build_model_info_payload(
 
     payload["model"] = model_name
     payload["engine"] = engine
-    if endpoint != model_capabilities.get_endpoint(engine):
-        raise RuntimeError("Engine endpoint changed while loading model metadata")
-    cached_payload = _set_cached_model_info(engine, model_name, payload)
+    payload["engine_label"] = _get_engine_label(engine)
+    if scope != _engine_metadata_scope(engine):
+        raise RuntimeError("Engine connection changed while loading model metadata")
+    if payload.get("metadata_fallback"):
+        return payload
+    cached_payload = _set_cached_model_info(engine, model_name, payload, scope)
     _sync_runtime_model_metadata(
         engine,
         model_name,
@@ -2704,9 +2838,12 @@ def _build_model_info_payload(
     return cached_payload
 
 
-# Build a stable engine label for API payloads.
+# Build a stable engine label for API payloads, matching the engine selector names.
 def _get_engine_label(engine: str) -> str:
-    return getattr(settings, "ENGINE_LABELS", {}).get(engine, engine)
+    from Apps.UI.locale_catalog import translate
+
+    fallback = getattr(settings, "ENGINE_LABELS", {}).get(engine, engine)
+    return translate(f"engines.{engine}", fallback=fallback)
 
 
 # Normalize model metadata into a compact runtime-inference payload.
@@ -2840,7 +2977,7 @@ def _sync_runtime_model_metadata(
     # Fallback payloads are not real model metadata, so they are never written.
     if not engine or not model_name or not isinstance(model_info_payload, dict):
         return
-    if model_info_payload.get("metadata_fallback"):
+    if model_info_payload.get("metadata_fallback") or model_info_payload.get("metadata_complete") is False:
         return
 
     # Compute the same limits as the inference info payload.
@@ -3116,146 +3253,118 @@ def _parse_active_tool_slugs(slug: str) -> list[str]:
 
 # Context budget and compression
 
-# Resolve a bounded history budget from model metadata.
-def _resolve_history_char_budget(
+# Count prompt tokens for normalized entries through the shared native-aware token counter.
+def _count_entries_tokens(
+    engine: str,
+    model_name: str,
+    entries: list[dict[str, Any]],
+    *,
+    allow_native: bool = True,
+) -> token_counting.TokenCount:
+    return token_counting.count_prompt_tokens(engine, model_name, entries, allow_native=allow_native)
+
+
+# Resolve the history token budget from the model context window minus a reserved output budget.
+def _resolve_history_token_budget(
     model_info_payload: dict[str, Any] | None,
     *,
     active_engine: str = "",
     active_model: str = "",
-    observed_chars_per_token: float | None = None,
+    context_window_tokens: int | None = None,
 ) -> int:
-    context_length = _context_window_tokens_from_model_info(model_info_payload)
-    return _history_char_budget_from_context_window(
-        context_length,
-        model_info_payload=model_info_payload,
-        active_engine=active_engine,
-        active_model=active_model,
-        observed_chars_per_token=observed_chars_per_token,
-        minimum_chars=16000,
-        fallback_chars=LLM_HISTORY_DEFAULT_CHAR_BUDGET,
-    )
+    context_window = _context_window_tokens_from_model_info(model_info_payload)
+    if context_window <= 0 and isinstance(context_window_tokens, int) and context_window_tokens > 0:
+        context_window = context_window_tokens
+    if context_window <= 0:
+        return LLM_HISTORY_DEFAULT_TOKEN_BUDGET
+
+    defaults = model_info_payload.get("defaults", {}) if isinstance(model_info_payload, dict) else {}
+    if not isinstance(defaults, dict):
+        defaults = {}
+    output_tokens = _first_positive_int(defaults, OUTPUT_TOKEN_KEYS)
+    if output_tokens is None and isinstance(model_info_payload, dict):
+        runtime_limits = model_info_payload.get("runtime_limits", {})
+        if isinstance(runtime_limits, dict):
+            output_tokens = _first_positive_int(runtime_limits, OUTPUT_TOKEN_KEYS)
+    if output_tokens is None and isinstance(model_info_payload, dict):
+        output_tokens = _coerce_positive_int(model_info_payload.get("output_token_limit"))
+
+    reserve = min(output_tokens, context_window // 2) if output_tokens else 0
+    return max(LLM_HISTORY_MIN_TOKEN_BUDGET, context_window - reserve)
 
 
-# Estimate the prompt cost of one normalized LLM entry.
-def _estimate_llm_entry_chars(entry: dict[str, Any]) -> int:
-    if not isinstance(entry, dict):
-        return 0
-
-    cost = len(str(entry.get("content") or ""))
-    cost += len(str(entry.get("thinking") or ""))
-    if isinstance(entry.get("tool_calls"), list):
-        cost += len(json.dumps(entry["tool_calls"], ensure_ascii=False))
-    if isinstance(entry.get("google_parts"), list):
-        cost += len(json.dumps(entry["google_parts"], ensure_ascii=False))
-
-    images = entry.get("images") if isinstance(entry.get("images"), list) else []
-    cost += len(images) * 4096
-    media = entry.get("media") if isinstance(entry.get("media"), list) else []
-    for item in media:
-        if isinstance(item, dict):
-            cost += max(4096, len(str(item.get("data") or "")) // 4)
-    return cost
-
-
-# Return one base chars/token hint from model family and engine metadata.
-def _model_chars_per_token_hint(
+# Measure one candidate history grouped newest-first together with the fixed prompt entries.
+def _measure_history_groups_tokens(
+    engine: str,
+    model_name: str,
+    groups_newest_first: list[list[dict[str, Any]]],
+    group_count: int,
+    system_entries: list[dict[str, Any]],
+    tail_entries: list[dict[str, Any]],
     *,
-    model_info_payload: dict[str, Any] | None,
-    active_engine: str,
-    active_model: str,
-) -> float:
-    model_name = str(active_model or (model_info_payload or {}).get("model") or "").strip().lower()
-    engine_name = str(active_engine or "").strip().lower()
-
-    # Conservative defaults that are still closer to real behavior than a fixed
-    # chars/1.5 estimate. Lower value => more tokens estimated.
-    base_ratio = 2.4
-    if "qwen" in model_name:
-        base_ratio = 2.0
-    elif "deepseek" in model_name:
-        base_ratio = 2.2
-    elif "llama" in model_name or "mistral" in model_name or "mixtral" in model_name:
-        base_ratio = 2.7
-    elif "gemma" in model_name:
-        base_ratio = 2.5
-    elif "gpt" in model_name or "o3" in model_name or "o4" in model_name:
-        base_ratio = 2.8
-
-    if engine_name in {"google-genai", "google_genai", "gemini"}:
-        base_ratio = min(base_ratio + 0.2, 3.0)
-    return base_ratio
+    allow_native: bool = True,
+) -> token_counting.TokenCount:
+    entries: list[dict[str, Any]] = list(system_entries)
+    for group in reversed(groups_newest_first[:group_count]):
+        entries.extend(group)
+    entries.extend(tail_entries)
+    return _count_entries_tokens(engine, model_name, entries, allow_native=allow_native)
 
 
-# Return the chars/token ratio shared by usage telemetry and compression.
-def _effective_chars_per_token_hint(
+# Select the newest history groups that fit the token budget, keeping at least minimum_groups and
+# returning the overflow entries that must be compressed.
+def _select_history_groups_with_token_budget(
     *,
-    model_info_payload: dict[str, Any] | None,
-    active_engine: str,
-    active_model: str,
-    observed_chars_per_token: float | None = None,
-) -> float:
-    base_ratio = _model_chars_per_token_hint(
-        model_info_payload=model_info_payload,
-        active_engine=active_engine,
-        active_model=active_model,
+    engine: str,
+    model_name: str,
+    system_entries: list[dict[str, Any]],
+    tail_entries: list[dict[str, Any]],
+    groups_newest_first: list[list[dict[str, Any]]],
+    history_budget: int,
+    minimum_groups: int = LLM_HISTORY_MIN_MESSAGES,
+    allow_native: bool = True,
+) -> tuple[list[list[dict[str, Any]]], list[dict[str, Any]], int]:
+    total_groups = len(groups_newest_first)
+    budget = max(1, int(history_budget or 0))
+    if total_groups == 0:
+        measured = _measure_history_groups_tokens(
+            engine, model_name, [], 0, system_entries, tail_entries, allow_native=allow_native,
+        )
+        return [], [], measured.tokens
+
+    all_measured = _measure_history_groups_tokens(
+        engine, model_name, groups_newest_first, total_groups, system_entries, tail_entries,
+        allow_native=allow_native,
     )
-    if isinstance(observed_chars_per_token, (int, float)) and observed_chars_per_token > 0:
-        base_ratio = (base_ratio * 0.35) + (float(observed_chars_per_token) * 0.65)
-    return float(max(1.4, min(4.0, base_ratio)))
+    if all_measured.tokens <= budget:
+        return list(groups_newest_first), [], all_measured.tokens
 
-
-# Convert a token context window into the same char budget the UI estimates.
-def _history_char_budget_from_context_window(
-    context_window_tokens: int,
-    *,
-    model_info_payload: dict[str, Any] | None,
-    active_engine: str,
-    active_model: str,
-    observed_chars_per_token: float | None = None,
-    minimum_chars: int = 16000,
-    fallback_chars: int = LLM_HISTORY_DEFAULT_CHAR_BUDGET,
-) -> int:
-    try:
-        tokens = max(0, int(context_window_tokens))
-    except (TypeError, ValueError):
-        tokens = 0
-    if tokens <= 0:
-        return fallback_chars
-
-    chars_per_token = _effective_chars_per_token_hint(
-        model_info_payload=model_info_payload,
-        active_engine=active_engine,
-        active_model=active_model,
-        observed_chars_per_token=observed_chars_per_token,
+    low = min(max(1, minimum_groups), total_groups)
+    low_measured = _measure_history_groups_tokens(
+        engine, model_name, groups_newest_first, low, system_entries, tail_entries, allow_native=allow_native,
     )
-    return max(int(minimum_chars), int(tokens * chars_per_token))
+    if low_measured.tokens > budget:
+        selected = list(groups_newest_first[:low])
+        overflow = [entry for group in groups_newest_first[low:] for entry in group]
+        return selected, overflow, low_measured.tokens
 
+    high = total_groups
+    best_measured = low_measured
+    while low + 1 < high:
+        middle = (low + high) // 2
+        middle_measured = _measure_history_groups_tokens(
+            engine, model_name, groups_newest_first, middle, system_entries, tail_entries,
+            allow_native=allow_native,
+        )
+        if middle_measured.tokens <= budget:
+            low = middle
+            best_measured = middle_measured
+        else:
+            high = middle
 
-# Estimate tokens using model hints + optional observed prompt telemetry.
-def _estimate_tokens_adaptive(
-    *,
-    char_count: int,
-    model_info_payload: dict[str, Any] | None,
-    active_engine: str,
-    active_model: str,
-    observed_chars_per_token: float | None = None,
-) -> int:
-    try:
-        chars = max(0, int(char_count))
-    except (TypeError, ValueError):
-        chars = 0
-    if chars <= 0:
-        return 0
-
-    base_ratio = _effective_chars_per_token_hint(
-        model_info_payload=model_info_payload,
-        active_engine=active_engine,
-        active_model=active_model,
-        observed_chars_per_token=observed_chars_per_token,
-    )
-
-    # Keep estimator sane and stable across outlier payloads.
-    return max(1, int(round(chars / base_ratio)))
+    selected = list(groups_newest_first[:low])
+    overflow = [entry for group in groups_newest_first[low:] for entry in group]
+    return selected, overflow, best_measured.tokens
 
 
 # Return the context window in tokens from a model info payload, or 0 when it is unknown.
@@ -3302,7 +3411,8 @@ def _estimate_context_usage(
     active_engine: str = "",
     active_model: str = "",
 ) -> dict[str, Any]:
-    # Context window: runtime metadata first, then the model info, finally a 32768 token default.
+    # Context window: runtime metadata first, then the model info. A model that publishes no window is
+    # measured against the same generic budget the history builder falls back to, not a guessed window.
     context_window_tokens = resolve_context_window_tokens(
         model_info_payload,
         runtime_metadata_path=MODEL_RUNTIME_METADATA_PATH,
@@ -3312,13 +3422,13 @@ def _estimate_context_usage(
     if context_window_tokens <= 0:
         context_window_tokens = _context_window_tokens_from_model_info(model_info_payload)
     if context_window_tokens <= 0:
-        context_window_tokens = 32768
+        context_window_tokens = LLM_HISTORY_DEFAULT_TOKEN_BUDGET
 
-    # Count the characters of the system prompt and of the stored history, newest first, stopping
-    # at the latest compression summary because older messages are no longer sent.
-    used_chars = len(str(system_prompt or ""))
+    # Collect the visible prompt entries: system, stored history up to the latest compression
+    # summary, then the current draft.
+    system_entries = [{"role": "system", "content": str(system_prompt or "")}] if system_prompt else []
+    history_groups_newest_first: list[list[dict[str, Any]]] = []
     compressed_context_active = False
-    observed_chars_per_token: float | None = None
     if chat is not None:
         history_qs = (
             chat.messages
@@ -3327,51 +3437,29 @@ def _estimate_context_usage(
         )
         for historical_message in history_qs:
             entries = _build_llm_history_entries(historical_message)
-            used_chars += sum(_estimate_llm_entry_chars(entry) for entry in entries)
+            if entries:
+                history_groups_newest_first.append(entries)
             if _message_has_context_compression_summary(historical_message):
                 compressed_context_active = True
                 break
 
-        # Prefer the chars-per-token ratio measured on the last real generation of this chat.
-        with _chat_usage_lock:
-            observed = dict(_chat_usage_by_chat_id.get(str(chat.id), {}))
-        raw_ratio = observed.get("observed_chars_per_token")
-        if isinstance(raw_ratio, (int, float)) and raw_ratio > 0:
-            observed_chars_per_token = float(raw_ratio)
-
+    prompt_entries = list(system_entries)
+    for group in reversed(history_groups_newest_first):
+        prompt_entries.extend(group)
     if draft_text:
-        used_chars += len(str(draft_text))
+        prompt_entries.append({"role": "user", "content": str(draft_text)})
 
-    # Convert characters to tokens with the model-based ratio blended with the observed one.
-    base_chars_per_token = _model_chars_per_token_hint(
-        model_info_payload=model_info_payload,
-        active_engine=active_engine,
-        active_model=active_model,
-    )
-    effective_chars_per_token = _effective_chars_per_token_hint(
-        model_info_payload=model_info_payload,
-        active_engine=active_engine,
-        active_model=active_model,
-        observed_chars_per_token=observed_chars_per_token,
-    )
-    estimated_used_tokens = _estimate_tokens_adaptive(
-        char_count=used_chars,
-        model_info_payload=model_info_payload,
-        active_engine=active_engine,
-        active_model=active_model,
-        observed_chars_per_token=observed_chars_per_token,
-    )
+    token_count = _count_entries_tokens(active_engine, active_model, prompt_entries, allow_native=False)
+    estimated_used_tokens = token_count.tokens
     ratio = min(1.0, (estimated_used_tokens / max(1, context_window_tokens)))
 
     return {
         "context_window_tokens": context_window_tokens,
         "estimated_used_tokens": estimated_used_tokens,
-        "estimated_used_chars": used_chars,
         "ratio": ratio,
         "compressed_context_active": compressed_context_active,
-        "base_chars_per_token": float(base_chars_per_token),
-        "effective_chars_per_token": float(effective_chars_per_token),
-        "observed_chars_per_token": float(observed_chars_per_token) if isinstance(observed_chars_per_token, (int, float)) and observed_chars_per_token > 0 else None,
+        "token_count_source": token_count.source,
+        "token_count_exact": token_count.exact,
     }
 
 
@@ -3388,47 +3476,26 @@ def _build_manual_compression_event(
     exclude_message_ids: set[int | str] | None = None,
     summarize_with_model_enabled: bool = True,
     history_end: Message | None = None,
+    allow_native_token_count: bool = True,
 ) -> dict[str, Any] | None:
-    # Ratio measured on the last generation of this chat, used to refine the token estimates.
-    observed_chars_per_token: float | None = None
-    with _chat_usage_lock:
-        observed = dict(_chat_usage_by_chat_id.get(str(chat.id), {}))
-    raw_observed_chars_per_token = observed.get("observed_chars_per_token")
-    if isinstance(raw_observed_chars_per_token, (int, float)) and raw_observed_chars_per_token > 0:
-        observed_chars_per_token = float(raw_observed_chars_per_token)
-
-    # History budget in characters: the model-info based budget, capped by the budget derived
-    # from the runtime context window when that is known.
-    history_budget = _resolve_history_char_budget(
-        model_info_payload,
-        active_engine=engine,
-        active_model=model_name,
-        observed_chars_per_token=observed_chars_per_token,
-    )
+    # History budget in tokens, capped by the runtime context window when that is known.
     runtime_context_tokens = resolve_context_window_tokens(
         model_info_payload,
         runtime_metadata_path=MODEL_RUNTIME_METADATA_PATH,
         active_engine=engine,
         active_model=model_name,
     )
-    if runtime_context_tokens > 0:
-        runtime_budget = _history_char_budget_from_context_window(
-            runtime_context_tokens,
-            model_info_payload=model_info_payload,
-            active_engine=engine,
-            active_model=model_name,
-            observed_chars_per_token=observed_chars_per_token,
-            minimum_chars=12000,
-            fallback_chars=history_budget,
-        )
-        history_budget = min(history_budget, runtime_budget)
+    history_budget = _resolve_history_token_budget(
+        model_info_payload,
+        active_engine=engine,
+        active_model=model_name,
+        context_window_tokens=runtime_context_tokens if runtime_context_tokens > 0 else None,
+    )
 
-    # Walk the stored messages newest first and keep them while they fit the budget (at least
-    # LLM_HISTORY_MIN_MESSAGES are always kept). The first message that does not fit, and every
-    # older one up to the previous summary, becomes overflow that is summarized.
-    used_history_chars = len(str(system_prompt or "")) + len(str(draft_text or ""))
-    selected_history: list[list[dict[str, Any]]] = []
-    overflow_entries: list[dict[str, Any]] = []
+    # Walk the stored messages newest first up to the previous compression summary and select the
+    # newest groups that fit the token budget (at least LLM_HISTORY_MIN_MESSAGES groups are kept).
+    system_entries = [{"role": "system", "content": str(system_prompt or "")}] if system_prompt else []
+    tail_entries = [{"role": "user", "content": str(draft_text or "")}] if draft_text else []
     history_qs = chat.messages.prefetch_related("attachments", "images")
     if history_end is not None:
         history_qs = _messages_before(history_qs, history_end)
@@ -3440,27 +3507,23 @@ def _build_manual_compression_event(
     if excluded_ids:
         history_qs = history_qs.exclude(id__in=excluded_ids)
     history_records = list(history_qs.order_by("-created_at", "-id")[:LLM_HISTORY_MAX_MESSAGES])
-    for index, historical_message in enumerate(history_records):
+    history_groups_newest_first: list[list[dict[str, Any]]] = []
+    for historical_message in history_records:
         entries = _build_llm_history_entries(historical_message)
-        if not entries:
-            continue
-        entry_cost = sum(_estimate_llm_entry_chars(entry) for entry in entries)
-        if (
-            selected_history
-            and len(selected_history) >= LLM_HISTORY_MIN_MESSAGES
-            and used_history_chars + entry_cost > history_budget
-        ):
-            overflow_entries.extend(entries)
-            for older_message in history_records[index + 1:]:
-                if _message_has_context_compression_summary(older_message):
-                    overflow_entries.extend(_build_llm_history_entries(older_message))
-                    break
-                overflow_entries.extend(_build_llm_history_entries(older_message))
-            break
-        selected_history.append(entries)
-        used_history_chars += entry_cost
+        if entries:
+            history_groups_newest_first.append(entries)
         if _message_has_context_compression_summary(historical_message):
             break
+
+    selected_history, overflow_entries, used_history_tokens = _select_history_groups_with_token_budget(
+        engine=engine,
+        model_name=model_name,
+        system_entries=system_entries,
+        tail_entries=tail_entries,
+        groups_newest_first=history_groups_newest_first,
+        history_budget=history_budget,
+        allow_native=allow_native_token_count,
+    )
 
     # A forced compression with no overflow still summarizes everything except the most recent
     # messages.
@@ -3476,8 +3539,8 @@ def _build_manual_compression_event(
     # Ask the compressor whether the context is full enough; an enabled decision applies the same
     # "summarize all but the most recent messages" rule as a forced one.
     compression = decide_compression(
-        used_history_chars=used_history_chars,
-        history_budget_chars=history_budget,
+        used_history_tokens=used_history_tokens,
+        history_budget_tokens=history_budget,
         model_info_payload=model_info_payload,
         runtime_metadata_path=MODEL_RUNTIME_METADATA_PATH,
         active_engine=engine,
@@ -3556,8 +3619,8 @@ def _build_manual_compression_event(
         "server_name": "System",
         "arguments": {
             "reason": compression.reason,
-            "history_budget_chars": history_budget,
-            "used_history_chars": used_history_chars,
+            "history_budget_tokens": history_budget,
+            "used_history_tokens": used_history_tokens,
             "context_window_tokens": compression.context_window_tokens,
             "force": bool(force),
         },
@@ -3581,8 +3644,8 @@ def _build_stateless_compression_event(
     model_name: str,
     model_info_payload: dict[str, Any] | None,
     force: bool,
-    used_history_chars: int,
-    history_budget_chars: int,
+    used_history_tokens: int,
+    history_budget_tokens: int,
     overflow_entries: list[dict[str, Any]],
     summary_source_entries: list[dict[str, Any]],
     recent_user_messages: list[str],
@@ -3594,8 +3657,8 @@ def _build_stateless_compression_event(
 ) -> dict[str, Any] | None:
     # The caller supplies the overflow measurements, so the decision needs no database access.
     compression = decide_compression(
-        used_history_chars=used_history_chars,
-        history_budget_chars=history_budget_chars,
+        used_history_tokens=used_history_tokens,
+        history_budget_tokens=history_budget_tokens,
         model_info_payload=model_info_payload,
         runtime_metadata_path=MODEL_RUNTIME_METADATA_PATH,
         active_engine=engine,
@@ -3683,8 +3746,8 @@ def _build_stateless_compression_event(
         "server_name": "System",
         "arguments": {
             "reason": compression.reason,
-            "history_budget_chars": history_budget_chars,
-            "used_history_chars": used_history_chars,
+            "history_budget_tokens": history_budget_tokens,
+            "used_history_tokens": used_history_tokens,
             "context_window_tokens": compression.context_window_tokens,
             "force": bool(force),
         },
@@ -3728,6 +3791,31 @@ def _collect_direct_user_directives(chat: Chat, exclude_message_id: int) -> list
     return []
 
 
+# Return the output-token option of a compression summary request under the name the engine
+# understands, bounded by the model's published output limit when that limit is below the policy cap.
+def _summary_output_options(engine: str, model_info_payload: dict[str, Any] | None) -> dict[str, Any]:
+    payload = model_info_payload if isinstance(model_info_payload, dict) else {}
+    tokens = LLM_SUMMARY_OUTPUT_TOKEN_LIMIT
+    output_limit = _coerce_positive_int(payload.get("output_token_limit"))
+    if output_limit is not None:
+        tokens = min(tokens, output_limit)
+
+    if settings.is_ollama_engine(engine):
+        return {"num_predict": tokens}
+    if engine == "lms":
+        return {"maxTokens": tokens}
+    if engine == "google-genai":
+        return {"max_output_tokens": tokens}
+
+    # OpenAI-compatible providers renamed the field; the older name is used only when it is the single
+    # one the model declares.
+    supported = payload.get("supported_parameters", [])
+    supported_names = {str(name).strip().lower() for name in supported} if isinstance(supported, list) else set()
+    if "max_tokens" in supported_names and "max_completion_tokens" not in supported_names:
+        return {"max_tokens": tokens}
+    return {"max_completion_tokens": tokens}
+
+
 # Generate one non-streamed summary payload with the active model.
 def _generate_history_summary_with_model(
     *,
@@ -3738,10 +3826,8 @@ def _generate_history_summary_with_model(
 ) -> str:
     # Deterministic, non-streamed generation with thinking disabled; the thinking option names
     # come from the model info so each engine receives the parameter it understands.
-    options = {
-        "temperature": 0.0,
-        "max_tokens": 8192,
-    }
+    options = {"temperature": 0.0}
+    options.update(_summary_output_options(engine, model_info_payload))
     options.update((model_info_payload or {}).get("ollama_placement_options", {}))
     chunks = llm_api.generate(
         engine=engine,
@@ -3793,22 +3879,7 @@ def _build_chat_history(
     if system_prompt:
         llm_messages.append({"role": "system", "content": system_prompt})
 
-    # Ratio measured on the last generation of this chat, used to refine the token estimates.
-    observed_chars_per_token: float | None = None
-    with _chat_usage_lock:
-        observed = dict(_chat_usage_by_chat_id.get(str(chat.id), {}))
-    raw_observed_chars_per_token = observed.get("observed_chars_per_token")
-    if isinstance(raw_observed_chars_per_token, (int, float)) and raw_observed_chars_per_token > 0:
-        observed_chars_per_token = float(raw_observed_chars_per_token)
-
-    # History budget in characters, capped by the runtime context window; the debug environment
-    # variable pretends the window is 4096 tokens to exercise compression.
-    history_budget = _resolve_history_char_budget(
-        model_info_payload,
-        active_engine=engine,
-        active_model=model_name,
-        observed_chars_per_token=observed_chars_per_token,
-    )
+    # History budget in tokens, using the runtime context window and the debug 4096 override.
     debug_force_4k = str(os.getenv("ASLM_DEBUG_CONTEXT_COMPRESSION_4K", "")).strip().lower() in {"1", "true", "yes", "on"}
     runtime_context_tokens = resolve_context_window_tokens(
         model_info_payload,
@@ -3818,17 +3889,12 @@ def _build_chat_history(
     )
     if debug_force_4k:
         runtime_context_tokens = 4096
-    if runtime_context_tokens > 0:
-        runtime_budget = _history_char_budget_from_context_window(
-            runtime_context_tokens,
-            model_info_payload=model_info_payload,
-            active_engine=engine,
-            active_model=model_name,
-            observed_chars_per_token=observed_chars_per_token,
-            minimum_chars=12000,
-            fallback_chars=history_budget,
-        )
-        history_budget = min(history_budget, runtime_budget)
+    history_budget = _resolve_history_token_budget(
+        model_info_payload,
+        active_engine=engine,
+        active_model=model_name,
+        context_window_tokens=runtime_context_tokens if runtime_context_tokens > 0 else None,
+    )
 
     # Current user entry with its attachments and uploaded files.
     current_entry: dict[str, Any] = {"role": "user", "content": user_message}
@@ -3845,47 +3911,37 @@ def _build_chat_history(
         supported_media_kinds=supported_media_kinds,
     )
 
-    # Walk the stored messages newest first and keep them while they fit the budget (at least
-    # LLM_HISTORY_MIN_MESSAGES are always kept), stopping at the previous compression summary.
-    used_history_chars = len(str(system_prompt or "")) + _estimate_llm_entry_chars(current_entry)
-    selected_history: list[list[dict[str, Any]]] = []
-    overflow_entries: list[dict[str, Any]] = []
+    # Walk the stored messages newest first up to the previous compression summary and select the
+    # newest groups that fit the token budget (at least LLM_HISTORY_MIN_MESSAGES groups are kept).
+    system_entries = [{"role": "system", "content": system_prompt}] if system_prompt else []
     history = chat.messages.exclude(id=user_message_record.id).prefetch_related("attachments", "images")
     if limit_to_prior_turns:
         history = _messages_before(history, user_message_record)
     history_records = list(history.order_by("-created_at", "-id")[:LLM_HISTORY_MAX_MESSAGES])
-    for index, historical_message in enumerate(history_records):
+    history_groups_newest_first: list[list[dict[str, Any]]] = []
+    for historical_message in history_records:
         entries = _build_llm_history_entries(
             historical_message,
             sandbox_enabled=sandbox_enabled,
             supported_media_kinds=supported_media_kinds,
         )
-        if not entries:
-            continue
-
-        entry_cost = sum(_estimate_llm_entry_chars(entry) for entry in entries)
-        if (
-            selected_history
-            and len(selected_history) >= LLM_HISTORY_MIN_MESSAGES
-            and used_history_chars + entry_cost > history_budget
-        ):
-            # Collect the current and older entries for compression.
-            overflow_entries.extend(entries)
-            for older_message in history_records[index + 1:]:
-                if _message_has_context_compression_summary(older_message):
-                    overflow_entries.extend(_build_llm_history_entries(older_message, sandbox_enabled=sandbox_enabled))
-                    break
-                overflow_entries.extend(_build_llm_history_entries(older_message, sandbox_enabled=sandbox_enabled))
-            break
-
-        selected_history.append(entries)
-        used_history_chars += entry_cost
+        if entries:
+            history_groups_newest_first.append(entries)
         if _message_has_context_compression_summary(historical_message):
             break
 
+    selected_history, overflow_entries, used_history_tokens = _select_history_groups_with_token_budget(
+        engine=engine,
+        model_name=model_name,
+        system_entries=system_entries,
+        tail_entries=[current_entry],
+        groups_newest_first=history_groups_newest_first,
+        history_budget=history_budget,
+    )
+
     compression = decide_compression(
-        used_history_chars=used_history_chars,
-        history_budget_chars=history_budget,
+        used_history_tokens=used_history_tokens,
+        history_budget_tokens=history_budget,
         model_info_payload=model_info_payload,
         runtime_metadata_path=MODEL_RUNTIME_METADATA_PATH,
         active_engine=engine,
@@ -3955,8 +4011,8 @@ def _build_chat_history(
                 "server_name": "System",
                 "arguments": {
                     "reason": compression.reason,
-                    "history_budget_chars": history_budget,
-                    "used_history_chars": used_history_chars,
+                    "history_budget_tokens": history_budget,
+                    "used_history_tokens": used_history_tokens,
                     "context_window_tokens": compression.context_window_tokens,
                 },
                 "content": summary_text,
@@ -4315,22 +4371,7 @@ def _build_generate_llm_messages(
     if system_prompt:
         llm_messages.append({"role": "system", "content": system_prompt})
 
-    # Ratio measured on the last generation of this session, used to refine the token estimates.
-    observed_chars_per_token: float | None = None
-    with _chat_usage_lock:
-        observed = dict(_chat_usage_by_chat_id.get(str(session_id), {}))
-    raw_observed_chars_per_token = observed.get("observed_chars_per_token")
-    if isinstance(raw_observed_chars_per_token, (int, float)) and raw_observed_chars_per_token > 0:
-        observed_chars_per_token = float(raw_observed_chars_per_token)
-
-    # History budget in characters, capped by the runtime context window; the debug environment
-    # variable pretends the window is 4096 tokens to exercise compression.
-    history_budget = _resolve_history_char_budget(
-        model_info_payload,
-        active_engine=engine,
-        active_model=model_name,
-        observed_chars_per_token=observed_chars_per_token,
-    )
+    # History budget in tokens, using the runtime context window and the debug 4096 override.
     debug_force_4k = str(os.getenv("ASLM_DEBUG_CONTEXT_COMPRESSION_4K", "")).strip().lower() in {"1", "true", "yes", "on"}
     runtime_context_tokens = resolve_context_window_tokens(
         model_info_payload,
@@ -4340,61 +4381,42 @@ def _build_generate_llm_messages(
     )
     if debug_force_4k:
         runtime_context_tokens = 4096
-    if runtime_context_tokens > 0:
-        runtime_budget = _history_char_budget_from_context_window(
-            runtime_context_tokens,
-            model_info_payload=model_info_payload,
-            active_engine=engine,
-            active_model=model_name,
-            observed_chars_per_token=observed_chars_per_token,
-            minimum_chars=12000,
-            fallback_chars=history_budget,
-        )
-        history_budget = min(history_budget, runtime_budget)
+    history_budget = _resolve_history_token_budget(
+        model_info_payload,
+        active_engine=engine,
+        active_model=model_name,
+        context_window_tokens=runtime_context_tokens if runtime_context_tokens > 0 else None,
+    )
 
-    # Walk the request history newest first and keep messages while they fit the budget (at least
-    # LLM_HISTORY_MIN_MESSAGES are always kept), stopping at the previous compression summary.
-    used_history_chars = len(str(system_prompt or "")) + _estimate_llm_entry_chars(current_entry)
-    selected_history: list[list[dict[str, Any]]] = []
-    overflow_entries: list[dict[str, Any]] = []
+    # Walk the request history newest first up to the previous compression summary and select the
+    # newest groups that fit the token budget (at least LLM_HISTORY_MIN_MESSAGES groups are kept).
+    system_entries = [{"role": "system", "content": system_prompt}] if system_prompt else []
     history_records = list(history_messages[-LLM_HISTORY_MAX_MESSAGES:])
     history_newest_first = list(reversed(history_records))
-
-    for index, historical_message in enumerate(history_newest_first):
+    history_groups_newest_first: list[list[dict[str, Any]]] = []
+    for historical_message in history_newest_first:
         entries = _build_llm_entries_from_request_message(
             historical_message,
             sandbox_enabled=sandbox_enabled,
             supported_media_kinds=supported_media_kinds,
         )
-        if not entries:
-            continue
-
-        entry_cost = sum(_estimate_llm_entry_chars(entry) for entry in entries)
-        if (
-            selected_history
-            and len(selected_history) >= LLM_HISTORY_MIN_MESSAGES
-            and used_history_chars + entry_cost > history_budget
-        ):
-            overflow_entries.extend(entries)
-            for older_message in history_newest_first[index + 1:]:
-                if _request_message_has_context_compression_summary(older_message):
-                    overflow_entries.extend(
-                        _build_llm_entries_from_request_message(older_message, sandbox_enabled=sandbox_enabled)
-                    )
-                    break
-                overflow_entries.extend(
-                    _build_llm_entries_from_request_message(older_message, sandbox_enabled=sandbox_enabled)
-                )
-            break
-
-        selected_history.append(entries)
-        used_history_chars += entry_cost
+        if entries:
+            history_groups_newest_first.append(entries)
         if _request_message_has_context_compression_summary(historical_message):
             break
 
+    selected_history, overflow_entries, used_history_tokens = _select_history_groups_with_token_budget(
+        engine=engine,
+        model_name=model_name,
+        system_entries=system_entries,
+        tail_entries=[current_entry],
+        groups_newest_first=history_groups_newest_first,
+        history_budget=history_budget,
+    )
+
     compression = decide_compression(
-        used_history_chars=used_history_chars,
-        history_budget_chars=history_budget,
+        used_history_tokens=used_history_tokens,
+        history_budget_tokens=history_budget,
         model_info_payload=model_info_payload,
         runtime_metadata_path=MODEL_RUNTIME_METADATA_PATH,
         active_engine=engine,
@@ -4465,8 +4487,8 @@ def _build_generate_llm_messages(
                 "server_name": "System",
                 "arguments": {
                     "reason": compression.reason,
-                    "history_budget_chars": history_budget,
-                    "used_history_chars": used_history_chars,
+                    "history_budget_tokens": history_budget,
+                    "used_history_tokens": used_history_tokens,
                     "context_window_tokens": compression.context_window_tokens,
                 },
                 "content": summary_text,
@@ -4510,6 +4532,7 @@ def _build_generate_kwargs(
     selected_tool_servers: list[dict[str, Any]],
     think_param_name: str = "think",
     think_level_param_name: str = "think_level",
+    think_request_style: str = "",
     sync_operation_defaults: dict[str, Any] | None = None,
     tool_sources: list[dict[str, Any]] | None = None,
     external_tool_context: dict[str, Any] | None = None,
@@ -4530,6 +4553,8 @@ def _build_generate_kwargs(
         generate_kwargs["think_param_name"] = think_param_name
     if engine in {"lms", "openai", "google-genai"} and think_level_param_name:
         generate_kwargs["think_level_param_name"] = think_level_param_name
+    if engine == "openai" and think_request_style:
+        generate_kwargs["think_request_style"] = think_request_style
     if clean_options:
         generate_kwargs["options"] = clean_options
     if engine == "lms" and isinstance(sync_operation_defaults, dict) and sync_operation_defaults:
@@ -4599,11 +4624,6 @@ def _stream_chat_response(
     # suppressed when the request turned thinking off.
     model_name = str(generate_kwargs.get("model_name", "") or "")
     llm_messages = generate_kwargs.get("messages", [])
-    prompt_chars_estimate = sum(
-        _estimate_llm_entry_chars(entry)
-        for entry in llm_messages
-        if isinstance(entry, dict)
-    ) if isinstance(llm_messages, list) else 0
     image_count = _count_request_images(llm_messages if isinstance(llm_messages, list) else [])
     selected_tool_server_ids = generate_kwargs.get("tool_server_ids", []) or []
     raw_options = generate_kwargs.get("options", {})
@@ -4614,6 +4634,8 @@ def _stream_chat_response(
     # this request (a compression event passed in counts as applied).
     last_snapshot_at = 0.0
     last_snapshot_chars = 0
+    last_compression_check_at = 0.0
+    last_compression_check_chars = 0
     stream_compression_applied = isinstance(compression_event, dict)
 
     # Keep chunks from the unfinished model round alongside the canonical transcripts of earlier rounds.
@@ -4700,9 +4722,24 @@ def _stream_chat_response(
     # was compressed; after a compression the running generation is aborted so it can restart.
     def maybe_apply_stream_context_compression(trigger: str, extra_context_text: str = "") -> str:
         nonlocal restart_after_stream_compression, stream_compression_applied
+        nonlocal last_compression_check_at, last_compression_check_chars
 
         if not persist_messages or stream_compression_applied:
             return ""
+
+        # Reasoning checks are throttled and use a local token estimate so stream consumption never
+        # waits for a provider request; tool and transcript boundaries are always checked.
+        if trigger == "reasoning":
+            now = time.perf_counter()
+            stream_chars = sum(len(part) for part in thinking_parts) + sum(len(part) for part in visible_parts)
+            if (
+                last_compression_check_at > 0.0
+                and now - last_compression_check_at < STREAM_CONTEXT_COMPRESSION_CHECK_INTERVAL_SECONDS
+                and stream_chars - last_compression_check_chars < STREAM_CONTEXT_COMPRESSION_CHECK_MIN_CHAR_DELTA
+            ):
+                return ""
+            last_compression_check_at = now
+            last_compression_check_chars = stream_chars
 
         # The text produced so far counts as draft context; the in-flight assistant message and
         # the current user message are excluded from the stored history.
@@ -4731,6 +4768,7 @@ def _stream_chat_response(
             exclude_message_ids=excluded_message_ids,
             summarize_with_model_enabled=False,
             history_end=job.record.user_message if job is not None else None,
+            allow_native_token_count=False,
         )
         if not event:
             return ""
@@ -5062,8 +5100,7 @@ def _stream_chat_response(
                 # Nothing was generated; drop the empty placeholder we pre-created.
                 assistant_message_record.delete()
 
-        # Record the reported token usage of this chat together with the measured chars-per-token
-        # ratio, then log the completion.
+        # Record the reported token usage of this chat, then log the completion.
         if len(metrics.rounds) > initial_round_count:
             latest_usage = metrics.rounds[-1].usage
             for metric, context_key in (
@@ -5074,10 +5111,6 @@ def _stream_chat_response(
                     usage_snapshot[context_key] = latest_usage[metric]
         duration_seconds = time.perf_counter() - started_at
         if usage_snapshot and tracking_id:
-            prompt_tokens_observed = _coerce_positive_int(usage_snapshot.get("prompt_tokens"))
-            if prompt_tokens_observed and prompt_chars_estimate > 0:
-                usage_snapshot["prompt_chars_estimate"] = int(prompt_chars_estimate)
-                usage_snapshot["observed_chars_per_token"] = float(prompt_chars_estimate / max(1, prompt_tokens_observed))
             with _chat_usage_lock:
                 _chat_usage_by_chat_id[tracking_id] = {
                     **usage_snapshot,
@@ -5213,6 +5246,7 @@ def generate_api(request):
             selected_tool_servers,
             think_param_name=str(model_info_payload.get("think_param_name", "think") or "think"),
             think_level_param_name=str(model_info_payload.get("think_level_param_name", "think_level") or "think_level"),
+            think_request_style=str(model_info_payload.get("think_request_style", "") or ""),
             sync_operation_defaults=prepared.sync_operation_defaults,
             tool_sources=prepared.tool_sources,
             external_tool_context=external_tool_context,
@@ -5300,6 +5334,7 @@ def get_model_capabilities_api(request):
         if payload is None:
             raw = llm_api.get_model_settings(engine, model_name)
             payload = _extract_model_info(engine, model_name, raw)
+            payload = _apply_model_metadata_overrides(engine, model_name, payload)
         if endpoint != model_capabilities.get_endpoint(engine):
             return JsonResponse({"error": "Engine endpoint changed"}, status=409)
         record = model_capabilities.store(engine, model_name, endpoint, payload)
@@ -5350,6 +5385,8 @@ def get_model_info_api(request):
         _print_runtime_event(f"Model info not supported: engine={engine}, model={model_name}")
         return JsonResponse({"error": str(exc)}, status=501)
     except Exception as exc:
+        if isinstance(exc, OllamaResponseError) and 400 <= exc.status_code < 500:
+            return JsonResponse({"error": str(exc)}, status=exc.status_code)
         formatted_error = _format_runtime_error(engine, exc)
         if _is_expected_runtime_error(exc):
             logger.warning("Error getting model info for %s on engine %s: %s", model_name, engine, formatted_error)
@@ -5357,6 +5394,56 @@ def get_model_info_api(request):
             logger.exception("Error getting model info for %s on engine %s", model_name, engine)
         _print_runtime_event(f"Model info failed: engine={engine}, model={model_name}, error={formatted_error}")
         return JsonResponse({"error": formatted_error}, status=500)
+
+
+# Read, save or clear the user-supplied metadata of one model. Saved values fill the fields the engine
+# left unknown and apply to every later metadata read of that engine, endpoint and model.
+def model_metadata_api(request):
+    if request.method not in {"GET", "POST", "DELETE"}:
+        return JsonResponse({"error": "Invalid request method"}, status=405)
+
+    # A save carries the model and metadata in the JSON body; reads and deletes use the query string.
+    data: dict[str, Any] = {}
+    if request.method == "POST":
+        try:
+            data = _read_json_request_body(request)
+        except ValueError as exc:
+            return JsonResponse({"error": str(exc)}, status=400)
+
+    engine, engine_error = _resolve_request_engine_or_response(request, data)
+    if engine_error is not None:
+        return engine_error
+    model_name = str(request.GET.get("model") or data.get("model") or "").strip()
+    if not model_name:
+        return JsonResponse({"error": "Model parameter is required"}, status=400)
+
+    if request.method == "GET":
+        return JsonResponse(
+            {
+                "ok": True,
+                "engine": engine,
+                "model": model_name,
+                "endpoint": model_capabilities.get_endpoint(engine),
+                "metadata": model_metadata.get_metadata(engine, model_name),
+            }
+        )
+
+    if request.method == "DELETE":
+        model_metadata.clear_metadata(engine, model_name)
+    else:
+        model_metadata.save_metadata(engine, model_name, data.get("metadata", {}))
+
+    # Cached payloads and capability snapshots still describe the previous metadata, so they are dropped.
+    _clear_model_metadata_caches()
+    model_capabilities.discard(engine, model_name, model_capabilities.get_endpoint(engine))
+    return JsonResponse(
+        {
+            "ok": True,
+            "engine": engine,
+            "model": model_name,
+            "metadata": model_metadata.get_metadata(engine, model_name),
+        }
+    )
 
 
 # Return unified runtime inference metadata for the active engine/model.
@@ -5456,20 +5543,13 @@ def get_models_api(request):
     if engine_error is not None:
         return engine_error
 
-    # Polling requests force a fresh probe so newly loaded/downloaded models and
-    # recovered connections surface without waiting for the cache TTL to expire.
-    if str(request.GET.get("refresh", "")).strip().lower() in {"1", "true", "yes", "on"}:
-        _clear_cached_model_list(engine)
-
+    refresh = str(request.GET.get("refresh", "")).strip().lower() in {"1", "true", "yes", "on"}
     started_at = time.perf_counter()
-    if settings.is_ollama_engine(engine):
-        try:
-            models = _load_models_for_engine(engine, raise_ollama_errors=True)
-        except Exception:
-            # The loader already logs the failure. Keep the error distinct from a successful empty list.
-            return JsonResponse({"error": "Could not load Ollama models"}, status=503)
-    else:
-        models = _load_models_for_engine(engine)
+    try:
+        models = _load_models_for_engine(engine, raise_on_error=True, refresh=refresh)
+    except Exception:
+        # The loader logs the cause. The UI can keep its last good inventory and retry.
+        return JsonResponse({"error": f"Could not load {_get_engine_label(engine)} models"}, status=503)
 
     _print_runtime_event(
         f"Models loaded: engine={engine}, count={len(models)}, took={(time.perf_counter() - started_at):.2f}s"
@@ -5491,7 +5571,11 @@ def get_context_usage_api(request):
         chat_id = str(request.GET.get("chat_id") or "").strip()
         draft_text = str(request.GET.get("draft") or "")
 
-        model_info_payload = _build_model_info_payload(engine, model_name, allow_fallback=True)
+        model_info_payload = {}
+        if model_name:
+            model_info_payload = _get_cached_model_info(engine, model_name) or _build_model_info_payload(
+                engine, model_name, allow_fallback=True,
+            )
         chat: Chat | None = None
         if chat_id:
             try:
@@ -5527,19 +5611,12 @@ def get_context_usage_api(request):
             "chat_id": chat_id,
             "context_window_tokens": estimate["context_window_tokens"],
             "estimated_used_tokens": estimate["estimated_used_tokens"],
-            "estimated_used_chars": estimate["estimated_used_chars"],
             "ratio": estimate["ratio"],
             "threshold_ratio": LLM_HISTORY_COMPRESSION_TRIGGER_RATIO,
             "compressed_context_active": bool(estimate.get("compressed_context_active")),
             "observed_usage": observed,
-            "token_estimator": {
-                "mode": "adaptive",
-                "base_chars_per_token": estimate.get("base_chars_per_token"),
-                "effective_chars_per_token": estimate.get("effective_chars_per_token"),
-                "chat_observed_chars_per_token": estimate.get("observed_chars_per_token"),
-                "observed_chars_per_token": observed.get("observed_chars_per_token"),
-                "prompt_chars_estimate": observed.get("prompt_chars_estimate"),
-            },
+            "token_count_source": estimate.get("token_count_source", "estimated"),
+            "token_count_exact": bool(estimate.get("token_count_exact", False)),
         }
         return JsonResponse(response_payload)
     except Exception as exc:
@@ -5571,10 +5648,16 @@ def context_compression_decide_api(request):
         except (TypeError, ValueError):
             parsed_trigger_ratio = LLM_HISTORY_COMPRESSION_TRIGGER_RATIO
 
-        # The caller reports its own history size; only the decision is made here.
+        # The caller reports its own history size in tokens; legacy character keys are still accepted.
+        used_tokens = data.get("used_history_tokens")
+        if used_tokens is None:
+            used_tokens = data.get("used_history_chars")
+        budget_tokens = data.get("history_budget_tokens")
+        if budget_tokens is None:
+            budget_tokens = data.get("history_budget_chars")
         compression = decide_compression(
-            used_history_chars=int(data.get("used_history_chars") or 0),
-            history_budget_chars=int(data.get("history_budget_chars") or 0),
+            used_history_tokens=int(used_tokens or 0),
+            history_budget_tokens=int(budget_tokens or 0),
             model_info_payload=model_info_payload,
             runtime_metadata_path=MODEL_RUNTIME_METADATA_PATH,
             active_engine=engine,
@@ -5586,7 +5669,7 @@ def context_compression_decide_api(request):
             "ok": True,
             "enabled": compression.enabled,
             "context_window_tokens": compression.context_window_tokens,
-            "history_budget_chars": compression.history_budget_chars,
+            "history_budget_tokens": compression.history_budget_tokens,
             "reason": compression.reason,
         })
     except Exception as exc:
@@ -5636,13 +5719,19 @@ def context_compression_build_event_api(request):
             parsed_trigger_ratio = LLM_HISTORY_COMPRESSION_TRIGGER_RATIO
 
         # No event means the context is below the compression threshold.
+        used_tokens = data.get("used_history_tokens")
+        if used_tokens is None:
+            used_tokens = data.get("used_history_chars")
+        budget_tokens = data.get("history_budget_tokens")
+        if budget_tokens is None:
+            budget_tokens = data.get("history_budget_chars")
         event = _build_stateless_compression_event(
             engine=engine,
             model_name=model_name,
             model_info_payload=model_info_payload,
             force=force,
-            used_history_chars=int(data.get("used_history_chars") or 0),
-            history_budget_chars=int(data.get("history_budget_chars") or 0),
+            used_history_tokens=int(used_tokens or 0),
+            history_budget_tokens=int(budget_tokens or 0),
             overflow_entries=overflow_entries,
             summary_source_entries=summary_source_entries,
             recent_user_messages=[str(value) for value in recent_user_messages],

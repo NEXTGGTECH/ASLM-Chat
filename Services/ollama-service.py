@@ -19,10 +19,7 @@ from Settings.proxy_policy import apply_loopback_proxy_bypass, urlopen_direct
 
 logger = logging.getLogger(__name__)
 
-# The Ollama child process this service started in the current process, the thread that forwards
-# its output to the console (guarded by the lock), and the file that stores the managed PID so
-# a later run or a separate supervisor can stop the same process.
-_ollama_process: subprocess.Popen | None = None
+# The log forwarding thread and the PID file used by other module processes to stop the child.
 _log_stream_thread: threading.Thread | None = None
 _log_stream_lock = threading.Lock()
 PID_FILE = Path(__file__).resolve().parent.parent / "Settings" / "ollama-service.pid"
@@ -91,8 +88,23 @@ def _clear_pid() -> None:
 
 # Return whether the given PID still points to a live process.
 def _is_pid_running(pid: int | None) -> bool:
-    if not pid:
+    if not pid or pid < 0:
         return False
+
+    # Windows interprets signal zero as Ctrl+C, so query a process handle instead.
+    if os.name == "nt":
+        import _winapi
+
+        try:
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+        try:
+            return _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_TIMEOUT
+        finally:
+            _winapi.CloseHandle(handle)
 
     try:
         os.kill(pid, 0)
@@ -525,55 +537,36 @@ def _ensure_log_streaming(process: subprocess.Popen) -> None:
 
 # Readiness checks
 
+# Check the configured Ollama listener once without sleeping before a launch.
+def _probe_runtime(version_url: str, timeout: float) -> bool:
+    try:
+        with urlopen_direct(version_url, timeout=timeout) as response:
+            return response.status < 500
+    except (OSError, URLError):
+        # A listener that has not opened yet will be picked up by the readiness loop.
+        return False
+
+
 # Wait until the local Ollama HTTP endpoint starts responding.
 def _wait_until_ready(
     timeout_seconds: float = 15.0,
     process: subprocess.Popen | None = None,
 ) -> bool:
-    deadline = time.time() + timeout_seconds
+    deadline = time.monotonic() + timeout_seconds
     host = settings.get_engine_url("ollama-service")
     version_url = f"{host.rstrip('/')}/api/version"
 
     # Poll /api/version until it answers, giving up early when the launched process has exited.
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         if process is not None and process.poll() is not None:
             return False
 
-        remaining = max(deadline - time.time(), 0.0)
-        try:
-            with urlopen_direct(
-                version_url,
-                timeout=max(0.1, min(1.5, remaining)),
-            ) as response:
-                if response.status < 500:
-                    return True
-        except (OSError, URLError):
-            # The endpoint is not accepting connections yet; wait briefly and try again.
-            time.sleep(min(0.25, max(deadline - time.time(), 0.0)))
-
-    return False
-
-
-# Give a separately launched Ollama runtime a short chance to appear.
-def _wait_for_existing_runtime(timeout_seconds: float = 2.0) -> bool:
-    deadline = time.time() + max(0.0, timeout_seconds)
-    while time.time() < deadline:
-        if _wait_until_ready(timeout_seconds=0.25):
+        remaining = max(deadline - time.monotonic(), 0.0)
+        if _probe_runtime(version_url, max(0.1, min(1.5, remaining))):
             return True
-
-        tracked_pid = _read_pid()
-        if tracked_pid and _is_pid_running(tracked_pid):
-            time.sleep(0.1)
-            continue
-
-        time.sleep(0.1)
+        time.sleep(min(0.25, max(deadline - time.monotonic(), 0.0)))
 
     return False
-
-
-# Return whether ASLM module infrastructure launched the current process.
-def _is_running_inside_aslm() -> bool:
-    return bool(os.environ.get("ASLM_MODULE_ID") or os.environ.get("ASLM_MODULE_DIR"))
 
 
 # Public lifecycle
@@ -626,104 +619,16 @@ def _terminate_process_tree(pid: int) -> None:
     os.kill(pid, signal.SIGTERM)
 
 
-# Start the local Ollama service when the active engine requires it.
-def start_ollama(engine: str | None = None) -> bool:
-    global _ollama_process
-
-    # Check whether the current engine selection should manage Ollama at all.
-    desired_state = _get_desired_state(engine)
-    if not desired_state.should_run:
+# Wait for the Ollama listener so only the dedicated runtime command can start a process.
+def wait_for_ollama(engine: str | None = None) -> bool:
+    if not _get_desired_state(engine).should_run:
         return False
 
-    # Reuse an already available runtime instead of starting a new one.
-    if _wait_for_existing_runtime(timeout_seconds=1.5):
-        tracked_pid = _read_pid()
-        if tracked_pid and _is_pid_running(tracked_pid):
-            logger.info("Ollama service is already running (PID: %s)", tracked_pid)
-        else:
-            logger.info("Ollama service is already reachable on the configured port.")
-        return True
-
-    # Give the dedicated ASLM runtime a chance to come up before falling back.
-    if _is_running_inside_aslm():
-        logger.info(
-            "Waiting for dedicated Ollama runtime process to become ready inside ASLM."
-        )
-        if _wait_until_ready(timeout_seconds=8.0):
-            logger.info("Dedicated Ollama runtime became reachable on the configured port.")
-            return True
-
-        _print_status(
-            "Dedicated Ollama runtime is not ready yet. "
-            "Starting fallback local Ollama process..."
-        )
-
-    # Avoid duplicate local launches when the PID file becomes valid meanwhile.
-    tracked_pid = _read_pid()
-    if tracked_pid and _is_pid_running(tracked_pid):
-        logger.info("Ollama service is already running (PID: %s)", tracked_pid)
-        return True
-
-    # Validate the configured executable path before spawning the runtime.
-    ollama_path = settings.get("ollama-service_path")
-    if not ollama_path or not os.path.exists(ollama_path):
-        _print_status(f"Ollama service is enabled but not found at: {ollama_path}")
-        return False
-
-    # Prepare the launch environment. Runtime output stays in the current
-    # process stream and is never persisted inside the updatable module.
-    env, ollama_port = _build_service_environment()
-
-    _print_status(f"Starting local Ollama service on port {ollama_port}...")
-    _print_status(
-        "Ollama runtime configured: "
-        f"host={env.get('OLLAMA_HOST', f'127.0.0.1:{ollama_port}')}, "
-        f"models={env.get('OLLAMA_MODELS', '(default)')}"
-    )
-
-    # Spawn a hidden local runtime and consume its output through a pipe.
-    process: subprocess.Popen | None = None
-    try:
-        process = _spawn_ollama_process(str(ollama_path), env)
-        _ollama_process = process
-        _ensure_log_streaming(process)
-        _write_pid(process.pid)
-
-        # Report startup status based on HTTP readiness, not process spawn alone.
-        if not _wait_until_ready(process=process):
-            if process.poll() is not None:
-                _clear_pid()
-                _ollama_process = None
-                _print_status(
-                    f"Ollama service exited during startup with code {process.returncode}."
-                )
-                return False
-
-            logger.warning(
-                "Ollama process started but the HTTP endpoint did not become ready in time."
-            )
-            _print_status(
-                f"Ollama service started (PID: {process.pid}) "
-                "but did not become ready in time."
-            )
-            return False
-        else:
-            _print_status(f"Ollama service started successfully (PID: {process.pid})")
-
-        return True
-    except Exception as exc:
-        if process is not None and process.poll() is None:
-            _terminate_process_tree(process.pid)
-        _ollama_process = None
-        _clear_pid()
-        _print_status(f"Failed to start Ollama service: {exc}")
-        return False
+    return _wait_until_ready(timeout_seconds=8.0)
 
 
-# Supervise ollama serve for the dedicated ASLM runtime command.
+# Supervise ollama serve for the dedicated runtime command.
 def run_ollama_runtime(log: bool = False) -> int:
-    global _ollama_process
-
     # Skip the command when the managed runtime is disabled.
     desired_state = _get_desired_state("ollama-service")
     if not desired_state.is_enabled:
@@ -747,27 +652,46 @@ def run_ollama_runtime(log: bool = False) -> int:
         f"models={env.get('OLLAMA_MODELS', '(default)')}"
     )
 
-    if _wait_until_ready(timeout_seconds=0.25):
+    version_url = f"http://127.0.0.1:{ollama_port}/api/version"
+    if _probe_runtime(version_url, timeout=0.25):
         _print_status("Ollama runtime is already reachable; dedicated launch is not required.")
         return 0
 
+    # Retry a failed child with bounded backoff while Ollama is enabled.
+    restart_delay = 0.25
+    try:
+        while settings.get("ollama-service", False):
+            started_at = time.monotonic()
+            exit_code = _run_dedicated_process(str(ollama_path), env)
+            if not settings.get("ollama-service", False):
+                return exit_code
+            if time.monotonic() - started_at >= 30:
+                restart_delay = 0.25
+            _print_status(f"Ollama exited with code {exit_code}; retrying in {restart_delay:g}s.")
+            time.sleep(restart_delay)
+            restart_delay = min(restart_delay * 2, 5.0)
+        return 0
+    except KeyboardInterrupt:
+        return 130
+
+
+# Run one supervised child to completion and release its PID and pipe before any restart.
+def _run_dedicated_process(ollama_path: str, env: dict[str, str]) -> int:
     # Spawn the runtime and record its PID; on any failure kill a half-started process and report it.
     process: subprocess.Popen | None = None
     try:
-        process = _spawn_ollama_process(str(ollama_path), env)
-        _ollama_process = process
+        process = _spawn_ollama_process(ollama_path, env)
         _write_pid(process.pid)
         _ensure_log_streaming(process)
     except Exception as exc:
         if process is not None and process.poll() is None:
             _terminate_process_tree(process.pid)
-        _ollama_process = None
         _clear_pid()
         _print_status(f"Failed to launch dedicated Ollama runtime: {exc}")
         return 1
 
-    # Report readiness, then block until the runtime exits so ASLM supervises its lifetime. Ctrl+C
-    # stops the whole process tree, and the finally block releases the stdin pipe and the PID file.
+    # Keep the supervisor alive until the child exits. Ctrl+C stops the process tree, and cleanup
+    # releases the stdin pipe and the PID file before the next start.
     try:
         if _wait_until_ready(timeout_seconds=15.0, process=process):
             _print_status(f"Dedicated Ollama runtime is ready (PID: {process.pid}).")
@@ -788,7 +712,8 @@ def run_ollama_runtime(log: bool = False) -> int:
     except KeyboardInterrupt:
         if process.poll() is None:
             _terminate_process_tree(process.pid)
-        return process.wait()
+        process.wait()
+        raise
     finally:
         if process.stdin is not None:
             try:
@@ -796,30 +721,19 @@ def run_ollama_runtime(log: bool = False) -> int:
             except OSError:
                 # The pipe is already closed because the process is gone.
                 pass
-        _ollama_process = None
         _clear_pid()
 
 
 # Stop the managed Ollama service when a tracked PID exists.
 def stop_ollama() -> None:
-    global _ollama_process
-
-    # Prefer the live in-process handle during the small window before its PID
-    # file is persisted; otherwise stop the separately supervised ASLM child.
-    current_process = _ollama_process
     pid = _read_pid()
-    if not pid and current_process is not None and current_process.poll() is None:
-        pid = current_process.pid
-
-    # Exit quietly when there is no tracked runtime.
     if not pid:
-        _ollama_process = None
         return
 
     try:
-        _terminate_process_tree(pid)
+        if _is_pid_running(pid):
+            _terminate_process_tree(pid)
     except OSError:
         logger.info("Managed Ollama process %s was already stopped.", pid)
     finally:
-        _ollama_process = None
         _clear_pid()

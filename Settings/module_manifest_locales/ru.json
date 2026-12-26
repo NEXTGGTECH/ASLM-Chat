@@ -16,44 +16,6 @@
             }
         ]
     },
-    "settingCategories": [
-        {
-            "id": "engines",
-            "name": "Движки"
-        },
-        {
-            "id": "browser-agent",
-            "name": "Браузерный агент"
-        },
-        {
-            "id": "sandbox",
-            "name": "Песочница"
-        },
-        {
-            "id": "web-search",
-            "name": "WebSearch"
-        },
-        {
-            "id": "web-search-engines",
-            "name": "Поисковые системы WebSearch"
-        },
-        {
-            "id": "web-search-api",
-            "name": "API WebSearch"
-        },
-        {
-            "id": "web-search-search",
-            "name": "Поиск WebSearch"
-        },
-        {
-            "id": "web-search-extraction",
-            "name": "Извлечение содержимого WebSearch"
-        },
-        {
-            "id": "web-search-cache",
-            "name": "Кэш WebSearch"
-        }
-    ],
     "settings": {
         "generate-chat-titles": {
             "name": "Генерировать названия чатов"

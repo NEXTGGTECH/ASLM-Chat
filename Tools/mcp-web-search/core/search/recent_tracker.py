@@ -34,7 +34,6 @@ class RecentSearchTracker:
     def query_key(
         query: str,
         *,
-        region: str = "",
         safesearch: str = "moderate",
         timelimit: str | None = None,
         effort: str = "low",
@@ -43,7 +42,7 @@ class RecentSearchTracker:
     ) -> str:
         exact = normalize_exact_query_key(query)
         return (
-            f"{exact}|{region}|{safesearch}|{timelimit or ''}|{effort}"
+            f"{exact}|{safesearch}|{timelimit or ''}|{effort}"
             f"|{int(bool(shopping))}|{int(bool(academic))}"
         )
 

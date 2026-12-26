@@ -59,7 +59,7 @@ class UserMcpPersistentSessionTests(SimpleTestCase):
                         SimpleNamespace(
                             name="echo",
                             description="Echo input",
-                            inputSchema={"type": "object", "properties": {}},
+                            input_schema={"type": "object", "properties": {"value": {"type": "string"}}},
                         )
                     ]
                 )
@@ -68,8 +68,8 @@ class UserMcpPersistentSessionTests(SimpleTestCase):
             async def call_tool(self, name, arguments):
                 counters["calls"] += 1
                 return SimpleNamespace(
-                    isError=False,
-                    structuredContent=None,
+                    is_error=False,
+                    structured_content=None,
                     content=[SimpleNamespace(text=f"{name}:{arguments['value']}")],
                 )
 
@@ -91,6 +91,10 @@ class UserMcpPersistentSessionTests(SimpleTestCase):
             # Assert: one shared connection served all three requests and is still open.
             self.assertIsNone(error)
             self.assertEqual(definitions[0]["mcp_tool_name"], "echo")
+            self.assertEqual(
+                definitions[0]["parameters"],
+                {"type": "object", "properties": {"value": {"type": "string"}}},
+            )
             self.assertEqual(first, "echo:one")
             self.assertEqual(second, "echo:two")
             self.assertEqual(counters, {"entered": 1, "exited": 0, "calls": 2})
@@ -110,8 +114,8 @@ class UserMcpPersistentSessionTests(SimpleTestCase):
                 if counters["entered"] == 1:
                     raise ConnectionError("transport stopped")
                 return SimpleNamespace(
-                    isError=False,
-                    structuredContent=None,
+                    is_error=False,
+                    structured_content=None,
                     content=[SimpleNamespace(text="reconnected")],
                 )
 

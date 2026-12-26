@@ -89,7 +89,8 @@
     "requiresDocker": "تتطلب هذه الأداة Docker",
     "refreshDocker": "إعادة فحص Docker",
     "unsupportedByModel": "النموذج لا يدعم الأدوات",
-    "dockerRequiredShort": "Docker مطلوب"
+    "dockerRequiredShort": "Docker مطلوب",
+    "webSearchApiHint": "للحصول على أفضل نتائج البحث، أضف مفاتيح API لمحركات البحث في صفحة الإعدادات ضمن ASLM-Chat -> WebSearch API"
   },
   "common": {
     "download": "تنزيل",
@@ -209,7 +210,7 @@
     "model": "النموذج",
     "modelsLoadOnDemand": "تُحمَّل النماذج عند الطلب",
     "ollamaModelsDownloadHint": "لتنزيل نموذج، افتح \"التنزيلات\" في ASLM واختر \"ASLM Chat - Ollama\" أو \"ASLM Chat - Ollama (HF)\"",
-    "ollamaModelsPathHint": "إذا نزّلت نماذج Ollama خارج ASLM، افتح \"الإعدادات -> ASLM Chat -> المحركات\"، ثم حدّد المجلد في حقل \"استخدام مسار مخصص لنماذج Ollama\"",
+    "ollamaModelsPathHint": "إذا نزّلت نماذج Ollama خارج ASLM، افتح \"الإعدادات -> ASLM Chat -> Engines\"، ثم حدّد المجلد في حقل \"استخدام مسار مخصص لنماذج Ollama\"",
     "ollamaNoModels": "لم يتم العثور على نماذج Ollama",
     "ollamaUnavailable": "تعذّر تحميل قائمة نماذج Ollama",
     "visionModel": "نموذج الرؤية",
@@ -266,6 +267,28 @@
   },
   "messages": {
     "widgetReset": "إعادة تعيين المعلمات",
+    "widget": {
+      "source": "المصدر",
+      "copy": "نسخ",
+      "copied": "تم النسخ",
+      "copyFailed": "تعذّر النسخ",
+      "insertDraft": "إدراج في الرسالة",
+      "draftInserted": "تم الإدراج في الرسالة",
+      "draftUnavailable": "محرر الرسائل غير متاح",
+      "resetZoom": "إعادة ضبط التكبير",
+      "zoomIn": "تكبير",
+      "zoomOut": "تصغير",
+      "panLeft": "تحريك إلى اليسار",
+      "panRight": "تحريك إلى اليمين",
+      "swapUnits": "تبديل الوحدتين",
+      "fromAmount": "القيمة الأصلية",
+      "toAmount": "القيمة المحوّلة",
+      "fromUnit": "الوحدة الأصلية",
+      "toUnit": "الوحدة المستهدفة",
+      "matchOverview": "نظرة عامة",
+      "matchTeam": "الفريق",
+      "matchTotal": "المجموع"
+    },
     "branch": "إنشاء فرع من هنا",
     "editMessage": "تعديل الرسالة",
     "editTitle": "تعديل الرسالة",
@@ -410,7 +433,12 @@
     "pastedUploadFailed": "فشل التحميل",
     "pastedTypeLabel": "ملصق",
     "editPastedTitle": "تحرير المحتوى الملصق",
-    "editPastedPlaceholder": "قم بتحرير النص الملصق. استخدم Ctrl/Cmd+Enter للحفظ."
+    "editPastedPlaceholder": "قم بتحرير النص الملصق. استخدم Ctrl/Cmd+Enter للحفظ.",
+    "pastedName": "نص ملصق",
+    "pasteAsText": "لصق كنص",
+    "viewPastedTitle": "نص ملصق",
+    "viewPastedFailed": "تعذر تحميل النص الملصق",
+    "close": "إغلاق"
   },
   "errors": {
     "generic": "حدث خطأ ما",
@@ -684,5 +712,20 @@
       "required": "املأ هذا الحقل",
       "wrongTransport": "هذا الحقل مخصص لنوع الاتصال الآخر"
     }
+  },
+  "modelMetadata": {
+    "title": "محرر بيانات تعريف النموذج",
+    "intro": "اضبط حدود النموذج وقدراته ومعاملات الاستدلال عندما لا يبلّغ عنها المحرك أو يبلّغ عنها بشكل خاطئ. يعرض كل حقل القيمة المعمول بها حاليًا. تنطبق التغييرات على هذا النموذج فقط على المحرك الحالي. استخدم زر إعادة التعيين بجوار أي حقل مُعدَّل للعودة إلى قيمة المحرك",
+    "limits": "الحدود",
+    "capabilities": "القدرات",
+    "thinkParamName": "معامل المفتاح",
+    "thinkLevelParamName": "معامل المستوى",
+    "thinkLevelOptions": "قيم المستويات",
+    "optionsHint": "قيم مفصولة بفواصل",
+    "on": "تشغيل",
+    "reset": "إعادة تعيين",
+    "resetField": "إعادة التعيين إلى قيمة المحرك",
+    "invalidNumber": "يجب أن تكون الحدود أعدادًا صحيحة موجبة",
+    "missingNotice": "لم يوفّر المحرّك بيانات وصفية كاملة لهذا النموذج. أدخل القيم الناقصة، بما في ذلك طول السياق، في محرّر بيانات النموذج الوصفية"
   }
 }

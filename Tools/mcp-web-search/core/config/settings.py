@@ -273,16 +273,6 @@ class QueryRewriterSection:
     conversational_markers: tuple[str, ...] = ()
 
 
-# Language-aware region routing and result-language scoring (query_locales).
-@dataclass
-class LocalizationSection:
-    enabled: bool = True
-
-    # Triage toll for a result written in a language the query did not use. Capped at
-    # 0.3 in code; 0.12 keeps one consensus vote (0.2+) above two foreign mismatches.
-    language_penalty: float = 0.12
-
-
 # Per-engine kill switches for web_search's tiered selection (TODO §D). An engine set to
 # False never enters a tier — the user opts weak engines in, they are not opted out by
 # health at runtime (that's the breaker's job, this is policy). Yandex defaults OFF: the
@@ -331,7 +321,6 @@ class SearchConfig:
     query_rewriter: QueryRewriterSection = field(default_factory=QueryRewriterSection)
     image_engines: ImageEnginesSection = field(default_factory=ImageEnginesSection)
     rich_cards: RichCardsSection = field(default_factory=RichCardsSection)
-    localization: LocalizationSection = field(default_factory=LocalizationSection)
     engines: EnginesSection = field(default_factory=EnginesSection)
     buffer_engine: BufferEngineSection = field(default_factory=BufferEngineSection)
 
@@ -436,7 +425,6 @@ def load_search_config(path: Path | None = None) -> SearchConfig:
     h = raw.get("hosted_api", {})
     p = raw.get("profile_import", {})
     w = raw.get("query_rewriter", {})
-    l = raw.get("localization", {})
     im = raw.get("image_engines", {})
     rc = raw.get("rich_cards", {})
     g = raw.get("engines", {})
@@ -566,10 +554,6 @@ def load_search_config(path: Path | None = None) -> SearchConfig:
             products=bool(rc.get("products", True)),
             products_limit=int(rc.get("products_limit", 6)),
             products_timeout_seconds=float(rc.get("products_timeout_seconds", 5.0)),
-        ),
-        localization=LocalizationSection(
-            enabled=bool(l.get("enabled", True)),
-            language_penalty=float(l.get("language_penalty", 0.12)),
         ),
         engines=EnginesSection(
             google=bool(g.get("google", True)),

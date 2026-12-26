@@ -27,6 +27,8 @@ from sandbox.config import (
     MAX_IMAGE_PREVIEW_BYTES,
     MAX_LS_ENTRIES,
     MAX_READ_BYTES,
+    USER_FILES_CONTAINER,
+    USER_FILES_HOST,
 )
 from sandbox.responses import SandboxToolError
 
@@ -138,6 +140,59 @@ def task_root() -> Path:
     return (workspace_root() / DEFAULT_TASK_DIR).resolve()
 
 
+# Return the root that backs the read-only user upload mount for the current runtime mode.
+def user_files_root() -> Path:
+    return Path(USER_FILES_CONTAINER) if IN_CONTAINER else Path(USER_FILES_HOST).resolve()
+
+
+# Return the path relative to the read-only user upload mount when raw_path addresses it, else None.
+def _user_files_relative_path(raw_path: str) -> str | None:
+    normalized = normalize_relative_path(raw_path)
+    prefix = USER_FILES_CONTAINER.strip("/")
+    if normalized == prefix:
+        return ""
+    if normalized.startswith(f"{prefix}/"):
+        return normalized[len(prefix) + 1:]
+    return None
+
+
+# Return the root used for model-facing path calculations for target: the task root or upload root.
+def _path_root_for(target: Path) -> Path:
+    root = task_root()
+    if is_within(target, root):
+        return root
+    user_root = user_files_root()
+    if is_within(target, user_root):
+        return user_root
+    return root
+
+
+# Return a model-facing path string for a file inside the task or read-only upload root.
+def _model_path_for(target: Path) -> str:
+    root = _path_root_for(target)
+    try:
+        relative = target.relative_to(root).as_posix()
+    except ValueError:
+        return target.as_posix()
+    if root == task_root():
+        return relative or "."
+    return f"{USER_FILES_CONTAINER}/{relative}".rstrip("/")
+
+
+# Return the depth of target below root, or 0 when target is not inside root.
+def _path_depth(target: Path, root: Path) -> int:
+    try:
+        return len(target.relative_to(root).parts)
+    except ValueError:
+        return 0
+
+
+# Reject mutations of the read-only user upload mount with a clear error.
+def _reject_read_only_user_files_path(path: str, kind: str = "path") -> None:
+    if _user_files_relative_path(path) is not None:
+        raise ValueError(f"{kind} is not allowed: uploaded files are mounted read-only.")
+
+
 # Path normalization
 
 # Normalize a workspace-relative path to POSIX form (forward slashes, no leading slash).
@@ -214,6 +269,8 @@ def validate_model_path(rel_path: str, kind: str = "path") -> None:
         legacy_upload = _legacy_upload_relative_path(raw)
         if legacy_upload is not None:
             return
+        if _user_files_relative_path(raw) is not None:
+            return
 
         # Always allow workspace-root aliases (e.g. /workspace/_sandbox/...).
         for alias in model_root_aliases():
@@ -246,6 +303,8 @@ def resolve_model_path(path: str, cwd: str = ".") -> str:
         legacy_upload = _legacy_upload_relative_path(raw)
         if legacy_upload is not None:
             return legacy_upload
+        if _user_files_relative_path(raw) is not None:
+            return raw
 
         for alias in model_root_aliases():
             container_task_root = f"{CONTAINER_WORKSPACE.rstrip('/')}/{alias}"
@@ -306,6 +365,15 @@ def get_secure_task_path(rel_path: str, kind: str = "path") -> Path:
     if IN_CONTAINER and raw.startswith("/"):
         return Path(posixpath.normpath(raw))
 
+    # Outside the container, map the read-only upload prefix to its host folder.
+    user_files_relative = _user_files_relative_path(raw)
+    if user_files_relative is not None:
+        host_root = Path(USER_FILES_HOST).resolve()
+        target = (host_root / user_files_relative).resolve()
+        if host_root != target and host_root not in target.parents:
+            raise ValueError(f"Access denied: {rel_path} is outside sandbox workspace.")
+        return target
+
     normalized = normalize_model_relative_path(rel_path)
 
     if normalized == ".":
@@ -334,7 +402,7 @@ def _reject_symlink_escape(path: Path, original: str) -> None:
         return
 
     resolved = path.resolve()
-    if not resolved.is_relative_to(task_root()):
+    if not (resolved.is_relative_to(task_root()) or resolved.is_relative_to(user_files_root())):
         raise ValueError(
             f"Access denied: {original!r} is a symlink pointing outside the sandbox workspace."
         )
@@ -347,6 +415,8 @@ def _is_workspace_absolute_path(path: str) -> bool:
         return False
     legacy_upload = _legacy_upload_relative_path(raw)
     if legacy_upload is not None:
+        return True
+    if _user_files_relative_path(raw) is not None:
         return True
     for alias in model_root_aliases():
         container_task_root = f"{CONTAINER_WORKSPACE.rstrip('/')}/{alias}"
@@ -656,7 +726,8 @@ def ls(
     truncated = False
     warnings: list[str] = []
 
-    base_depth = len(target.relative_to(task_root()).parts)
+    path_root = _path_root_for(target)
+    base_depth = _path_depth(target, path_root)
 
     # Depth-limited recursive walk with entry cap.
     def _walk(current: Path) -> None:
@@ -676,7 +747,7 @@ def ls(
             if _should_skip_entry(child.name, include_hidden):
                 continue
 
-            child_depth = len(child.relative_to(task_root()).parts) - base_depth
+            child_depth = _path_depth(child, path_root) - base_depth
             if child_depth > depth:
                 continue
 
@@ -684,7 +755,7 @@ def ls(
             is_symlink = child.is_symlink()
             is_dir = child.is_dir() and not is_symlink
             entry: dict[str, Any] = {
-                "path": child.relative_to(task_root()).as_posix(),
+                "path": _model_path_for(child),
                 "name": child.name,
                 "type": "symlink" if is_symlink else ("directory" if is_dir else "file"),
                 "depth": child_depth,
@@ -711,7 +782,7 @@ def ls(
     _walk(target)
     return {
         "result": {
-            "path": normalize_model_relative_path(path),
+            "path": _model_path_for(target),
             "depth": depth,
             "entries": entries,
         },
@@ -878,6 +949,7 @@ def read_image(
 # Write a UTF-8 text file inside the task workspace, creating missing parent directories; the content
 # is written as given (no newline translation).
 def write(path: str, content: str) -> dict[str, Any]:
+    _reject_read_only_user_files_path(path, "write")
     target = get_secure_task_path(path)
 
     # Note: _reject_symlink_escape is intentionally not called here.
@@ -927,6 +999,7 @@ def write(path: str, content: str) -> dict[str, Any]:
 # count, rep replacements made, all replace_all flag, cx/cxr/cxt compact context with its line range
 # and truncation flag, ud unified diff.
 def edit(path: str, old_str: str, new_str: str, replace_all: bool = False) -> dict[str, Any]:
+    _reject_read_only_user_files_path(path, "edit")
     target = get_secure_task_path(path)
     _reject_symlink_escape(target, path)
     if not target.is_file():
@@ -1187,6 +1260,7 @@ def edit_lines(
     anchor: str | None = None,
     context_lines: int = 2,
 ) -> dict[str, Any]:
+    _reject_read_only_user_files_path(path, "edit")
     target = get_secure_task_path(path)
     _reject_symlink_escape(target, path)
     if not target.is_file():
@@ -1331,12 +1405,13 @@ def find(
     warnings: list[str] = []
     truncated = False
 
-    base_depth = len(target.relative_to(task_root()).parts)
+    path_root = _path_root_for(target)
+    base_depth = _path_depth(target, path_root)
 
     # Walk the tree top-down; pruning dirnames in place controls which subdirectories os.walk visits.
     for root, dirnames, filenames in os.walk(target):
         root_path = Path(root)
-        current_depth = len(root_path.relative_to(task_root()).parts) - base_depth
+        current_depth = _path_depth(root_path, path_root) - base_depth
         dirnames[:] = [
             name
             for name in sorted(dirnames)
@@ -1355,10 +1430,10 @@ def find(
                 child = root_path / dirname
                 matches.append(
                     {
-                        "path": child.relative_to(task_root()).as_posix(),
+                        "path": _model_path_for(child),
                         "name": dirname,
                         "type": "directory",
-                        "depth": len(child.relative_to(task_root()).parts) - base_depth,
+                        "depth": _path_depth(child, path_root) - base_depth,
                     }
                 )
                 if len(matches) >= max_results:
@@ -1366,7 +1441,7 @@ def find(
                     warnings.append(f"Result limit reached at {max_results} items.")
                     return {
                         "result": {
-                            "path": normalize_model_relative_path(path),
+                            "path": _model_path_for(target),
                             "matches": matches,
                         },
                         "warnings": warnings,
@@ -1383,10 +1458,10 @@ def find(
                 child = root_path / filename
                 matches.append(
                     {
-                        "path": child.relative_to(task_root()).as_posix(),
+                        "path": _model_path_for(child),
                         "name": filename,
                         "type": "file",
-                        "depth": len(child.relative_to(task_root()).parts) - base_depth,
+                        "depth": _path_depth(child, path_root) - base_depth,
                     }
                 )
                 if len(matches) >= max_results:
@@ -1394,7 +1469,7 @@ def find(
                     warnings.append(f"Result limit reached at {max_results} items.")
                     return {
                         "result": {
-                            "path": normalize_model_relative_path(path),
+                            "path": _model_path_for(target),
                             "matches": matches,
                         },
                         "warnings": warnings,
@@ -1403,7 +1478,7 @@ def find(
 
     return {
         "result": {
-            "path": normalize_model_relative_path(path),
+            "path": _model_path_for(target),
             "matches": matches,
         },
         "warnings": warnings,
@@ -1444,9 +1519,10 @@ def grep(
     truncated = False
 
     # Single file: grep directly; directory: collect candidates then scan each file.
+    path_root = _path_root_for(target)
     if target.is_file():
-        _reject_symlink_escape(target, path)
-        _reject_oversized_read(target, path)
+        _reject_symlink_escape(target, _model_path_for(target))
+        _reject_oversized_read(target, _model_path_for(target))
         candidates = [target]
     else:
         candidates = []
@@ -1460,16 +1536,20 @@ def grep(
                 if _should_skip_entry(filename, include_hidden=False):
                     continue
                 file_path = Path(root) / filename
-                rel_path = file_path.relative_to(task_root()).as_posix()
+                try:
+                    rel_path = file_path.relative_to(path_root).as_posix()
+                except ValueError:
+                    rel_path = file_path.as_posix()
                 if glob and not fnmatch.fnmatch(rel_path, glob):
                     continue
                 candidates.append(file_path)
 
     # Scan every candidate line by line; unsafe symlinks abort, oversized and binary files are skipped.
     for candidate in candidates:
-        _reject_symlink_escape(candidate, candidate.relative_to(task_root()).as_posix())
+        candidate_path = _model_path_for(candidate)
+        _reject_symlink_escape(candidate, candidate_path)
         try:
-            _reject_oversized_read(candidate, candidate.relative_to(task_root()).as_posix())
+            _reject_oversized_read(candidate, candidate_path)
         except SandboxToolError as exc:
             if exc.error_type != "file_too_large":
                 raise
@@ -1491,7 +1571,7 @@ def grep(
             after_end = min(len(lines), index + context_after)
             matches.append(
                 {
-                    "path": candidate.relative_to(task_root()).as_posix(),
+                    "path": candidate_path,
                     "line_number": index,
                     "line": line,
                     "before": lines[before_start - 1 : index - 1],
@@ -1505,7 +1585,7 @@ def grep(
                 warnings.append(f"Result limit reached at {max_results} items.")
                 return {
                     "result": {
-                        "path": normalize_model_relative_path(path),
+                        "path": _model_path_for(target),
                         "pattern": pattern,
                         "matches": matches,
                     },
@@ -1515,7 +1595,7 @@ def grep(
 
     return {
         "result": {
-            "path": normalize_model_relative_path(path),
+            "path": _model_path_for(target),
             "pattern": pattern,
             "matches": matches,
         },
@@ -1529,6 +1609,7 @@ def grep(
 # Create a directory inside the task workspace; an existing directory is not an error, an existing
 # non-directory is.
 def mkdir(path: str, parents: bool = True) -> dict[str, Any]:
+    _reject_read_only_user_files_path(path, "mkdir")
     target = get_secure_task_path(path)
     existed = target.exists()
     if existed and not target.is_dir():
@@ -1554,6 +1635,8 @@ def mkdir(path: str, parents: bool = True) -> dict[str, Any]:
 # first when overwrite is set, otherwise it is an error.
 def move(src: str, dst: str, overwrite: bool = False) -> dict[str, Any]:
     # Resolve both paths and require an existing source.
+    _reject_read_only_user_files_path(src, "move")
+    _reject_read_only_user_files_path(dst, "move")
     source = get_secure_task_path(src, kind="src")
     destination = get_secure_task_path(dst, kind="dst")
     if not source.exists():
@@ -1587,6 +1670,7 @@ def move(src: str, dst: str, overwrite: bool = False) -> dict[str, Any]:
 
 # Delete a file or directory inside the task workspace; directories need recursive=True.
 def delete(path: str, recursive: bool = False) -> dict[str, Any]:
+    _reject_read_only_user_files_path(path, "delete")
     target = get_secure_task_path(path)
     if not target.exists():
         raise FileNotFoundError(f"Path not found: {normalize_model_relative_path(path)}")

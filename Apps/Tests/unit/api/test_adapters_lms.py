@@ -103,6 +103,49 @@ class LmsAdapterTests(SimpleTestCase):
         self.assertEqual(payload["context_length"], 262144)
         client.assert_not_called()
 
+    # Verify that catalog reasoning with on/off options is reported as a toggle without invented effort
+    # levels, and that LM Studio publishes no generated-token ceiling.
+    @patch("API.lms._get_client")
+    @patch("API.lms._get_local_gpu_devices", return_value=[])
+    @patch("API.lms._get_disk_model_operation_defaults", return_value={})
+    @patch("API.lms._get_model_index_record", return_value={})
+    @patch("API.lms._get_catalog_model_info")
+    def test_catalog_reasoning_toggle_and_absent_output_limit(self, catalog, _index, _defaults, _gpu, client):
+        catalog.return_value = {
+            "key": "toggle-model", "loaded_instances": [], "max_context_length": 131072,
+            "capabilities": {"reasoning": {"allowed_options": ["off", "on"], "default": "on"}},
+        }
+
+        payload = get_lms_model_settings("toggle-model")
+
+        self.assertTrue(payload["supports_thinking"])
+        self.assertTrue(payload["supports_think_toggle"])
+        self.assertFalse(payload["supports_think_level"])
+        self.assertEqual(payload["think_level_options"], [])
+        self.assertIsNone(payload["output_token_limit"])
+        self.assertNotIn("output_token_limit", payload["runtime_limits"])
+        self.assertTrue(payload["metadata_complete"])
+        client.assert_not_called()
+
+    # Verify that reasoning levels published by the catalog are used when the model declares no custom fields.
+    @patch("API.lms._get_client")
+    @patch("API.lms._get_local_gpu_devices", return_value=[])
+    @patch("API.lms._get_disk_model_operation_defaults", return_value={})
+    @patch("API.lms._get_model_index_record", return_value={})
+    @patch("API.lms._get_catalog_model_info")
+    def test_catalog_reasoning_levels_replace_generic_options(self, catalog, _index, _defaults, _gpu, client):
+        catalog.return_value = {
+            "key": "level-model", "loaded_instances": [], "max_context_length": 65536,
+            "capabilities": {"reasoning": {"allowed_options": ["low", "medium", "high"], "default": "medium"}},
+        }
+
+        payload = get_lms_model_settings("level-model")
+
+        self.assertTrue(payload["supports_thinking"])
+        self.assertTrue(payload["supports_think_level"])
+        self.assertEqual(payload["think_level_options"], ["low", "medium", "high"])
+        client.assert_not_called()
+
     # Verify that the catalog lookup matches an llm model by its loaded instance id, its key or a variant name,
     # returns an empty result for a short name that is ambiguous between two keys and queries the REST models
     # endpoint.

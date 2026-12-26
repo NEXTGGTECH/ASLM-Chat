@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import ipaddress
 import json
 import logging
 import mimetypes
 import os
 import re
-import socket
 import subprocess
 import sys
 import threading
@@ -120,6 +118,7 @@ from Apps.Data.google_genai_presets import (
 from Apps.Data.models import (
     Chat,
     ChatBranch,
+    ChatComposerPreferences,
     ChatGeneration,
     GoogleGenAiPreset,
     LmsPreset,
@@ -143,10 +142,17 @@ from Services.upload_storage import (
 )
 from Settings import mcp_json, settings
 from Settings import skills as skills_config
+from Settings.proxy_policy import is_public_host
 from Tools.deep_research import control as deep_research_control
 from Tools.deep_research import export as research_export
 from Tools.deep_research import service as deep_research_service
-from Tools.generative_ui import SERVER_ID as WIDGET_SERVER_ID, WIDGET_INSTRUCTIONS, widget_text
+from Tools.generative_ui.server import (
+    SERVER_ID as WIDGET_SERVER_ID,
+    WIDGET_INSTRUCTIONS,
+    WidgetTurn,
+    latest_widget_entries,
+    widget_payload,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -183,18 +189,19 @@ def _save_url_read_result_to_user_files(url: str, content: str) -> None:
         return
     try:
         from Services.upload_storage import (
-            USER_FILE_MANIFEST_ROOT,
+            SANDBOX_MODEL_PREFIX,
+            USER_UPLOAD_ROOT,
+            _manifest_storage_path,
             _safe_scope,
             _write_manifest,
             build_uploaded_file_manifest,
         )
-        from pathlib import Path as _PPath
         import json as _json
 
         # Store the page under a per-URL scope directory with a unique, filesystem-safe file name.
         safe_hash = _re.sub(r"[^a-fA-F0-9]+", "", _hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]) or "url"
         scope = _safe_scope(safe_hash)
-        target_dir = USER_FILE_MANIFEST_ROOT / scope
+        target_dir = USER_UPLOAD_ROOT / scope
         target_dir.mkdir(parents=True, exist_ok=True)
 
         file_id = _uuid.uuid4().hex
@@ -209,20 +216,17 @@ def _save_url_read_result_to_user_files(url: str, content: str) -> None:
             file_bytes,
             name=safe_name,
             mime="text/markdown",
-            sandbox_path=f"/workspace/_sandbox/User/{scope}/{stored_name}",
+            sandbox_path=f"{SANDBOX_MODEL_PREFIX}/{scope}/{stored_name}",
             model_supports_vision=False,
             file_id=file_id,
             tool_server_id="web_search",
         )
         _write_manifest(manifest)
 
-        # Augment the manifest with URL source info (written next to the .manifest.json).
+        # Augment the manifest with URL source info in the private manifest folder.
         try:
-            mpath = file_path.with_name(file_path.name + ".manifest.json")
-            if mpath.exists():
-                data = _json.loads(mpath.read_text(encoding="utf-8"))
-            else:
-                data = {}
+            mpath = _manifest_storage_path(manifest)
+            data = _json.loads(mpath.read_text(encoding="utf-8")) if mpath.exists() else manifest.to_dict()
             data.update({
                 "source_url": url,
                 "source_kind": "url_attachment_read_page",
@@ -268,32 +272,6 @@ def _normalize_favicon_domain(value: str) -> str:
     return host
 
 
-# Return whether the host resolves to a public address. Any private, loopback, link-local, multicast,
-# reserved or unspecified result (or a resolution failure) makes it unsafe, which guards against SSRF.
-def _is_public_favicon_host(host: str) -> bool:
-    try:
-        addresses = socket.getaddrinfo(host, None)
-    except OSError:
-        return False
-
-    for address in addresses:
-        try:
-            ip = ipaddress.ip_address(address[4][0])
-        except ValueError:
-            return False
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        ):
-            return False
-
-    return bool(addresses)
-
-
 # Return whether one favicon URL is safe to fetch.
 def _favicon_url_is_safe(url: str) -> bool:
     try:
@@ -302,7 +280,7 @@ def _favicon_url_is_safe(url: str) -> bool:
         return False
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         return False
-    return _is_public_favicon_host(parsed.hostname)
+    return is_public_host(parsed.hostname, scheme=parsed.scheme)
 
 
 # Infer the favicon MIME type from the response header, falling back to the magic bytes of the content.
@@ -497,7 +475,7 @@ def _collect_favicon_candidates(session: Any, base_url: str) -> list[dict[str, s
 def _resolve_favicon_content(domain: str) -> tuple[str, bytes] | None:
     if requests is None:
         return None
-    if not domain or not _is_public_favicon_host(domain):
+    if not domain or not is_public_host(domain):
         return None
 
     # One session with browser-like headers is shared by all requests of this lookup.
@@ -630,13 +608,13 @@ FAVICON_ROOT_FALLBACKS = (
 # Build the template context shared by the chat pages: engine, supported engines, chats,
 # cache version and the host theme and locale values.
 def _build_base_context() -> dict[str, Any]:
-    runtime_settings = settings.get_runtime_engine_settings()
-    engine = _get_active_engine(runtime_settings.get("llm-engine"))
+    runtime_settings = _build_runtime_settings_payload()
     base = {
-        "llm_engine": engine,
+        "llm_engine": runtime_settings["llm-engine"],
         "models": [],
-        "engine_options": settings.get_supported_engines(),
+        "engine_options": runtime_settings["engine_options"],
         "runtime_settings": runtime_settings,
+        "chat_composer_preferences": _chat_composer_preferences_payload(),
         "chats": Chat.objects.all(),
         "static_cache_version": STATIC_CACHE_VERSION,
     }
@@ -698,9 +676,52 @@ def _store_message_attachments(message_record: Message, attachments: list[dict[s
         )
 
 
+# Last page memory
+
+# Path of the last page shown in the WebView during this server process, guarded by a lock.
+_last_page_lock = threading.RLock()
+_last_page_path = ""
+
+
+# Normalize a supported UI page path ("/" or "/chat/<uuid>/") and return it, or None for other paths.
+def _normalize_last_page_path(value: Any) -> str | None:
+    path = str(value or "").strip()
+    if path == "/":
+        return "/"
+
+    match = re.fullmatch(r"/chat/([^/]+)/", path)
+    if not match:
+        return None
+
+    try:
+        chat_id = uuid.UUID(match.group(1))
+    except ValueError:
+        return None
+    return f"/chat/{chat_id}/"
+
+
+# Return the page path remembered for this server process.
+def _get_last_page_path() -> str:
+    with _last_page_lock:
+        return _last_page_path
+
+
+# Store the page path shown in the WebView for this server process.
+def _set_last_page_path(path: str) -> None:
+    global _last_page_path
+    with _last_page_lock:
+        _last_page_path = path
+
+
+# Return the chat id encoded in a remembered chat page path, or an empty string for other values.
+def _last_page_chat_id(path: str) -> str:
+    match = re.fullmatch(r"/chat/([^/]+)/", path)
+    return match.group(1) if match else ""
+
+
 # Chat page views
 
-# Render the main chat page.
+# Render the main chat page, preloading the chat remembered for this server process.
 class MainView(TemplateView):
     template_name = "main/main.html"
 
@@ -708,7 +729,30 @@ class MainView(TemplateView):
     def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
         context = super().get_context_data(**kwargs)
         context.update(_build_base_context())
+
+        # Only chat pages are stored, so the remembered path identifies the chat to reopen.
+        chat_id = _last_page_chat_id(_get_last_page_path())
+        if chat_id:
+            context["preload_chat_id"] = chat_id
         return context
+
+
+# Remember the page path shown by the WebView for this server process.
+def last_page_api(request):
+    if request.method != "POST":
+        return JsonResponse({"error": "Invalid request method"}, status=405)
+
+    try:
+        data = _read_json_request_body(request)
+    except ValueError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+
+    path = _normalize_last_page_path(data.get("path"))
+    if path is None:
+        return JsonResponse({"error": "Unsupported page path"}, status=400)
+
+    _set_last_page_path(path)
+    return JsonResponse({"ok": True})
 
 
 # Chat session APIs
@@ -727,6 +771,7 @@ def upload_files_api(request):
     # (a form list, or a JSON array in a single field).
     scope = request.POST.get("chat_id") or request.POST.get("scope") or "pending"
     model_supports_vision = str(request.POST.get("supports_vision", "")).lower() in {"1", "true", "yes"}
+    pasted = str(request.POST.get("pasted", "")).lower() in {"1", "true", "yes"}
     tool_server_ids = request.POST.getlist("tool_server_ids")
     if not tool_server_ids:
         raw_tool_server_ids = str(request.POST.get("tool_server_ids") or "").strip()
@@ -747,6 +792,7 @@ def upload_files_api(request):
                 scope=scope,
                 model_supports_vision=model_supports_vision,
                 tool_server_ids=tool_server_ids,
+                pasted=pasted,
             )
             public_files.append(public_payload)
         except Exception as exc:
@@ -936,8 +982,10 @@ def _stream_deep_research_response(
     yield f"\n{ready_text}"
 
 
-# Accept a UI submission or serve the original plain-text chat stream.
+# Read saved composer defaults, accept a UI submission, or serve the original plain-text stream.
 def chat_api(request):
+    if request.method == "GET":
+        return JsonResponse(_chat_composer_preferences_payload())
     if request.method != "POST":
         return JsonResponse({"error": "Invalid request method"}, status=405)
 
@@ -993,6 +1041,9 @@ def _submit_chat_generation(data: dict[str, Any], engine: str, *, regenerate_cha
         if existing is not None:
             if chat_id and chat_id != str(existing.user_message.chat_id):
                 return JsonResponse({"error": "Request belongs to another chat"}, status=409)
+            transaction.on_commit(
+                lambda: _set_last_page_path(f"/chat/{existing.user_message.chat_id}/")
+            )
             return JsonResponse(_generation_ack(existing), status=202)
 
         if not regenerate and not message and not attachments and not upload_ids:
@@ -1029,6 +1080,14 @@ def _submit_chat_generation(data: dict[str, Any], engine: str, *, regenerate_cha
         record = ChatGeneration.objects.create(
             id=generation_id, user_message=user_message, assistant_message=assistant,
         )
+
+        # Record the submitted selection with the accepted turn, including an explicit empty selection.
+        if "active_tool_server_ids" in data:
+            selection = _normalize_tool_selection(data["active_tool_server_ids"])
+            ChatComposerPreferences.objects.update_or_create(pk=1, defaults={"last_used_tool_server_ids": selection})
+            if not chat_id:
+                chat.active_tool_slug = json.dumps(selection, ensure_ascii=False)
+                chat.save(update_fields=["active_tool_slug"])
         Chat.objects.filter(pk=chat.pk).update(updated_at=timezone.now())
 
         # Full inline attachment payloads already live on the message rows.
@@ -1040,6 +1099,7 @@ def _submit_chat_generation(data: dict[str, Any], engine: str, *, regenerate_cha
             return _prepare_chat_response(options, engine, job=job, regenerate=regenerate)
 
         transaction.on_commit(lambda: chat_generation.enqueue(record, engine, run))
+        transaction.on_commit(lambda: _set_last_page_path(f"/chat/{chat.pk}/"))
         return JsonResponse(_generation_ack(record), status=202)
 
 
@@ -1119,9 +1179,14 @@ def _stream_accepted_response(job: chat_generation.ChatJob, generate_kwargs, str
     if stream_args["system_prompt"]:
         messages.append({"role": "system", "content": stream_args["system_prompt"]})
     messages.append({"role": "system", "content": job.compression["content"]})
-    messages.append(generate_kwargs["messages"][-1])
     stream_args["compression_event"] = job.compression
-    stream_args["preserved_widgets"] = [entry for entry in (job.result[1] if job.result else []) if widget_text(entry)]
+    widgets = latest_widget_entries(job.result[1] if job.result else [])
+    stream_args["preserved_widgets"] = widgets
+    if widgets:
+        available = [widget_payload(entry) for entry in widgets]
+        labels = [f"{widget['title']} (ID {widget['id']})" for widget in available]
+        messages.append({"role": "system", "content": "Widgets already created in this reply: " + ", ".join(labels)})
+    messages.append(generate_kwargs["messages"][-1])
     generate_kwargs["messages"] = messages
     job.replace_draft()
     yield from _stream_chat_response(job.engine, generate_kwargs, generation_id, **stream_args, job=job)
@@ -1261,12 +1326,12 @@ def _prepare_chat_response(
         _command_directives_for_mode(command_plan, instant_mode=instant_mode),
     )
 
-    # Remember the selected tool servers on the chat so the UI restores them when it is reopened.
-    import json as _json
-    active_slug = _json.dumps([s["id"] for s in selected_tool_servers], ensure_ascii=False)
-    if chat.active_tool_slug != active_slug:
-        chat.active_tool_slug = active_slug
-        chat.save(update_fields=["active_tool_slug", "updated_at"])
+    # Older callers restore the last used tools. The composer saves its own choices independently.
+    if "active_tool_server_ids" not in data:
+        active_slug = json.dumps([s["id"] for s in selected_tool_servers], ensure_ascii=False)
+        if chat.active_tool_slug != active_slug:
+            chat.active_tool_slug = active_slug
+            chat.save(update_fields=["active_tool_slug", "updated_at"])
 
     # Use the rows committed by the submission, or create them for the plain-text endpoint.
     user_message_record = record.user_message if record is not None else Message.objects.create(
@@ -1500,8 +1565,8 @@ def _prepare_chat_response(
     generation_tools = selected_tool_servers
     if model_info_payload.get("supports_tool_calling") and not external_tool_context.get("allowed_tool_aliases"):
         generation_tools = [{"id": WIDGET_SERVER_ID}, *selected_tool_servers]
-        # Keep the widget quota for this turn if context compression restarts the adapter loop.
-        external_tool_context["widget_quota_counters"] = {}
+        # Keep widget revisions and quotas if context compression restarts the adapter loop.
+        external_tool_context["widget_turn"] = WidgetTurn()
         system_prompt = f"{system_prompt}\n\n{WIDGET_INSTRUCTIONS}".strip()
 
     # Rebuild the message history expected by the selected backend.
@@ -1530,6 +1595,7 @@ def _prepare_chat_response(
         generation_tools,
         think_param_name=str(model_info_payload.get("think_param_name", "think") or "think"),
         think_level_param_name=str(model_info_payload.get("think_level_param_name", "think_level") or "think_level"),
+        think_request_style=str(model_info_payload.get("think_request_style", "") or ""),
         sync_operation_defaults=_build_lms_sync_operation_defaults(
             engine,
             model_info_payload,
@@ -1573,22 +1639,31 @@ def _resolve_shared_file_path(raw_path: str) -> Path:
     if not cleaned or "\x00" in cleaned:
         raise ValueError("Missing shared file path.")
 
+    from Services import upload_storage
+
     _, workspace, mount = get_sandbox_target()
     legacy_root = (settings.BASE_DIR / "Tools" / "mcp-sandbox" / "_sandbox").resolve()
-    roots = tuple(dict.fromkeys((workspace, legacy_root)))
+    upload_root = upload_storage.USER_UPLOAD_ROOT.resolve()
+    upload_prefix = upload_storage.SANDBOX_MODEL_PREFIX
+    roots = tuple(dict.fromkeys((workspace, legacy_root, upload_root)))
     raw = Path(cleaned)
     candidates = [raw] if raw.is_absolute() else []
 
-    # Translate container paths from both workspace layouts, including a mount at /workspace itself.
+    # Translate container paths from the workspace layouts and the read-only upload mount.
     relative = cleaned if not raw.anchor and not cleaned.startswith("/") else ""
     relative_roots = roots
-    for prefix in sorted({mount, "/workspace/_sandbox", "/home/sandbox", "/mnt/data"}, key=len, reverse=True):
+    container_prefixes = {
+        mount, "/workspace/_sandbox", "/home/sandbox", "/mnt/data", upload_prefix,
+    }
+    for prefix in sorted(container_prefixes, key=len, reverse=True):
         if cleaned.startswith(f"{prefix}/"):
             relative = cleaned[len(prefix) + 1:]
             if prefix == mount:
                 relative_roots = (workspace,)
             elif prefix == "/workspace/_sandbox":
                 relative_roots = (legacy_root,)
+            elif prefix == upload_prefix:
+                relative_roots = (upload_root,)
             break
 
     if relative:
@@ -2361,12 +2436,12 @@ def regenerate_chat_api(request, chat_id):
         )
         sandbox_enabled = _selected_tools_include_sandbox(selected_tool_servers)
 
-        # Remember the selected tool servers on the chat so the UI restores them when it is reopened.
-        import json as _json
-        active_slug = _json.dumps([s["id"] for s in selected_tool_servers], ensure_ascii=False)
-        if chat.active_tool_slug != active_slug:
-            chat.active_tool_slug = active_slug
-            chat.save(update_fields=["active_tool_slug", "updated_at"])
+        # Keep the older endpoint's behavior for clients that do not manage composer preferences.
+        if "active_tool_server_ids" not in data:
+            active_slug = json.dumps([s["id"] for s in selected_tool_servers], ensure_ascii=False)
+            if chat.active_tool_slug != active_slug:
+                chat.active_tool_slug = active_slug
+                chat.save(update_fields=["active_tool_slug", "updated_at"])
 
         # Prepare the generation options, the system prompt (no skills baseline on a regeneration) and
         # the rebuilt message history.
@@ -2403,6 +2478,7 @@ def regenerate_chat_api(request, chat_id):
             selected_tool_servers,
             think_param_name=str(model_info_payload.get("think_param_name", "think") or "think"),
             think_level_param_name=str(model_info_payload.get("think_level_param_name", "think_level") or "think_level"),
+            think_request_style=str(model_info_payload.get("think_request_style", "") or ""),
             sync_operation_defaults=_build_lms_sync_operation_defaults(
                 engine,
                 model_info_payload,
@@ -2514,8 +2590,38 @@ def export_chat_api(request, chat_id):
         return JsonResponse({"error": str(exc)}, status=500)
 
 
-# Load persisted messages for a chat thread.
+# Read the last submitted selection to initialize new chat drafts.
+def _chat_composer_preferences_payload() -> dict[str, list[str]]:
+    selection = ChatComposerPreferences.objects.filter(pk=1).values_list("last_used_tool_server_ids", flat=True).first()
+    return {"last_used_tool_server_ids": selection or []}
+
+
+# Normalize composer preferences independently of the current model or running MCP servers.
+def _normalize_tool_selection(ids: Any) -> list[str]:
+    if not isinstance(ids, list) or any(not isinstance(tool_id, str) for tool_id in ids):
+        raise ValueError("active_tool_server_ids must be an array of strings")
+    normalized = (tool_id.strip() for tool_id in ids)
+    return list(dict.fromkeys(
+        tool_id for tool_id in normalized if tool_id and tool_id.casefold() != "deep_research"
+    ))
+
+
+# Save the chat's composer preferences without modifying its messages or history order.
+def _update_chat_tool_selection(request, chat_id):
+    try:
+        data = _read_json_request_body(request)
+        selection = _normalize_tool_selection(data.get("active_tool_server_ids"))
+    except ValueError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+    if not Chat.objects.filter(pk=chat_id).update(active_tool_slug=json.dumps(selection, ensure_ascii=False)):
+        return JsonResponse({"error": "Chat not found"}, status=404)
+    return JsonResponse({"active_tool_server_ids": selection})
+
+
+# Load persisted messages for a chat thread or update its composer preferences.
 def load_chat_api(request, chat_id):
+    if request.method == "PATCH":
+        return _update_chat_tool_selection(request, chat_id)
     if request.method != "GET":
         return JsonResponse({"error": "Invalid request method"}, status=405)
 
@@ -3387,8 +3493,7 @@ def delete_google_genai_preset_api(request):
 
 # Runtime settings API
 
-# Read or update runtime settings. A GET returns the runtime settings payload; a POST saves the allowed
-# keys, applies the engine transition and returns the refreshed payload.
+# Read or update the allowed runtime settings and return the resulting payload.
 def runtime_settings_api(request):
     if request.method == "GET":
         return JsonResponse(_build_runtime_settings_payload())
@@ -3410,10 +3515,6 @@ def runtime_settings_api(request):
         "google_genai_url",
         "google_genai_api_key",
     }
-
-    # The engine change (if any) is applied after saving, so remember the engine before the update.
-    previous_engine = settings.get_llm_engine()
-    next_engine = previous_engine
 
     # Return whether the payload looks like a masked placeholder, not a real key.
     def _is_masked_api_key(value: str) -> bool:
@@ -3444,7 +3545,6 @@ def runtime_settings_api(request):
 
         if raw_key == "llm-engine":
             value = settings.resolve_enabled_engine(raw_value)
-            next_engine = value
         else:
             value = str(raw_value or "").strip()
             if raw_key in {"openai_api_key", "google_genai_api_key"} and _is_masked_api_key(value):
@@ -3453,9 +3553,9 @@ def runtime_settings_api(request):
 
         settings.set(raw_key, value)
 
-    # Apply runtime transitions after the new settings are saved.
-    llm_api.handle_engine_transition(previous_engine, next_engine)
-    _clear_model_metadata_caches()
+    # Keep model metadata warm when only the active engine changes.
+    if (allowed_keys - {"llm-engine"}).intersection(data):
+        _clear_model_metadata_caches()
 
     return JsonResponse(_build_runtime_settings_payload())
 

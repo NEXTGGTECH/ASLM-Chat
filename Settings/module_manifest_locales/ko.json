@@ -16,44 +16,6 @@
             }
         ]
     },
-    "settingCategories": [
-        {
-            "id": "engines",
-            "name": "엔진"
-        },
-        {
-            "id": "browser-agent",
-            "name": "브라우저 에이전트"
-        },
-        {
-            "id": "sandbox",
-            "name": "샌드박스"
-        },
-        {
-            "id": "web-search",
-            "name": "WebSearch"
-        },
-        {
-            "id": "web-search-engines",
-            "name": "WebSearch 엔진"
-        },
-        {
-            "id": "web-search-api",
-            "name": "WebSearch API"
-        },
-        {
-            "id": "web-search-search",
-            "name": "WebSearch 검색"
-        },
-        {
-            "id": "web-search-extraction",
-            "name": "WebSearch 콘텐츠 추출"
-        },
-        {
-            "id": "web-search-cache",
-            "name": "WebSearch 캐시"
-        }
-    ],
     "settings": {
         "generate-chat-titles": {
             "name": "채팅 제목 생성"

@@ -430,13 +430,13 @@ class SandboxV2ContractsTests(unittest.TestCase):
         self.assertIn("3-4 words maximum", description_schema["description"])
         self.assertIn("3-4 words maximum", bash_tool["description"])
 
-    # Verify that the bash tool registered with FastMCP keeps the required description argument with the
-    # "3-4 words maximum" guidance and its length limits (1 to 80 characters).
-    def test_fastmcp_bash_schema_preserves_description_guidance(self) -> None:
-        from mcp.server.fastmcp import FastMCP
+    # Verify that the bash tool registered with MCPServer keeps the required description argument with
+    # the "3-4 words maximum" guidance and its length limits (1 to 80 characters).
+    def test_mcpserver_bash_schema_preserves_description_guidance(self) -> None:
+        from mcp.server.mcpserver import MCPServer
         from sandbox.tools import register_tools
 
-        mcp = FastMCP("schema-test")
+        mcp = MCPServer("schema-test")
         register_tools(mcp)
         bash_tool = mcp._tool_manager.get_tool("bash")
         description_schema = bash_tool.parameters["properties"]["description"]

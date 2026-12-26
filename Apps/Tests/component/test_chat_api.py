@@ -464,6 +464,7 @@ class ChatApiTests(ToolRegistryTestMixin, TestCase):
         self.assertEqual(kwargs["draft_text"], "Live reasoning buffer.")
         self.assertEqual(kwargs["exclude_message_ids"], {assistant_message.id})
         self.assertFalse(kwargs["summarize_with_model_enabled"])
+        self.assertFalse(kwargs["allow_native_token_count"])
         compression_message = (
             Message.objects
             .filter(role="assistant", llm_transcript__0__alias="context_compression_summary")
@@ -558,7 +559,7 @@ class ChatApiTests(ToolRegistryTestMixin, TestCase):
         chat = Chat.objects.create(title="Chat")
         Message.objects.create(chat=chat, role="user", content="Older user context")
         Message.objects.create(chat=chat, role="assistant", content="Older assistant context")
-        current_user = Message.objects.create(chat=chat, role="user", content="x" * 9800)
+        current_user = Message.objects.create(chat=chat, role="user", content="x" * 12000)
 
         # Act: build the history for a small 4096-token context window.
         llm_messages, compression_event = _build_chat_history(
@@ -576,8 +577,8 @@ class ChatApiTests(ToolRegistryTestMixin, TestCase):
         self.assertIsNotNone(compression_event)
         self.assertEqual(compression_event["arguments"]["context_window_tokens"], 4096)
         self.assertGreaterEqual(
-            compression_event["arguments"]["used_history_chars"],
-            int(compression_event["arguments"]["history_budget_chars"] * 0.8),
+            compression_event["arguments"]["used_history_tokens"],
+            int(compression_event["arguments"]["history_budget_tokens"] * 0.8),
         )
         self.assertEqual(llm_messages[0]["role"], "system")
         self.assertIn("Compressed prior history", llm_messages[1]["content"])

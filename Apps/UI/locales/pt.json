@@ -65,7 +65,8 @@
     "requiresDocker": "Esta ferramenta requer o Docker",
     "refreshDocker": "Verificar o Docker novamente",
     "unsupportedByModel": "O modelo não suporta ferramentas",
-    "dockerRequiredShort": "Docker necessário"
+    "dockerRequiredShort": "Docker necessário",
+    "webSearchApiHint": "Para obter melhores resultados de pesquisa, adicione as chaves de API dos provedores de pesquisa em Configurações -> ASLM-Chat -> WebSearch API"
   },
   "common": {
     "download": "Transferir",
@@ -185,7 +186,7 @@
     "model": "Modelo",
     "modelsLoadOnDemand": "Os modelos são carregados sob pedido",
     "ollamaModelsDownloadHint": "Para transferir um modelo, abra \"Transferências\" no ASLM e selecione \"ASLM Chat - Ollama\" ou \"ASLM Chat - Ollama (HF)\"",
-    "ollamaModelsPathHint": "Se já transferiu modelos do Ollama fora do ASLM, abra \"Definições -> ASLM Chat -> Motores\" e indique a pasta em \"Utilizar um caminho personalizado para os modelos do Ollama\"",
+    "ollamaModelsPathHint": "Se já transferiu modelos do Ollama fora do ASLM, abra \"Definições -> ASLM Chat -> Engines\" e indique a pasta em \"Utilizar um caminho personalizado para os modelos do Ollama\"",
     "ollamaNoModels": "Não foram encontrados modelos do Ollama",
     "ollamaUnavailable": "Não foi possível carregar a lista de modelos do Ollama",
     "visionModel": "Modelo de visão",
@@ -242,6 +243,28 @@
   },
   "messages": {
     "widgetReset": "Repor parâmetros",
+    "widget": {
+      "source": "Fonte",
+      "copy": "Copiar",
+      "copied": "Copiado",
+      "copyFailed": "Não foi possível copiar",
+      "insertDraft": "Inserir na mensagem",
+      "draftInserted": "Inserido na mensagem",
+      "draftUnavailable": "Editor de mensagens indisponível",
+      "resetZoom": "Repor o zoom",
+      "zoomIn": "Ampliar",
+      "zoomOut": "Reduzir",
+      "panLeft": "Deslocar para a esquerda",
+      "panRight": "Deslocar para a direita",
+      "swapUnits": "Trocar unidades",
+      "fromAmount": "Valor de origem",
+      "toAmount": "Valor convertido",
+      "fromUnit": "Unidade de origem",
+      "toUnit": "Unidade de destino",
+      "matchOverview": "Resumo",
+      "matchTeam": "Equipa",
+      "matchTotal": "Total"
+    },
     "branch": "Criar ramificação a partir daqui",
     "editMessage": "Editar mensagem",
     "editTitle": "Editar mensagem",
@@ -386,7 +409,12 @@
     "pastedUploadFailed": "Falha no carregamento",
     "pastedTypeLabel": "Colado",
     "editPastedTitle": "Editar conteúdo colado",
-    "editPastedPlaceholder": "Edite o texto colado. Use Ctrl/Cmd+Enter para guardar."
+    "editPastedPlaceholder": "Edite o texto colado. Use Ctrl/Cmd+Enter para guardar.",
+    "pastedName": "Texto colado",
+    "pasteAsText": "Colar como texto",
+    "viewPastedTitle": "Texto colado",
+    "viewPastedFailed": "Não foi possível carregar o texto colado",
+    "close": "Fechar"
   },
   "errors": {
     "generic": "Algo correu mal",
@@ -660,5 +688,20 @@
       "required": "Preencha este campo",
       "wrongTransport": "Este campo pertence ao outro tipo de ligação"
     }
+  },
+  "modelMetadata": {
+    "title": "Editor de metadados do modelo",
+    "intro": "Ajuste os limites, as capacidades e os parâmetros de raciocínio do modelo quando o motor não os indica ou os indica de forma incorreta. Cada campo mostra o valor atualmente em vigor. As alterações aplicam-se apenas a este modelo no motor atual. Use o botão de reposição junto a um campo alterado para voltar ao valor do motor",
+    "limits": "Limites",
+    "capabilities": "Capacidades",
+    "thinkParamName": "Parâmetro do interruptor",
+    "thinkLevelParamName": "Parâmetro de nível",
+    "thinkLevelOptions": "Valores de nível",
+    "optionsHint": "Valores separados por vírgulas",
+    "on": "Ativado",
+    "reset": "Repor",
+    "resetField": "Repor o valor do motor",
+    "invalidNumber": "Os limites têm de ser números inteiros positivos",
+    "missingNotice": "O motor não forneceu metadados completos para este modelo. Preencha os valores em falta, incluindo o comprimento do contexto, no editor de metadados do modelo"
   }
 }

@@ -54,6 +54,7 @@ $(function initChatApp() {
     parametersUi,
     skillsUi
   });
+  parametersUi.setToolSelectionChangedHandler(chatController.saveToolSelection);
 
   bindEventHandlers(context, {
     attachmentsUi,
@@ -78,16 +79,21 @@ $(function initChatApp() {
   chatController.refreshContextUsageNow();
   chatController.startContextUsagePolling();
 
-  // Reopen the last chat when the WebView is navigated back to the module root.
+  // Restore the chat requested by the URL or remembered for this module run.
   void chatController.restoreOpenChat(context.dom.$body.data('preload-chat'));
 
-  // Prime the engine state and load the initial model list.
-  parametersUi.applySelectedToolServerIds([]);
-  engineManager.updateEngineAddressUi();
-  engineManager.resetModelUiState('Loading models...');
-  engineManager.applyEngineSelection(engineManager.getActiveEngine(), {
-    persist: false
-  }).catch(function onInitError(error) {
-    console.error('Failed to initialize engine state:', error);
+  // Refresh the settings snapshot independently of chat restoration.
+  void engineManager.syncRuntimeSettings(true);
+  document.addEventListener('visibilitychange', function refreshVisibleSettings() {
+    if (!document.hidden) {
+      void engineManager.syncRuntimeSettings();
+      engineManager.refreshModelInfoIfStale();
+    }
+  });
+  window.addEventListener('pageshow', function refreshRestoredSettings(event) {
+    if (event.persisted) {
+      void engineManager.syncRuntimeSettings();
+      engineManager.refreshModelInfoIfStale();
+    }
   });
 });

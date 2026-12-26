@@ -105,8 +105,6 @@ WEB_SEARCH_CONFIG_SETTINGS = {
     "web-search-image-engine-openverse": ("image_engines", "openverse"),
     "web-search-query-rewriter-enabled": ("query_rewriter", "enabled"),
     "web-search-query-rewriter-mode": ("query_rewriter", "mode"),
-    "web-search-localization-enabled": ("localization", "enabled"),
-    "web-search-localization-penalty": ("localization", "language_penalty"),
     "web-search-rich-cards-enabled": ("rich_cards", "enabled"),
     "web-search-rich-cards-wikipedia": ("rich_cards", "wikipedia"),
     "web-search-rich-cards-stackexchange": ("rich_cards", "stackexchange"),
@@ -214,6 +212,8 @@ REMOVED_TOOL_SETTING_KEYS = frozenset(
         "web-search-profile-import-browsers",
         "web-search-profile-import-domains",
         "web-search-engine-legacy-yandex",
+        "web-search-localization-enabled",
+        "web-search-localization-penalty",
         "sandbox-image-source",
         "sandbox-auto-start-docker",
     }
@@ -284,8 +284,6 @@ DEFAULTS: dict[str, Any] = {
     "web-search-image-engine-openverse": True,
     "web-search-query-rewriter-enabled": False,
     "web-search-query-rewriter-mode": "always",
-    "web-search-localization-enabled": True,
-    "web-search-localization-penalty": 0.12,
     "web-search-rich-cards-enabled": False,
     "web-search-rich-cards-wikipedia": True,
     "web-search-rich-cards-stackexchange": True,
@@ -718,6 +716,9 @@ def _write_web_search_config(settings_data: dict[str, Any]) -> None:
     # The legacy Yandex widget left the engines rotation for the buffer_engine
     # section; prune the stale key so old installs stop carrying it.
     payload.get("engines", {}).pop("legacy_yandex", None)
+
+    # Language-aware search was removed; prune the stale section from old installs.
+    payload.pop("localization", None)
 
     # Apply the fixed values, then every managed setting.
     for section_name, section_values in WEB_SEARCH_STATIC_CONFIG.items():

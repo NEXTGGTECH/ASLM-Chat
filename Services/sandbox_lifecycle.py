@@ -81,9 +81,18 @@ def _inspect_sandbox(target: tuple[str, Path, str]) -> tuple[str, int] | None:
     ):
         return None
     labels = info["Config"].get("Labels") or {}
-    if labels.get("org.aslm.sandbox.supervisor-runtime") != "container-v2":
+    if labels.get("org.aslm.sandbox.supervisor-runtime") != "container-v3":
         return None
     return container_id, int(state["Pid"])
+
+
+# Return whether a serving sandbox container (running with this module's workspace) exists. A failed
+# probe answers False because it cannot confirm that the next tool call would be served.
+def container_is_serving() -> bool:
+    try:
+        return _inspect_sandbox(get_sandbox_target()) is not None
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return False
 
 
 # Detect live work independently of the MCP worker's job registry, which can disappear on cancellation.

@@ -1,6 +1,6 @@
 FROM python:3.11-slim-bookworm
 
-LABEL org.aslm.sandbox.supervisor-runtime="container-v2"
+LABEL org.aslm.sandbox.supervisor-runtime="container-v3"
 
 ENV DEBIAN_FRONTEND=noninteractive \
     CUDA_VISIBLE_DEVICES= \

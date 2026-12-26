@@ -16,44 +16,6 @@
             }
         ]
     },
-    "settingCategories": [
-        {
-            "id": "engines",
-            "name": "Moteurs"
-        },
-        {
-            "id": "browser-agent",
-            "name": "Agent de navigation"
-        },
-        {
-            "id": "sandbox",
-            "name": "Bac à sable"
-        },
-        {
-            "id": "web-search",
-            "name": "WebSearch"
-        },
-        {
-            "id": "web-search-engines",
-            "name": "Moteurs WebSearch"
-        },
-        {
-            "id": "web-search-api",
-            "name": "API WebSearch"
-        },
-        {
-            "id": "web-search-search",
-            "name": "Recherche WebSearch"
-        },
-        {
-            "id": "web-search-extraction",
-            "name": "Extraction WebSearch"
-        },
-        {
-            "id": "web-search-cache",
-            "name": "Cache WebSearch"
-        }
-    ],
     "settings": {
         "generate-chat-titles": {
             "name": "Générer les titres des discussions"
