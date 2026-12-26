@@ -16,44 +16,6 @@
             }
         ]
     },
-    "settingCategories": [
-        {
-            "id": "engines",
-            "name": "Công cụ"
-        },
-        {
-            "id": "browser-agent",
-            "name": "Tác nhân Trình duyệt"
-        },
-        {
-            "id": "sandbox",
-            "name": "Hộp cát"
-        },
-        {
-            "id": "web-search",
-            "name": "WebSearch"
-        },
-        {
-            "id": "web-search-engines",
-            "name": "Công cụ WebSearch"
-        },
-        {
-            "id": "web-search-api",
-            "name": "API WebSearch"
-        },
-        {
-            "id": "web-search-search",
-            "name": "Tìm kiếm WebSearch"
-        },
-        {
-            "id": "web-search-extraction",
-            "name": "Trích xuất WebSearch"
-        },
-        {
-            "id": "web-search-cache",
-            "name": "Bộ nhớ đệm WebSearch"
-        }
-    ],
     "settings": {
         "generate-chat-titles": {
             "name": "Tạo Tiêu đề Cuộc trò chuyện"

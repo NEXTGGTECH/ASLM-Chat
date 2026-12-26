@@ -16,44 +16,6 @@
             }
         ]
     },
-    "settingCategories": [
-        {
-            "id": "engines",
-            "name": "Motorlar"
-        },
-        {
-            "id": "browser-agent",
-            "name": "Tarayıcı Aracısı"
-        },
-        {
-            "id": "sandbox",
-            "name": "Korumalı Alan"
-        },
-        {
-            "id": "web-search",
-            "name": "WebSearch"
-        },
-        {
-            "id": "web-search-engines",
-            "name": "WebSearch Motorları"
-        },
-        {
-            "id": "web-search-api",
-            "name": "WebSearch API"
-        },
-        {
-            "id": "web-search-search",
-            "name": "WebSearch Araması"
-        },
-        {
-            "id": "web-search-extraction",
-            "name": "WebSearch İçerik Çıkarma"
-        },
-        {
-            "id": "web-search-cache",
-            "name": "WebSearch Önbelleği"
-        }
-    ],
     "settings": {
         "generate-chat-titles": {
             "name": "Sohbet Başlıkları Oluştur"

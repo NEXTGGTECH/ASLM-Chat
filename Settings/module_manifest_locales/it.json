@@ -16,44 +16,6 @@
             }
         ]
     },
-    "settingCategories": [
-        {
-            "id": "engines",
-            "name": "Motori"
-        },
-        {
-            "id": "browser-agent",
-            "name": "Agente browser"
-        },
-        {
-            "id": "sandbox",
-            "name": "Sandbox"
-        },
-        {
-            "id": "web-search",
-            "name": "WebSearch"
-        },
-        {
-            "id": "web-search-engines",
-            "name": "Motori WebSearch"
-        },
-        {
-            "id": "web-search-api",
-            "name": "API WebSearch"
-        },
-        {
-            "id": "web-search-search",
-            "name": "Ricerca WebSearch"
-        },
-        {
-            "id": "web-search-extraction",
-            "name": "Estrazione WebSearch"
-        },
-        {
-            "id": "web-search-cache",
-            "name": "Cache WebSearch"
-        }
-    ],
     "settings": {
         "generate-chat-titles": {
             "name": "Genera titoli delle chat"

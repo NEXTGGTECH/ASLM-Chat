@@ -186,7 +186,7 @@
     "model": "Model",
     "modelsLoadOnDemand": "Modele ładują się na żądanie",
     "ollamaModelsDownloadHint": "Aby pobrać model, otwórz \"Pobieranie\" w ASLM i wybierz \"ASLM Chat - Ollama\" lub \"ASLM Chat - Ollama (HF)\"",
-    "ollamaModelsPathHint": "Jeśli masz już modele Ollama pobrane poza ASLM, otwórz \"Ustawienia -> ASLM Chat -> Silniki\" i wskaż folder w polu \"Użyj niestandardowej ścieżki modeli Ollama\"",
+    "ollamaModelsPathHint": "Jeśli masz już modele Ollama pobrane poza ASLM, otwórz \"Ustawienia -> ASLM Chat -> Engines\" i wskaż folder w polu \"Użyj niestandardowej ścieżki modeli Ollama\"",
     "ollamaNoModels": "Nie znaleziono modeli Ollama",
     "ollamaUnavailable": "Nie udało się wczytać listy modeli Ollama",
     "visionModel": "Model wizji",

@@ -16,44 +16,6 @@
             }
         ]
     },
-    "settingCategories": [
-        {
-            "id": "engines",
-            "name": "Motores"
-        },
-        {
-            "id": "browser-agent",
-            "name": "Agente de navegador"
-        },
-        {
-            "id": "sandbox",
-            "name": "Entorno aislado"
-        },
-        {
-            "id": "web-search",
-            "name": "WebSearch"
-        },
-        {
-            "id": "web-search-engines",
-            "name": "Motores de WebSearch"
-        },
-        {
-            "id": "web-search-api",
-            "name": "API de WebSearch"
-        },
-        {
-            "id": "web-search-search",
-            "name": "Búsqueda de WebSearch"
-        },
-        {
-            "id": "web-search-extraction",
-            "name": "Extracción de WebSearch"
-        },
-        {
-            "id": "web-search-cache",
-            "name": "Caché de WebSearch"
-        }
-    ],
     "settings": {
         "generate-chat-titles": {
             "name": "Generar títulos de chat"

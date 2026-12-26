@@ -16,44 +16,6 @@
             }
         ]
     },
-    "settingCategories": [
-        {
-            "id": "engines",
-            "name": "Рушії"
-        },
-        {
-            "id": "browser-agent",
-            "name": "Браузерний агент"
-        },
-        {
-            "id": "sandbox",
-            "name": "Пісочниця"
-        },
-        {
-            "id": "web-search",
-            "name": "WebSearch"
-        },
-        {
-            "id": "web-search-engines",
-            "name": "Пошукові системи WebSearch"
-        },
-        {
-            "id": "web-search-api",
-            "name": "API WebSearch"
-        },
-        {
-            "id": "web-search-search",
-            "name": "Пошук WebSearch"
-        },
-        {
-            "id": "web-search-extraction",
-            "name": "Видобування вмісту WebSearch"
-        },
-        {
-            "id": "web-search-cache",
-            "name": "Кеш WebSearch"
-        }
-    ],
     "settings": {
         "generate-chat-titles": {
             "name": "Генерувати назви чатів"

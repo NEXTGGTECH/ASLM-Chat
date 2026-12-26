@@ -16,44 +16,6 @@
             }
         ]
     },
-    "settingCategories": [
-        {
-            "id": "engines",
-            "name": "引擎"
-        },
-        {
-            "id": "browser-agent",
-            "name": "瀏覽器代理程式"
-        },
-        {
-            "id": "sandbox",
-            "name": "沙箱"
-        },
-        {
-            "id": "web-search",
-            "name": "WebSearch"
-        },
-        {
-            "id": "web-search-engines",
-            "name": "WebSearch 引擎"
-        },
-        {
-            "id": "web-search-api",
-            "name": "WebSearch API"
-        },
-        {
-            "id": "web-search-search",
-            "name": "WebSearch 搜尋"
-        },
-        {
-            "id": "web-search-extraction",
-            "name": "WebSearch 內容擷取"
-        },
-        {
-            "id": "web-search-cache",
-            "name": "WebSearch 快取"
-        }
-    ],
     "settings": {
         "generate-chat-titles": {
             "name": "產生聊天標題"

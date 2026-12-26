@@ -54,11 +54,7 @@ def _write_locale_catalog(directory, language, name) -> None:
             "generate-chat-titles": {"name": f"{name} titles", "description": f"{name} titles desc"},
             "absent-key": {"name": "never applied"},
         },
-        # Category and downloads-bridge overlays are matched by id; unknown ids must be ignored.
-        "settingCategories": [
-            {"id": "engines", "name": f"{name} Engines", "description": f"{name} engines desc"},
-            {"id": "missing-elsewhere", "name": "unused"},
-        ],
+        # Downloads-bridge overlays are matched by id; unknown ids must be ignored.
         "downloadsBridge": {
             "categories": [
                 {"id": "ollama-library", "title": f"{name} models", "description": f"{name} models desc"},
@@ -84,10 +80,10 @@ def localized_manifest(tmp_path, monkeypatch):
 
 # Applying a language
 
-# Verify that applying a language rewrites the name, commands, settings, categories and downloads categories of
-# the manifest in place, while entries without an overlay keep their original values.
+# Verify that applying a language rewrites the name, commands, settings and downloads categories of the
+# manifest in place, while setting categories and entries without an overlay keep their original values.
 def test_apply_manifest_locale_patches_all_sections(localized_manifest):
-    # Arrange: a manifest and a German catalog with overlays for every section.
+    # Arrange: a manifest and a German catalog with overlays for every localized section.
     manifest_path, locales_dir = localized_manifest
     _write_manifest(manifest_path)
     _write_locale_catalog(locales_dir, "de", "German")
@@ -108,8 +104,9 @@ def test_apply_manifest_locale_patches_all_sections(localized_manifest):
     # Settings without a locale overlay keep their original values.
     assert settings_by_key["ui-port"]["name"] == "UI port"
 
+    # Setting categories keep their manifest names because categories are not localized.
     categories = {item["id"]: item for item in manifest["settingCategories"]}
-    assert categories["engines"]["name"] == "German Engines"
+    assert categories["engines"]["name"] == "Engines"
     assert categories["unknown"]["name"] == "Unknown"
 
     bridge_category = manifest["downloadsBridge"]["categories"][0]

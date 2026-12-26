@@ -16,44 +16,6 @@
             }
         ]
     },
-    "settingCategories": [
-        {
-            "id": "engines",
-            "name": "引擎"
-        },
-        {
-            "id": "browser-agent",
-            "name": "浏览器代理"
-        },
-        {
-            "id": "sandbox",
-            "name": "沙盒"
-        },
-        {
-            "id": "web-search",
-            "name": "WebSearch"
-        },
-        {
-            "id": "web-search-engines",
-            "name": "WebSearch 引擎"
-        },
-        {
-            "id": "web-search-api",
-            "name": "WebSearch API"
-        },
-        {
-            "id": "web-search-search",
-            "name": "WebSearch 搜索"
-        },
-        {
-            "id": "web-search-extraction",
-            "name": "WebSearch 内容提取"
-        },
-        {
-            "id": "web-search-cache",
-            "name": "WebSearch 缓存"
-        }
-    ],
     "settings": {
         "generate-chat-titles": {
             "name": "生成聊天标题"

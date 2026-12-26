@@ -16,44 +16,6 @@
             }
         ]
     },
-    "settingCategories": [
-        {
-            "id": "engines",
-            "name": "المحركات"
-        },
-        {
-            "id": "browser-agent",
-            "name": "وكيل المتصفح"
-        },
-        {
-            "id": "sandbox",
-            "name": "البيئة المعزولة"
-        },
-        {
-            "id": "web-search",
-            "name": "WebSearch"
-        },
-        {
-            "id": "web-search-engines",
-            "name": "محركات WebSearch"
-        },
-        {
-            "id": "web-search-api",
-            "name": "واجهة API لـ WebSearch"
-        },
-        {
-            "id": "web-search-search",
-            "name": "إعدادات بحث WebSearch"
-        },
-        {
-            "id": "web-search-extraction",
-            "name": "استخراج المحتوى في WebSearch"
-        },
-        {
-            "id": "web-search-cache",
-            "name": "ذاكرة WebSearch المؤقتة"
-        }
-    ],
     "settings": {
         "generate-chat-titles": {
             "name": "إنشاء عناوين المحادثات"

@@ -170,7 +170,7 @@
     "model": "Mô hình",
     "modelsLoadOnDemand": "Mô hình tải theo yêu cầu",
     "ollamaModelsDownloadHint": "Để tải một mô hình, hãy mở mục \"Tải xuống\" trong ASLM và chọn \"ASLM Chat - Ollama\" hoặc \"ASLM Chat - Ollama (HF)\"",
-    "ollamaModelsPathHint": "Nếu bạn đã tải mô hình Ollama bên ngoài ASLM, hãy mở \"Cài đặt -> ASLM Chat -> Công cụ\" và chọn thư mục trong mục \"Sử dụng đường dẫn mô hình Ollama tùy chỉnh\"",
+    "ollamaModelsPathHint": "Nếu bạn đã tải mô hình Ollama bên ngoài ASLM, hãy mở \"Cài đặt -> ASLM Chat -> Engines\" và chọn thư mục trong mục \"Sử dụng đường dẫn mô hình Ollama tùy chỉnh\"",
     "ollamaNoModels": "Không tìm thấy mô hình Ollama",
     "ollamaUnavailable": "Không tải được danh sách mô hình Ollama",
     "visionModel": "Mô hình thị giác",
