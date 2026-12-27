@@ -44,7 +44,7 @@ class DuckDuckGoParser:
         ("compact_body", "div.body"),
     )
 
-    # Build the HTTP request for a DuckDuckGo search query using a random browser profile.
+    # Build the HTTP request for a DuckDuckGo search query using a Firefox browser profile.
     @staticmethod
     def build_request(
         query: str,
@@ -54,11 +54,11 @@ class DuckDuckGoParser:
         timelimit: str | None = None,
         page: int = 1,
     ) -> EngineRequest:
-        profile = for_engine("duckduckgo")
+        profile = for_engine("duckduckgo", family="firefox")
 
-        # Form fields: s is the result offset (first page 10, later pages step by 15), df the time limit and
-        # kp the safe search level (-2 off, 1 strict).
-        data: dict[str, str] = {"q": query, "b": "", "l": region}
+        # Form fields: s is the result offset (first page 10, later pages step by 15), df the time limit,
+        # kp the safe search level (-2 off, 1 strict) and kl the region.
+        data: dict[str, str] = {"q": query, "b": "", "kl": region}
         if page > 1:
             data["s"] = str(10 + (page - 2) * 15)
         if timelimit:
@@ -68,17 +68,18 @@ class DuckDuckGoParser:
         elif safesearch == "on":
             data["kp"] = "1"
 
-        # POST to html endpoint; Sec-Fetch-Site=same-site because form is on duckduckgo.com.
+        # POST to the html endpoint: same-origin referer (DDG answers with Referrer-Policy: origin,
+        # so a real browser sends the html page URL) and an explicit form Content-Type.
         _, language = split_region(region)
-        extra: dict[str, str] = {}
+        extra: dict[str, str] = {"Content-Type": "application/x-www-form-urlencoded"}
         accept_language = accept_language_for(language)
         if accept_language:
             extra["Accept-Language"] = accept_language
         headers = build_nav_headers(
             profile,
-            referer="https://duckduckgo.com/",
-            sec_fetch_site="same-site",
-            extra=extra or None,
+            referer=DuckDuckGoParser.search_url,
+            sec_fetch_site="same-origin",
+            extra=extra,
         )
         return EngineRequest(
             method="POST",

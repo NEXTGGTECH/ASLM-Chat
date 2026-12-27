@@ -266,8 +266,8 @@ class PrimpTransport:
 # Route each engine to one known transport without retry chains.
 class AdaptiveTransport:
     # Initialize all transports: specialized httpx for Google, primp for hosts that
-    # reject generic TLS (Brave, Yandex, Startpage SERPs and the Qwant API),
-    # fast aiohttp for DuckDuckGo.
+    # reject generic TLS (Brave, Yandex, Startpage SERPs, the Qwant API and DuckDuckGo),
+    # fast aiohttp for the rest.
     def __init__(self, *, timeout_seconds: float = 8.0) -> None:
         self._fast = AiohttpTransport(timeout_seconds=timeout_seconds)
 
@@ -288,6 +288,7 @@ class AdaptiveTransport:
             "www.startpage.com",
             "api.qwant.com",
             "ya.ru",
+            "html.duckduckgo.com",
         }
     )
 

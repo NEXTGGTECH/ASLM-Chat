@@ -177,10 +177,14 @@ def pick() -> BrowserProfile:
 # browser rather than a fleet of rotating ones. generation lets a burned identity be
 # rotated wholesale to a different fixed profile (the captcha-burn recycle policy) —
 # bumping it deterministically re-seeds to another stable profile, never to per-request
-# randomness.
-def for_engine(key: str, *, generation: int = 0) -> BrowserProfile:
+# randomness. family narrows the pool to one browser family (e.g. "firefox") for engines
+# whose bot blocker expects that family's TLS fingerprint; unknown families are ignored.
+def for_engine(key: str, *, generation: int = 0, family: str | None = None) -> BrowserProfile:
+    candidates = [profile for profile in _PROFILES if profile.family == family] if family else _PROFILES
+    if not candidates:
+        candidates = _PROFILES
     digest = hashlib.sha1(f"{key}#{generation}".encode()).hexdigest()
-    return _PROFILES[int(digest, 16) % len(_PROFILES)]
+    return candidates[int(digest, 16) % len(candidates)]
 
 
 # Default country subtag per language, for building a realistic region tag when the
