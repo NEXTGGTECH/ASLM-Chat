@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,29 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 REQUIREMENTS_FILE = BASE_DIR / "Settings" / "venv_requirements.json"
 STATE_FILE_NAME = ".aslm_venv_state.json"
 ACTIVE_VENV_ENV = "ASLM_CHAT_ACTIVE_VENV"
+
+# Venv infrastructure distributions that cleanup must never uninstall, the regex for the leading
+# distribution name of a requirement string, and the subprocess program that lists installed
+# distributions with their requirement strings as JSON.
+_PROTECTED_DISTRIBUTIONS = frozenset({"pip", "setuptools", "wheel"})
+_REQUIREMENT_NAME_RE = re.compile(
+    r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[([^\]]*)\])?(.*)$"
+)
+_EXTRA_MARKER_RE = re.compile(r"\bextra\s*==\s*['\"]([^'\"]+)['\"]")
+_INSTALLED_DISTRIBUTIONS_SCRIPT = (
+    "import importlib.metadata as metadata, json\n"
+    "items = []\n"
+    "for distribution in metadata.distributions():\n"
+    "    try:\n"
+    "        name = (distribution.metadata.get('Name') or '').strip()\n"
+    "        requires = [str(item) for item in (distribution.requires or [])]\n"
+    "    except Exception:\n"
+    "        # Skip distributions with unreadable metadata.\n"
+    "        continue\n"
+    "    if name:\n"
+    "        items.append([name, requires])\n"
+    "print(json.dumps(items))\n"
+)
 
 
 # Format a log line for a specific venv/process.
@@ -367,6 +391,186 @@ def _install_packages(
     return True
 
 
+# Installed package cleanup
+
+# Normalize a distribution name the same way pip compares project names.
+def _canonical_distribution_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", str(name or "")).strip().lower()
+
+
+# Parse a requirement string into its normalized name, requested extras and marker text.
+def _parse_requirement(spec: str) -> tuple[str, set[str], str] | None:
+    match = _REQUIREMENT_NAME_RE.match(str(spec or ""))
+    if not match:
+        return None
+    name = _canonical_distribution_name(match.group(1))
+    extras = {
+        item.strip().lower()
+        for item in str(match.group(2) or "").split(",")
+        if item.strip()
+    }
+    rest = str(match.group(3) or "")
+    marker = rest.split(";", 1)[1].strip() if ";" in rest else ""
+    return name, extras, marker
+
+
+# Return declared distribution names mapped to the extras requested for each root.
+def _declared_requirements(packages: list[str], packages_no_deps: list[str]) -> dict[str, set[str]]:
+    roots: dict[str, set[str]] = {}
+    for spec in [*packages, *packages_no_deps]:
+        parsed = _parse_requirement(spec)
+        if parsed is None:
+            continue
+        name, extras, _marker = parsed
+        roots.setdefault(name, set()).update(extras)
+    return roots
+
+
+# Return installed distributions as (name, requirement strings) pairs, or None when inspection fails.
+def _list_installed_distributions(python_path: Path) -> list[tuple[str, list[str]]] | None:
+    try:
+        completed = subprocess.run(
+            [str(python_path), "-c", _INSTALLED_DISTRIBUTIONS_SCRIPT],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=get_subprocess_environment(python_path),
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+    if completed.returncode != 0:
+        return None
+
+    try:
+        payload = json.loads(completed.stdout or "")
+    except (TypeError, json.JSONDecodeError):
+        return None
+
+    if not isinstance(payload, list):
+        return None
+
+    installed: list[tuple[str, list[str]]] = []
+    for item in payload:
+        if not isinstance(item, list) or len(item) != 2:
+            continue
+        name, requires = item
+        if not isinstance(name, str) or not name.strip() or not isinstance(requires, list):
+            continue
+        installed.append((name.strip(), [str(requirement) for requirement in requires]))
+    return installed
+
+
+# Return installed distribution names that are neither declared nor reachable from declared packages.
+def _unused_distribution_names(
+    installed: list[tuple[str, list[str]]],
+    declared_roots: dict[str, set[str]],
+) -> list[str]:
+    by_name: dict[str, tuple[str, list[str]]] = {}
+    for name, requires in installed:
+        key = _canonical_distribution_name(name)
+        if key and key not in by_name:
+            by_name[key] = (name, requires)
+
+    # Track active extras per distribution and walk the dependency graph from declared roots and
+    # protected tooling; ignore requirements gated on extras that no parent requested.
+    needed_extras: dict[str, set[str]] = {
+        name: set(extras)
+        for name, extras in declared_roots.items()
+        if name in by_name
+    }
+    for name in _PROTECTED_DISTRIBUTIONS:
+        if name in by_name:
+            needed_extras.setdefault(name, set())
+    pending = list(needed_extras)
+    processed: set[tuple[str, frozenset[str]]] = set()
+    while pending:
+        name = pending.pop()
+        extras = frozenset(needed_extras[name])
+        if (name, extras) in processed:
+            continue
+        processed.add((name, extras))
+
+        for requirement in by_name[name][1]:
+            parsed = _parse_requirement(requirement)
+            if parsed is None:
+                continue
+            dependency, child_extras, marker = parsed
+            if dependency not in by_name:
+                continue
+            if marker and "extra" in marker:
+                requested = {value.lower() for value in _EXTRA_MARKER_RE.findall(marker)}
+                if requested and not requested.intersection(extras) and " or " not in marker:
+                    continue
+
+            if dependency not in needed_extras:
+                needed_extras[dependency] = set()
+                pending.append(dependency)
+            new_extras = child_extras - needed_extras[dependency]
+            if new_extras:
+                needed_extras[dependency].update(new_extras)
+                pending.append(dependency)
+
+    return sorted(
+        original_name
+        for key, (original_name, _requires) in by_name.items()
+        if key not in needed_extras and key not in _PROTECTED_DISTRIBUTIONS
+    )
+
+
+# Uninstall the listed distributions from a venv with pip.
+def _pip_uninstall(
+    python_path: Path,
+    packages: list[str],
+    *,
+    log: bool,
+    label: str,
+    log_prefix: str | None = None,
+) -> bool:
+    if not packages:
+        return True
+
+    command = [str(python_path), "-m", "pip", "uninstall", "-y", *packages]
+    if log:
+        _print_log(
+            f"Removing {len(packages)} unused package(s) from venv '{label}': {', '.join(packages)}",
+            log_prefix=log_prefix,
+        )
+    return _run(command, log=log, log_prefix=log_prefix)
+
+
+# Remove installed distributions that are neither declared nor dependencies of any kept package.
+def _remove_unused_packages(
+    venv_id: str,
+    python_path: Path,
+    packages: list[str],
+    packages_no_deps: list[str],
+    *,
+    log: bool,
+    log_prefix: str | None = None,
+) -> None:
+    installed = _list_installed_distributions(python_path)
+    if installed is None:
+        _print_log(
+            f"Could not inspect installed packages in venv '{venv_id}'; skipping cleanup.",
+            log_prefix=log_prefix,
+        )
+        return
+
+    declared = _declared_requirements(packages, packages_no_deps)
+    unused = _unused_distribution_names(installed, declared)
+    if not unused:
+        return
+
+    if not _pip_uninstall(python_path, unused, log=log, label=venv_id, log_prefix=log_prefix):
+        _print_log(
+            f"Unused packages could not be removed from venv '{venv_id}'.",
+            log_prefix=log_prefix,
+        )
+
+
 # Public venv lifecycle
 
 # Create or update one configured ASLM-Chat venv when packages changed.
@@ -402,10 +606,18 @@ def ensure_venv(venv_id: str, *, log: bool = True, log_prefix: str | None = None
                 _print_log(f"Venv '{venv_id}' is up to date.", log_prefix=log_prefix)
             return True
 
-    # Install the packages and remember their hash only after a successful install.
+    # Install the packages, drop stale packages no longer needed, then remember the new manifest hash.
     if not _install_packages(venv_id, packages, packages_no_deps, log, log_prefix):
         return False
 
+    _remove_unused_packages(
+        venv_id,
+        python_path,
+        packages,
+        packages_no_deps,
+        log=log,
+        log_prefix=log_prefix,
+    )
     _write_state(venv_path, packages, packages_no_deps)
     return True
 

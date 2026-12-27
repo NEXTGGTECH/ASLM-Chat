@@ -44,6 +44,7 @@ from Apps.Data.models import (
     MessageImage,
 )
 from Services import ollama_inventory
+from Services.file_manifests import extract_pdf_text
 from Services.upload_storage import (
     load_upload_manifest,
     model_upload_payload,
@@ -1204,17 +1205,11 @@ def _extract_attachment_text(attachment: dict[str, Any]) -> str:
     if not file_bytes:
         return _cache_attachment_text(attachment, "")
 
-    # PDF: extract the text of all pages with PyMuPDF; an unreadable document yields no text.
+    # PDF: extract page text with pypdfium2; an unreadable document yields no text.
     suffix = Path(attachment_name).suffix.lower()
     if mime_type == "application/pdf" or suffix == ".pdf":
-        try:
-            import pymupdf
-
-            with pymupdf.open(stream=file_bytes, filetype="pdf") as document:
-                pages = [page.get_text("text") for page in document]
-            return _cache_attachment_text(attachment, _truncate_attachment_text("\n".join(pages)))
-        except Exception:
-            return _cache_attachment_text(attachment, "")
+        pages_text = extract_pdf_text(file_bytes, max_chars=ATTACHMENT_TEXT_CHAR_LIMIT)
+        return _cache_attachment_text(attachment, _truncate_attachment_text(pages_text))
 
     # Text files: try the likely encodings in order; latin-1 decodes any byte sequence.
     if _is_text_attachment(mime_type, attachment_name):

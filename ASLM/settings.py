@@ -68,7 +68,6 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "corsheaders",
-    "martor",
     "Apps.Data",
     "Apps.API",
     "Apps.UI",

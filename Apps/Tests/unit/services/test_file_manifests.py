@@ -8,9 +8,11 @@ import zipfile
 
 import pytest
 
+from Apps.Tests.support import build_pdf_bytes
 from Services.file_manifests import (
     UploadedFileManifest,
     build_uploaded_file_manifest,
+    extract_pdf_text,
     guess_upload_mime,
     is_probably_text_upload,
     normalize_upload_name,
@@ -33,16 +35,6 @@ def _build_docx(paragraphs: list[str]) -> bytes:
     stream = io.BytesIO()
     document.save(stream)
     return stream.getvalue()
-
-
-# Build a genuine one-page PDF through PyMuPDF.
-def _build_pdf(text: str) -> bytes:
-    import pymupdf
-
-    document = pymupdf.open()
-    page = document.new_page()
-    page.insert_text((72, 72), text)
-    return document.tobytes()
 
 
 # Build a minimal XLSX with shared strings and one sheet.
@@ -246,12 +238,18 @@ def test_pptx_upload_extracts_slide_text():
 
 # Verify that a PDF upload extracts the embedded text layer.
 def test_pdf_upload_extracts_text():
-    pdf_bytes = _build_pdf("ASLM PDF fixture text")
+    pdf_bytes = build_pdf_bytes("ASLM PDF fixture text")
 
     manifest = build_uploaded_file_manifest(pdf_bytes, name="document.pdf")
 
     assert manifest.text_available is True
     assert "ASLM PDF fixture text" in manifest.text_preview
+
+
+# Verify that the local pypdfium2 helper extracts PDF text and returns empty for an unreadable PDF.
+def test_extract_pdf_text_handles_text_and_invalid_bytes():
+    assert extract_pdf_text(build_pdf_bytes("Direct PDF helper text")) == "Direct PDF helper text"
+    assert extract_pdf_text(b"%PDF-1.4 broken") == ""
 
 
 # Vision gating

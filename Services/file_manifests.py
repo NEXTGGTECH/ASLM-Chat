@@ -250,22 +250,40 @@ def _extract_xml_text(xml_bytes: bytes) -> str:
     return " ".join(parts)
 
 
-# Extract PDF text page by page with PyMuPDF, stopping once TEXT_MAX_SCAN_BYTES characters are
-# collected. Return an empty string when PyMuPDF is missing or the document cannot be read.
-def _extract_pdf_text(file_bytes: bytes) -> str:
+# Extract PDF text page by page with pypdfium2, stopping once the max_chars limit is reached.
+# Return an empty string when pypdfium2 is missing or the document cannot be read.
+def extract_pdf_text(file_bytes: bytes, *, max_chars: int = TEXT_MAX_SCAN_BYTES) -> str:
     try:
-        import pymupdf
+        import pypdfium2 as pdfium
+    except Exception:
+        # pypdfium2 is optional here; without it the caller gets no PDF text.
+        return ""
 
-        with pymupdf.open(stream=file_bytes, filetype="pdf") as document:
-            pages = []
-            for page in document:
-                pages.append(page.get_text("text"))
-                if sum(len(item) for item in pages) >= TEXT_MAX_SCAN_BYTES:
-                    break
+    document = None
+    try:
+        document = pdfium.PdfDocument(io.BytesIO(file_bytes))
+        pages: list[str] = []
+        total_chars = 0
+        for page in document:
+            try:
+                textpage = page.get_textpage()
+                try:
+                    page_text = (textpage.get_text_bounded() or "").replace("\r\n", "\n").replace("\r", "\n")
+                finally:
+                    textpage.close()
+            finally:
+                page.close()
+            pages.append(page_text)
+            total_chars += len(page_text)
+            if total_chars >= max_chars:
+                break
         return "\n".join(pages).strip()
     except Exception:
-        # PyMuPDF missing or a corrupt/encrypted PDF: no text rather than a failed upload.
+        # pypdfium2 missing or a corrupt/encrypted PDF: no text rather than a failed upload.
         return ""
+    finally:
+        if document is not None:
+            document.close()
 
 
 # Extract the text of a docx archive from word/document.xml. Return an empty string when the part is missing.
@@ -361,7 +379,7 @@ def _extract_document_text(file_bytes: bytes, name: str, mime: str) -> str:
             return markdown_text
 
     if suffix == ".pdf" or normalized_mime == "application/pdf":
-        return _extract_pdf_text(file_bytes)
+        return extract_pdf_text(file_bytes)
 
     if suffix not in {".docx", ".pptx", ".xlsx"}:
         return ""

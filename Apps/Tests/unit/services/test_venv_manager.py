@@ -235,6 +235,10 @@ class _FakeRunner:
     def pip_install_commands(self) -> list[list[str]]:
         return [cmd for cmd in self.commands if "pip" in cmd and "install" in cmd]
 
+    # Return the recorded pip uninstall commands.
+    def pip_uninstall_commands(self) -> list[list[str]]:
+        return [cmd for cmd in self.commands if "pip" in cmd and "uninstall" in cmd]
+
     # Return the recorded venv creation commands.
     def venv_create_commands(self) -> list[list[str]]:
         return [cmd for cmd in self.commands if cmd[1:3] == ["-m", "venv"]]
@@ -245,6 +249,8 @@ class _FakeRunner:
 def fake_runner(monkeypatch):
     runner = _FakeRunner()
     monkeypatch.setattr(venv_manager, "_run", runner)
+    # Avoid launching a real interpreter for unrelated cleanup checks.
+    monkeypatch.setattr(venv_manager, "_list_installed_distributions", lambda python_path: [])
     return runner
 
 
@@ -356,3 +362,115 @@ def test_run_venv_code_ensures_then_executes(isolated_base, fake_requirements, f
     assert venv_manager.run_venv_code("server", "print('hi')", log=False) is True
     executed = [cmd for cmd in fake_runner.commands if cmd[-2:] == ["-c", "print('hi')"]]
     assert executed
+
+
+# Installed package cleanup
+
+# Verify that cleanup keeps declared roots, their transitive dependencies, protected tooling and
+# requested extras, while dropping unreachable orphans and dependencies of unrequested extras.
+def test_unused_distribution_names_follows_requirement_graph():
+    installed = [
+        ("MarkItDown", ["pdfplumber>=0.11.9; extra == 'pdf'", "mammoth"]),
+        ("pdfplumber", ["pypdfium2"]),
+        ("pypdfium2", []),
+        ("mammoth", ["cobble"]),
+        ("cobble", []),
+        ("asgiref", ["pytest; extra == 'tests'"]),
+        ("pytest", []),
+        ("orphan", ["orphan-child"]),
+        ("orphan-child", []),
+        ("pip", ["pip-child"]),
+        ("pip-child", []),
+        ("setuptools", []),
+    ]
+    declared = venv_manager._declared_requirements(
+        ["markitdown[pdf]==0.1.10", "asgiref==3.14.0"],
+        [],
+    )
+
+    assert venv_manager._unused_distribution_names(installed, declared) == [
+        "orphan",
+        "orphan-child",
+        "pytest",
+    ]
+
+
+# Verify that declared roots include regular and no-deps lists and preserve their requested extras.
+def test_declared_requirements_normalize_specifiers():
+    roots = venv_manager._declared_requirements(
+        ["MarkItDown[pdf,docx]==0.1.10", "my_pkg>=1; sys_platform == 'linux'"],
+        ["extra.tool==2.0"],
+    )
+
+    assert roots == {"markitdown": {"pdf", "docx"}, "my-pkg": set(), "extra-tool": set()}
+
+
+# Verify that ensure_venv removes installed distributions that are no longer declared or required.
+def test_ensure_venv_removes_unused_packages(
+    isolated_base, fake_requirements, fake_runner, monkeypatch,
+):
+    venv_path, _python = _configure_venv(fake_requirements, isolated_base, packages=("a==1",))
+    venv_manager._write_state(venv_path, ["old==1"])
+    installed = [("a", []), ("old", ["old-child"]), ("old-child", []), ("pip", [])]
+    monkeypatch.setattr(venv_manager, "_list_installed_distributions", lambda python_path: installed)
+
+    assert venv_manager.ensure_venv("server", log=False) is True
+
+    uninstall_commands = fake_runner.pip_uninstall_commands()
+    assert len(uninstall_commands) == 1
+    assert uninstall_commands[0][-3:] == ["-y", "old", "old-child"]
+
+
+# Verify that ensure_venv keeps transitive dependencies of declared packages and drops unrequested extras.
+def test_ensure_venv_keeps_declared_dependencies(
+    isolated_base, fake_requirements, fake_runner, monkeypatch,
+):
+    venv_path, _python = _configure_venv(fake_requirements, isolated_base, packages=("a==1",))
+    venv_manager._write_state(venv_path, ["old==1"])
+    installed = [
+        ("a", ["b", "opt; extra == 'tests'"]),
+        ("b", ["c"]),
+        ("c", []),
+        ("opt", []),
+        ("orphan", []),
+    ]
+    monkeypatch.setattr(venv_manager, "_list_installed_distributions", lambda python_path: installed)
+
+    assert venv_manager.ensure_venv("server", log=False) is True
+
+    uninstall_commands = fake_runner.pip_uninstall_commands()
+    assert len(uninstall_commands) == 1
+    assert uninstall_commands[0][-2:] == ["opt", "orphan"]
+
+
+# Verify that ensure_venv does not inspect or remove packages when the manifest state is current.
+def test_ensure_venv_skips_cleanup_when_state_matches(
+    isolated_base, fake_requirements, fake_runner, monkeypatch,
+):
+    venv_path, _python = _configure_venv(fake_requirements, isolated_base, packages=("a==1",))
+    venv_manager._write_state(venv_path, ["a==1"])
+    inspected: list[Path] = []
+
+    # Record one inspection call and report no installed packages.
+    def inspect(python_path: Path):
+        inspected.append(python_path)
+        return []
+
+    monkeypatch.setattr(venv_manager, "_list_installed_distributions", inspect)
+
+    assert venv_manager.ensure_venv("server", log=False) is True
+    assert inspected == []
+
+
+# Verify that ensure_venv still succeeds when the cleanup inspection cannot read installed packages.
+def test_ensure_venv_continues_when_cleanup_inspection_fails(
+    isolated_base, fake_requirements, fake_runner, monkeypatch,
+):
+    venv_path, _python = _configure_venv(fake_requirements, isolated_base, packages=("a==1",))
+    venv_manager._write_state(venv_path, ["old==1"])
+    monkeypatch.setattr(venv_manager, "_list_installed_distributions", lambda python_path: None)
+
+    assert venv_manager.ensure_venv("server", log=False) is True
+    assert fake_runner.pip_uninstall_commands() == []
+    state = venv_manager._read_state(venv_path)
+    assert state["packagesHash"] == venv_manager._packages_signature(["a==1"])

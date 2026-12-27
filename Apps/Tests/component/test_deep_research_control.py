@@ -22,6 +22,36 @@ from Apps.API import views as api_views
 
 
 pytestmark = [pytest.mark.component]
+# Return the URI targets of link annotations in an open pypdfium2 document.
+def _pdf_uri_links(document) -> list[str]:
+    import ctypes
+    import pypdfium2.raw as pdfium_raw
+
+    links: list[str] = []
+    for index in range(len(document)):
+        page = document[index]
+        try:
+            count = pdfium_raw.FPDFPage_GetAnnotCount(page.raw)
+            for annot_index in range(count):
+                annot = pdfium_raw.FPDFPage_GetAnnot(page.raw, annot_index)
+                try:
+                    link = pdfium_raw.FPDFAnnot_GetLink(annot)
+                    action = pdfium_raw.FPDFLink_GetAction(link) if link else None
+                    if not action:
+                        continue
+                    size = pdfium_raw.FPDFAction_GetURIPath(document.raw, action, None, 0)
+                    if size <= 1:
+                        continue
+                    buffer = ctypes.create_string_buffer(size)
+                    pdfium_raw.FPDFAction_GetURIPath(document.raw, action, buffer, size)
+                    links.append(buffer.value.decode("utf-8"))
+                finally:
+                    pdfium_raw.FPDFPage_CloseAnnot(annot)
+        finally:
+            page.close()
+    return links
+
+
 
 
 # Cover the first-class Deep Research stream: card styling, attachment context, media forwarding and the
@@ -408,23 +438,38 @@ flowchart LR
 
         # Assert: read the text, links and a pixel sample of the first page from the PDF.
         self.assertEqual(response.status_code, 200)
-        import pymupdf
-        document = pymupdf.open(stream=response.content, filetype="pdf")
+        import pypdfium2 as pdfium
+
+        document = pdfium.PdfDocument(response.content)
         try:
-            rendered_text = "\n".join(page.get_text() for page in document)
-            links = [link for page in document for link in page.get_links()]
-            sample = document[0].get_pixmap(colorspace=pymupdf.csRGB, alpha=False)
+            page_texts: list[str] = []
+            for index in range(len(document)):
+                page = document[index]
+                try:
+                    textpage = page.get_textpage()
+                    try:
+                        page_texts.append(textpage.get_text_bounded() or "")
+                    finally:
+                        textpage.close()
+                finally:
+                    page.close()
+            links = _pdf_uri_links(document)
+            first_page = document[0]
+            try:
+                rendered_image = first_page.render(scale=1).to_pil().convert("RGB")
+            finally:
+                first_page.close()
         finally:
             document.close()
+        rendered_text = "\n".join(page_texts)
         self.assertIn("Component", rendered_text)
         self.assertIn("Gateway", rendered_text)
         self.assertNotIn("| --- |", rendered_text)
-        self.assertTrue(any(link.get("uri") == "https://example.com/source" for link in links))
+        self.assertIn("https://example.com/source", links)
 
         # Assert: the rendered page has equal red, green and blue channels, so it is grayscale.
-        from PIL import Image, ImageChops
-        rendered_page = Image.frombytes("RGB", (sample.width, sample.height), sample.samples)
-        red, green, blue = rendered_page.split()
+        from PIL import ImageChops
+        red, green, blue = rendered_image.split()
         self.assertIsNone(ImageChops.difference(red, green).getbbox())
         self.assertIsNone(ImageChops.difference(red, blue).getbbox())
 

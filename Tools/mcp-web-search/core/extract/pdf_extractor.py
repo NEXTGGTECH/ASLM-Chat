@@ -103,6 +103,130 @@ def pdf_bytes_to_markdown(
                 pass
 
 
+# Escape and flatten a table cell for a GitHub-flavoured markdown table.
+def _table_cell(value: object) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).replace("|", "\\|").strip()
+
+
+# Convert pdfplumber table rows into a GFM markdown table block, or return an empty string.
+def _table_to_markdown(rows: list[list[object]] | None) -> str:
+    cleaned: list[list[str]] = []
+    for row in rows or []:
+        cells = [_table_cell(cell) for cell in (row or [])]
+        if any(cells):
+            cleaned.append(cells)
+    if len(cleaned) < 2:
+        return ""
+
+    width = max(len(row) for row in cleaned)
+    if width == 0:
+        return ""
+    cleaned = [row + [""] * (width - len(row)) for row in cleaned]
+    lines = [
+        "| " + " | ".join(cleaned[0]) + " |",
+        "| " + " | ".join(["---"] * width) + " |",
+    ]
+    lines.extend("| " + " | ".join(row) + " |" for row in cleaned[1:])
+    return "\n".join(lines)
+
+
+# Return True when a pdfplumber layout object is not a character inside one of the table boxes.
+def _keep_outside_table_boxes(
+    obj: dict,
+    table_boxes: list[tuple[float, float, float, float]],
+) -> bool:
+    if obj.get("object_type") != "char":
+        return True
+    try:
+        center_x = (float(obj.get("x0", 0)) + float(obj.get("x1", 0))) / 2
+        center_y = (float(obj.get("top", 0)) + float(obj.get("bottom", 0))) / 2
+    except (TypeError, ValueError):
+        # An object without numeric bounds cannot belong to a table box.
+        return True
+    return not any(
+        x0 <= center_x <= x1 and top <= center_y <= bottom
+        for x0, top, x1, bottom in table_boxes
+    )
+
+
+# Truncate markdown at the last full line before max_chars and append a truncation marker.
+def _truncate_markdown(body: str, max_chars: int) -> str:
+    if len(body) <= max_chars:
+        return body
+    return body[:max_chars].rsplit("\n", 1)[0].rstrip() + "\n\n[...truncated]"
+
+
+# Extract bounded markdown with pdfplumber page text, markdown tables and page headers.
+def _extract_with_pdfplumber(path: Path, *, max_chars: int) -> str:
+    import pdfplumber
+
+    parts: list[str] = []
+    with pdfplumber.open(str(path)) as document:
+        for index, page in enumerate(document.pages, start=1):
+            table_blocks: list[str] = []
+            table_boxes: list[tuple[float, float, float, float]] = []
+            try:
+                tables = page.find_tables() or []
+            except Exception:
+                # Table detection is optional; keep the page text when it fails.
+                tables = []
+            for table in tables:
+                try:
+                    rows = table.extract() or []
+                except Exception:
+                    # A malformed table is skipped without dropping the rest of the page.
+                    continue
+                table_markdown = _table_to_markdown(rows)
+                if not table_markdown:
+                    continue
+                table_blocks.append(table_markdown)
+                table_boxes.append(tuple(float(value) for value in table.bbox))
+
+            if table_boxes:
+                text_page = page.filter(lambda obj: _keep_outside_table_boxes(obj, table_boxes))
+                page_text = (text_page.extract_text() or "").strip()
+            else:
+                page_text = (page.extract_text() or "").strip()
+
+            blocks = [page_text] if page_text else []
+            blocks.extend(table_blocks)
+            if not blocks:
+                continue
+            parts.append(f"## Page {index}\n\n" + "\n\n".join(blocks))
+            if sum(len(part) for part in parts) >= max_chars:
+                break
+
+    return _truncate_markdown("\n\n".join(parts).strip(), max_chars)
+
+
+# Extract bounded plain text per page with pypdfium2 as the fallback extractor.
+def _extract_with_pdfium(path: Path, *, max_chars: int) -> str:
+    import pypdfium2 as pdfium
+
+    parts: list[str] = []
+    document = pdfium.PdfDocument(str(path))
+    try:
+        for index in range(len(document)):
+            page = document[index]
+            try:
+                textpage = page.get_textpage()
+                try:
+                    page_text = textpage.get_text_bounded() or ""
+                    page_text = page_text.replace("\r\n", "\n").replace("\r", "\n").strip()
+                finally:
+                    textpage.close()
+            finally:
+                page.close()
+            if not page_text:
+                continue
+            parts.append(f"## Page {index + 1}\n\n{page_text}")
+            if sum(len(part) for part in parts) >= max_chars:
+                break
+    finally:
+        document.close()
+    return _truncate_markdown("\n\n".join(parts).strip(), max_chars)
+
+
 # Extract a local PDF file into a bounded markdown document: a small header (site, URL, source
 # type) followed by the body. Return "" when no text could be extracted.
 def pdf_file_to_markdown(
@@ -112,52 +236,20 @@ def pdf_file_to_markdown(
     title: str = "",
     max_chars: int = MAX_PDF_TEXT_CHARS,
 ) -> str:
-    # Preferred path: pymupdf4llm layout-aware markdown, with its console output silenced and
-    # the result cut at the last full line before max_chars.
+    body = ""
     try:
-        import pymupdf4llm  # type: ignore
-        import contextlib
-        import os
-        with open(os.devnull, "w") as devnull:
-            with contextlib.redirect_stdout(devnull), contextlib.redirect_stderr(devnull):
-                body = pymupdf4llm.to_markdown(str(path))
-        if not body or not body.strip():
-            raise ValueError("empty")
-        body = body.strip()
-        if len(body) > max_chars:
-            body = body[:max_chars].rsplit("\n", 1)[0].rstrip() + "\n\n[...truncated]"
+        body = _extract_with_pdfplumber(path, max_chars=max_chars)
     except Exception:
-        # Fallback: plain text per page via PyMuPDF (pymupdf), stopping once max_chars is reached.
-        import pymupdf
-        text_parts: list[str] = []
-        doc = pymupdf.open(str(path))
+        # pdfplumber is unavailable or the PDF is unreadable; try the pypdfium2 fallback.
+        body = ""
+    if not body:
         try:
-            meta = doc.metadata or {}
-            title = (title or str(meta.get("title") or "")).strip() or "PDF Document"
-            for index, page in enumerate(doc, 1):
-                page_text = (page.get_text("text") or "").strip()
-                if not page_text:
-                    continue
-                text_parts.append(f"\n\n## Page {index}\n\n{page_text}")
-                if sum(len(part) for part in text_parts) >= max_chars:
-                    break
-        finally:
-            doc.close()
-        body = "\n".join(text_parts).strip()
-
+            body = _extract_with_pdfium(path, max_chars=max_chars)
+        except Exception:
+            # Both extractors failed; return no text so the caller reports an extraction error.
+            body = ""
     if not body:
         return ""
-
-    # Fill a missing title from the PDF metadata, with a generic name as the last resort.
-    if not title:
-        try:
-            import pymupdf
-            doc = pymupdf.open(str(path))
-            meta = doc.metadata or {}
-            doc.close()
-            title = str(meta.get("title") or "").strip() or "PDF Document"
-        except Exception:
-            title = "PDF Document"
 
     # Assemble the document with a source header and collapse runs of blank lines.
     site = urlparse(url).netloc.removeprefix("www.")

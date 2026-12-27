@@ -15,6 +15,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 from Apps.Data.models import Chat, Message, MessageAttachment, MessageAttachmentKind
+from Apps.Tests.support import build_pdf_bytes
 from Services import upload_storage
 from Services.file_manifests import TEXT_PREVIEW_CHAR_LIMIT, build_uploaded_file_manifest, normalize_upload_name
 from Services.upload_storage import display_kind_for_upload
@@ -106,6 +107,28 @@ class AttachmentExtractionTests(TestCase):
         self.assertTrue(attachment.extracted_text_ready)
         self.assertEqual(attachment.extracted_text, "Hello from file")
 
+    # Verify that extracting a stored PDF attachment uses pypdfium2 text extraction and caches it.
+    def test_pdf_attachment_extraction_is_cached_on_record(self):
+        chat = Chat.objects.create(title="Chat")
+        message = Message.objects.create(chat=chat, role="user", content="See PDF")
+        pdf_bytes = build_pdf_bytes("PDF attachment text")
+        attachment = MessageAttachment.objects.create(
+            message=message,
+            kind=MessageAttachmentKind.FILE,
+            name="report.pdf",
+            mime_type="application/pdf",
+            data=base64.b64encode(pdf_bytes).decode("ascii"),
+            size_bytes=len(pdf_bytes),
+        )
+        payload = _serialize_attachment_record(attachment)
+
+        extracted_text = _extract_attachment_text(payload)
+
+        attachment.refresh_from_db()
+        self.assertEqual(extracted_text, "PDF attachment text")
+        self.assertTrue(attachment.extracted_text_ready)
+        self.assertEqual(attachment.extracted_text, "PDF attachment text")
+
     # Verify that already cached extracted text is returned without decoding the stored data, which is
     # deliberately invalid base64.
     def test_cached_attachment_text_is_reused(self):
@@ -192,13 +215,7 @@ class UploadedFileManifestTests(SimpleTestCase):
 
     # Verify that a PDF with a text layer gets a text preview extracted from that layer.
     def test_pdf_manifest_extracts_text_layer(self):
-        import pymupdf
-
-        document = pymupdf.open()
-        page = document.new_page()
-        page.insert_text((72, 72), "PDF upload text layer")
-        payload = document.tobytes()
-        document.close()
+        payload = build_pdf_bytes("PDF upload text layer")
 
         manifest = build_uploaded_file_manifest(
             payload,
