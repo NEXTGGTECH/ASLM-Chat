@@ -365,6 +365,8 @@ def _fetch_favicon_candidate(session: Any, url: str) -> tuple[str, bytes] | None
         if not content_type:
             return None
         return content_type, content
+    except Exception:
+        return None
     finally:
         response.close()
 
@@ -2918,6 +2920,46 @@ def docker_status_refresh_api(request):
     )
 
 
+# Return the cached favicon payload for one domain, resolving and caching it on a cache miss.
+def _get_favicon_payload(domain: str, *, allow_network: bool = True) -> tuple[str, bytes] | None:
+    normalized = _normalize_favicon_domain(domain)
+    if not normalized:
+        return None
+
+    # Serve from the in-memory cache first (an empty entry is a cached "not found"), then the disk cache.
+    now = time.time()
+    with _favicon_cache_lock:
+        cached = _favicon_cache.get(normalized)
+        if cached and cached[0] > now:
+            return (cached[1], cached[2]) if cached[2] else None
+
+        disk_cached = _read_favicon_disk_cache(normalized, now)
+        if disk_cached:
+            content_type, content = disk_cached
+            _favicon_cache[normalized] = (now + FAVICON_CACHE_TTL_SECONDS, content_type, content)
+            return content_type, content
+
+    if not allow_network:
+        return None
+
+    # Cache miss: resolve over the network outside the lock, then cache the icon (or the failure).
+    try:
+        resolved = _resolve_favicon_content(normalized)
+    except Exception:
+        logger.warning("Favicon resolution failed for %s", normalized, exc_info=True)
+        resolved = None
+    with _favicon_cache_lock:
+        if resolved:
+            content_type, content = resolved
+            expires_at = now + FAVICON_CACHE_TTL_SECONDS
+            _favicon_cache[normalized] = (expires_at, content_type, content)
+            _write_favicon_disk_cache(normalized, content_type, content, expires_at)
+            return content_type, content
+
+        _favicon_cache[normalized] = (now + FAVICON_NEGATIVE_CACHE_TTL_SECONDS, "", b"")
+    return None
+
+
 # Resolve and proxy a stable favicon for a search result domain.
 def favicon_api(request):
     # Build one inline image HTTP response from the icon bytes, cacheable for a week.
@@ -2934,34 +2976,10 @@ def favicon_api(request):
     if not domain:
         return JsonResponse({"error": "Domain is required"}, status=400)
 
-    # Serve from the in-memory cache first (an empty entry is a cached "not found"), then the disk cache.
-    now = time.time()
-    with _favicon_cache_lock:
-        cached = _favicon_cache.get(domain)
-        if cached and cached[0] > now:
-            content_type, content = cached[1], cached[2]
-            if content:
-                return image_response(content_type, content)
-            return HttpResponse(status=404)
-
-        disk_cached = _read_favicon_disk_cache(domain, now)
-        if disk_cached:
-            content_type, content = disk_cached
-            _favicon_cache[domain] = (now + FAVICON_CACHE_TTL_SECONDS, content_type, content)
-            return image_response(content_type, content)
-
-    # Cache miss: resolve over the network outside the lock, then cache the icon (or the failure).
-    resolved = _resolve_favicon_content(domain)
-    with _favicon_cache_lock:
-        if resolved:
-            content_type, content = resolved
-            expires_at = now + FAVICON_CACHE_TTL_SECONDS
-            _favicon_cache[domain] = (expires_at, content_type, content)
-            _write_favicon_disk_cache(domain, content_type, content, expires_at)
-            return image_response(content_type, content)
-
-        _favicon_cache[domain] = (now + FAVICON_NEGATIVE_CACHE_TTL_SECONDS, "", b"")
-
+    payload = _get_favicon_payload(domain)
+    if payload:
+        content_type, content = payload
+        return image_response(content_type, content)
     return HttpResponse(status=404)
 
 

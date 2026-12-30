@@ -9,6 +9,7 @@ import {
   citationSourceForId,
   createCitationRegistry,
   decorateCitationsInHtml as decorateCitationHandlesInHtml,
+  faviconUrlForDomain,
   normalizeCitationBrackets as normalizeCitationHandleBrackets,
   normalizeCitationSpacing as normalizeCitationHandleSpacing,
   replaceCitationHandlesWithSourceUrls
@@ -789,13 +790,9 @@ export function createMessagesUi(context, dependencies) {
     }
   }
 
-  // Build the favicon proxy URL for one domain.
+  // Build the favicon proxy URL for one domain, honoring an exported page override when present.
   function localFaviconUrlForDomain(domain) {
-    const cleanDomain = String(domain || '').trim().replace(/^www\./i, '');
-    if (!cleanDomain || /[^a-z0-9.-]/i.test(cleanDomain)) {
-      return '';
-    }
-    return `/api/favicon/?domain=${encodeURIComponent(cleanDomain)}`;
+    return faviconUrlForDomain(domain);
   }
 
   // Report whether a source record includes extracted preview text.

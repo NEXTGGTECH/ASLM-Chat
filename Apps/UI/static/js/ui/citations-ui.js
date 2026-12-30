@@ -108,6 +108,14 @@ function safeExternalUrl(value) {
   }
 }
 
+// Resolve a favicon override provided by an exported chat page, or return null when none is installed.
+function resolveFaviconOverride(domain) {
+  if (typeof window === 'undefined' || typeof window.__aslmFaviconUrl !== 'function') {
+    return null;
+  }
+  return window.__aslmFaviconUrl(String(domain || '').trim().replace(/^www\./i, '')) || '';
+}
+
 // Resolve one favicon URL from external links or the local favicon proxy.
 function safeFaviconUrl(value) {
   const rawValue = String(value || '').trim();
@@ -115,6 +123,23 @@ function safeFaviconUrl(value) {
     return '';
   }
   if (rawValue.startsWith('/api/favicon/')) {
+    const domainMatch = rawValue.match(/[?&]domain=([^&]+)/i);
+    if (domainMatch) {
+      let domain = '';
+      try {
+        domain = decodeURIComponent(domainMatch[1].replace(/\+/g, ' '));
+      } catch (_error) {
+        domain = '';
+      }
+      const override = resolveFaviconOverride(domain);
+      if (override !== null) {
+        return override;
+      }
+    }
+    return rawValue;
+  }
+  // Accept relative asset paths created by the export viewer's favicon override.
+  if (rawValue.startsWith('assets/')) {
     return rawValue;
   }
   return safeExternalUrl(rawValue);
@@ -130,11 +155,16 @@ function domainFromUrl(value) {
 }
 
 // Build the favicon proxy URL for one domain when the name is safe.
-function faviconUrlForDomain(domain) {
+export function faviconUrlForDomain(domain) {
   const cleanDomain = String(domain || '').trim().replace(/^www\./i, '');
-  return cleanDomain && !/[^a-z0-9.-]/i.test(cleanDomain)
-    ? `/api/favicon/?domain=${encodeURIComponent(cleanDomain)}`
-    : '';
+  if (!cleanDomain || /[^a-z0-9.-]/i.test(cleanDomain)) {
+    return '';
+  }
+  const override = resolveFaviconOverride(cleanDomain);
+  if (override !== null) {
+    return override;
+  }
+  return `/api/favicon/?domain=${encodeURIComponent(cleanDomain)}`;
 }
 
 // Read the best display domain from one citation source record.

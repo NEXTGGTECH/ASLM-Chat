@@ -12,7 +12,8 @@ from typing import Any, Iterable
 from urllib.parse import urlparse
 
 from Apps.Data.models import Chat, ChatBranch, MessageAttachment, MessageImage
-from Services.upload_storage import load_upload_manifest, resolve_uploaded_file_host_path
+from Apps.UI.chat_export_html import build_chat_html, collect_export_favicons, export_assets
+from Services.upload_storage import load_upload_manifest, public_upload_payload, resolve_uploaded_file_host_path
 from Tools.deep_research.export import safe_filename
 from Tools.generative_ui.server import latest_widget_entries, widget_text
 
@@ -176,6 +177,55 @@ def _serialize_attachment(record: MessageAttachment | MessageImage, archive_path
     return payload
 
 
+# Describe a stored attachment or legacy image for the HTML viewer, pointing at its archive file.
+def _viewer_attachment_record(
+    record: MessageAttachment | MessageImage,
+    archive_path: str,
+    size_bytes: int,
+) -> dict[str, Any]:
+    if isinstance(record, MessageAttachment):
+        payload = {
+            "id": record.id,
+            "record_type": "attachment",
+            "kind": record.kind,
+            "name": record.name,
+            "mime_type": record.mime_type,
+            "size_bytes": record.size_bytes,
+            "order": record.order,
+            "content_url": archive_path,
+            "url": record.name if record.kind == "url" else "",
+        }
+        if record.kind != "url":
+            payload["data_url"] = archive_path
+        return payload
+    return {
+        "id": record.id,
+        "record_type": "image",
+        "kind": "image",
+        "name": f"image-{record.order + 1}",
+        "mime_type": record.mime_type,
+        "size_bytes": size_bytes,
+        "order": record.order,
+        "content_url": archive_path,
+        "data_url": archive_path,
+    }
+
+
+# Build the assistant-only activity fields rendered by the HTML viewer for one stored message.
+def _viewer_activity_fields(message: Any) -> dict[str, Any]:
+    if message.role != "assistant":
+        return {}
+    from Apps.API.views import _build_activity_segments, _message_has_reasoning_segments
+
+    segments = _build_activity_segments(message)
+    if not segments:
+        return {}
+    return {
+        "activity_segments": segments,
+        "reasoning_mode": _message_has_reasoning_segments(message),
+    }
+
+
 # Collect the distinct uploaded-file ids referenced by "uploaded_file_context" transcript entries, in
 # order of first appearance. Ids may be plain values or dicts with "file_id"/"id".
 def _uploaded_file_ids(transcript: Any) -> list[str]:
@@ -198,8 +248,9 @@ def _uploaded_file_ids(transcript: Any) -> list[str]:
     return result
 
 
-# Build the portable chat export and return it as ZIP bytes: a readable chat.md, a lossless chat.json
-# and every attachment, image and uploaded file under attachments/.
+# Build the portable chat export and return it as ZIP bytes: a readable chat.md, a lossless chat.json,
+# a browser-viewable chat.html with its viewer assets and favicons, and every attachment, image and
+# uploaded file under attachments/.
 def build_chat_archive(chat: Chat) -> bytes:
     # Collect the messages and the accumulators shared by all export parts.
     messages = list(chat.messages.order_by("created_at", "id").prefetch_related("attachments", "images"))
@@ -207,6 +258,7 @@ def build_chat_archive(chat: Chat) -> bytes:
     used_names: set[str] = set()
     archive_assets: list[tuple[str, bytes]] = []
     json_messages: list[dict[str, Any]] = []
+    viewer_messages: list[dict[str, Any]] = []
     markdown_parts = [f"# {chat.title}", ""]
 
     # Record the branch origin, when this chat was created by branching another one.
@@ -237,6 +289,7 @@ def build_chat_archive(chat: Chat) -> bytes:
             if summary:
                 markdown_parts.extend([link_citations(summary, registry), ""])
         attachment_payloads: list[dict[str, Any]] = []
+        viewer_attachments: list[dict[str, Any]] = []
 
         # Stored attachments and legacy images: decode each payload into an archive file.
         records: list[MessageAttachment | MessageImage] = [*message.attachments.all(), *message.images.all()]
@@ -250,8 +303,10 @@ def build_chat_archive(chat: Chat) -> bytes:
                 original_name = fallback
             asset_name = _unique_asset_name(original_name, used_names, fallback)
             archive_path = f"attachments/{asset_name}"
-            archive_assets.append((archive_path, _decode_payload(record.data)))
+            payload_bytes = _decode_payload(record.data)
+            archive_assets.append((archive_path, payload_bytes))
             attachment_payloads.append(_serialize_attachment(record, archive_path))
+            viewer_attachments.append(_viewer_attachment_record(record, archive_path, len(payload_bytes)))
             markdown_parts.append(f"- Attachment: [{asset_name}]({archive_path})")
 
         # Uploaded files referenced by the transcript: copy those that still exist on disk.
@@ -277,6 +332,13 @@ def build_chat_archive(chat: Chat) -> bytes:
                 "size_bytes": int(manifest.get("size_bytes") or len(file_bytes)),
                 "archive_path": archive_path,
             })
+            viewer_upload = public_upload_payload(manifest)
+            viewer_upload.update({
+                "kind": "file",
+                "content_url": archive_path,
+                "data_url": archive_path,
+            })
+            viewer_attachments.append(viewer_upload)
             markdown_parts.append(f"- Uploaded file: [{asset_name}]({archive_path})")
 
         # Close the attachment list and append the raw transcript as a collapsible block.
@@ -302,6 +364,16 @@ def build_chat_archive(chat: Chat) -> bytes:
             "llm_transcript": message.llm_transcript,
             "attachments": attachment_payloads,
         })
+        viewer_message: dict[str, Any] = {
+            "id": message.id,
+            "role": message.role,
+            "content": message.content,
+            "created_at": timestamp,
+        }
+        viewer_message.update(_viewer_activity_fields(message))
+        if viewer_attachments:
+            viewer_message["attachments"] = viewer_attachments
+        viewer_messages.append(viewer_message)
 
     # Assemble the lossless JSON document.
     export_payload = {
@@ -319,11 +391,23 @@ def build_chat_archive(chat: Chat) -> bytes:
         "messages": json_messages,
     }
 
-    # Write chat.md, chat.json and the collected files into an in-memory ZIP.
+    # Resolve favicons for the sources shown by the HTML viewer so the page renders them offline.
+    try:
+        favicon_assets, favicon_map = collect_export_favicons(viewer_messages, registry.values())
+    except Exception:
+        # Favicons are optional; the viewer falls back to domain letters and the export still completes.
+        favicon_assets, favicon_map = [], {}
+
+    # Write chat.md, chat.json, chat.html, the viewer assets and the collected files into an in-memory ZIP.
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("chat.md", "\n".join(markdown_parts).rstrip() + "\n")
         archive.writestr("chat.json", json.dumps(export_payload, ensure_ascii=False, indent=2) + "\n")
+        archive.writestr("chat.html", build_chat_html(chat.title, viewer_messages, favicon_map))
+        for asset_path, asset_bytes in export_assets():
+            archive.writestr(asset_path, asset_bytes)
+        for archive_path, favicon_bytes in favicon_assets:
+            archive.writestr(archive_path, favicon_bytes)
         for archive_path, payload in archive_assets:
             archive.writestr(archive_path, payload)
     return buffer.getvalue()
