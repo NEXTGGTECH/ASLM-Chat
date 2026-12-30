@@ -4495,6 +4495,8 @@
   color: var(--c-text-muted);
   font-size: 13px;
   line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .msg-citation-preview-date {
