@@ -133,7 +133,7 @@ from Apps.UI.chat_export import (
     build_chat_html_document,
     build_chat_json,
     build_chat_markdown,
-    export_filename,
+    export_content_disposition,
 )
 from Apps.UI import STATIC_CACHE_VERSION, chat_generation
 from Tools.system_prompts import is_instant_generation
@@ -2601,7 +2601,7 @@ def export_chat_api(request, chat_id):
             payload = build_chat_json(chat)
             content_type = "application/json; charset=utf-8"
         response = HttpResponse(payload.encode("utf-8"), content_type=content_type)
-        response["Content-Disposition"] = f'attachment; filename="{export_filename(chat, export_format)}"'
+        response["Content-Disposition"] = export_content_disposition(chat, export_format)
         return response
     except Chat.DoesNotExist:
         return JsonResponse({"error": "Chat not found"}, status=404)

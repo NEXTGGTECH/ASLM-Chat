@@ -5,15 +5,16 @@ from __future__ import annotations
 import json
 import re
 from typing import Any, Iterable
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from django.db.models import Prefetch
 
 from Apps.Data.models import Chat, ChatBranch, MessageAttachment, MessageImage
 from Apps.UI.chat_export_html import build_chat_html as render_chat_html
+from Apps.UI.chat_export_widgets import render_widget, widget_export_stylesheet
 from Services.upload_storage import load_upload_manifest, public_upload_payload
 from Tools.deep_research.export import safe_filename
-from Tools.generative_ui.server import latest_widget_entries, widget_text
+from Tools.generative_ui.server import latest_widget_entries, widget_payload
 
 
 # Opaque citation handle formats: S1, source-3, source-abc-3 and c<id>-<n>.
@@ -242,6 +243,93 @@ def _viewer_activity_fields(message: Any) -> dict[str, Any]:
     }
 
 
+# Return the visible widget referenced by one activity segment when it is a Generative UI tool.
+def _widget_for_segment(segment: Any, widgets: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    if not isinstance(segment, dict) or segment.get("type") != "tool":
+        return None
+    structured = segment.get("structuredContent")
+    widget = structured.get("widget") if isinstance(structured, dict) else None
+    widget_id = str(widget.get("id") or "") if isinstance(widget, dict) else ""
+    if widget_id not in widgets:
+        return None
+    server_id = str(segment.get("serverId") or segment.get("server_id") or "")
+    alias = str(segment.get("alias") or "")
+    if server_id != "aslm:generative_ui" and not re.match(
+        r"^(?:render_(?:custom_)?widget|edit_widget|widget_snapshot_[a-f0-9]{32})(?:__\d+)?$", alias,
+    ):
+        return None
+    return widgets[widget_id]
+
+
+# Append one rendered widget and its shared stylesheet to the Markdown message parts.
+def _append_markdown_widget(
+    parts: list[str],
+    widget: dict[str, Any],
+    registry: dict[str, str],
+    state: dict[str, bool],
+) -> None:
+    widget_html = render_widget(widget)
+    if widget_html:
+        if not state.get("styles_emitted"):
+            parts.extend([widget_export_stylesheet(), ""])
+            state["styles_emitted"] = True
+        parts.extend([widget_html, ""])
+        return
+    summary = "\n\n".join(str(part) for part in (widget.get("title"), widget.get("summary")) if part)
+    if summary:
+        parts.extend([link_citations(summary, registry), ""])
+
+
+# Append visible message text and widgets to Markdown parts in transcript order.
+def _append_markdown_message_parts(
+    message: Any,
+    parts: list[str],
+    registry: dict[str, str],
+    state: dict[str, bool],
+) -> None:
+    content = str(message.content or "")
+    if message.role == "assistant" and message.llm_transcript:
+        from Apps.API.views import _build_activity_segments
+
+        widgets: dict[str, dict[str, Any]] = {}
+        for entry in latest_widget_entries(message.llm_transcript):
+            widget = widget_payload(entry)
+            if isinstance(widget, dict) and widget.get("id"):
+                widgets[str(widget["id"])] = widget
+
+        # Emit text and widget blocks in the order reconstructed from the stored transcript.
+        emitted: set[str] = set()
+        has_text = False
+        for segment in _build_activity_segments(message):
+            if not isinstance(segment, dict):
+                continue
+            if segment.get("type") == "text":
+                text = str(segment.get("content") or "").strip()
+                if text:
+                    parts.extend([link_citations(text, registry), ""])
+                    has_text = True
+            elif segment.get("type") == "tool":
+                widget = _widget_for_segment(segment, widgets)
+                if widget and str(widget["id"]) not in emitted:
+                    emitted.add(str(widget["id"]))
+                    _append_markdown_widget(parts, widget, registry, state)
+
+        # Keep widgets that were not referenced by an activity segment at the end of the message.
+        for widget_id, widget in widgets.items():
+            if widget_id not in emitted:
+                _append_markdown_widget(parts, widget, registry, state)
+        if not has_text and content:
+            parts.extend([link_citations(content, registry), ""])
+        return
+
+    if content:
+        parts.extend([link_citations(content, registry), ""])
+    for entry in latest_widget_entries(message.llm_transcript or []):
+        widget = widget_payload(entry)
+        if isinstance(widget, dict):
+            _append_markdown_widget(parts, widget, registry, state)
+
+
 # Collect the distinct uploaded-file ids referenced by "uploaded_file_context" transcript entries, in
 # order of first appearance. Ids may be plain values or dicts with "file_id"/"id".
 def _uploaded_file_ids(transcript: Any) -> list[str]:
@@ -265,7 +353,12 @@ def _uploaded_file_ids(transcript: Any) -> list[str]:
 
 
 # Collect the shared chat export data: Markdown, lossless JSON payload, and optional HTML viewer messages.
-def _collect_chat_export(chat: Chat, *, include_viewer: bool = False) -> dict[str, Any]:
+def _collect_chat_export(
+    chat: Chat,
+    *,
+    include_viewer: bool = False,
+    include_markdown: bool = True,
+) -> dict[str, Any]:
     # Load message and attachment metadata only so attachment payloads are never read from the database.
     messages = list(
         chat.messages.order_by("created_at", "id").prefetch_related(
@@ -284,7 +377,8 @@ def _collect_chat_export(chat: Chat, *, include_viewer: bool = False) -> dict[st
     registry = citation_registry(message.llm_transcript for message in messages)
     json_messages: list[dict[str, Any]] = []
     viewer_messages: list[dict[str, Any]] = []
-    markdown_parts = [f"# {chat.title}", ""]
+    markdown_parts = [f"# {chat.title}", ""] if include_markdown else []
+    markdown_state: dict[str, bool] = {}
 
     # Record the branch origin, when this chat was created by branching another one.
     try:
@@ -299,20 +393,19 @@ def _collect_chat_export(chat: Chat, *, include_viewer: bool = False) -> dict[st
             "source_message_id": incoming.source_message_id,
             "child_message_id": incoming.child_message_id,
         }
-        markdown_parts.extend([
-            f"> Branched from [{incoming.source_chat.title}](/chat/{incoming.source_chat_id}/).",
-            "",
-        ])
+        if include_markdown:
+            markdown_parts.extend([
+                f"> Branched from [{incoming.source_chat.title}](/chat/{incoming.source_chat_id}/).",
+                "",
+            ])
 
     # Render each message into Markdown, JSON, and optional HTML viewer structures.
     for message in messages:
         role_label = "User" if message.role == "user" else ("Assistant" if message.role == "assistant" else "System")
         timestamp = message.created_at.isoformat()
-        markdown_parts.extend([f"## {role_label} — {timestamp}", "", link_citations(message.content, registry), ""])
-        for entry in latest_widget_entries(message.llm_transcript or []):
-            summary = widget_text(entry)
-            if summary:
-                markdown_parts.extend([link_citations(summary, registry), ""])
+        if include_markdown:
+            markdown_parts.extend([f"## {role_label} — {timestamp}", ""])
+            _append_markdown_message_parts(message, markdown_parts, registry, markdown_state)
         attachment_payloads: list[dict[str, Any]] = []
         viewer_attachments: list[dict[str, Any]] = []
 
@@ -326,7 +419,8 @@ def _collect_chat_export(chat: Chat, *, include_viewer: bool = False) -> dict[st
             )
             metadata = _attachment_metadata(record, fallback)
             attachment_payloads.append(metadata)
-            markdown_parts.append(_attachment_markdown_line("Attachment", metadata))
+            if include_markdown:
+                markdown_parts.append(_attachment_markdown_line("Attachment", metadata))
             if include_viewer:
                 record_type = "attachment" if isinstance(record, MessageAttachment) else "image"
                 viewer_attachments.append(_viewer_attachment_metadata(metadata, record_type))
@@ -339,26 +433,15 @@ def _collect_chat_export(chat: Chat, *, include_viewer: bool = False) -> dict[st
             upload = public_upload_payload(manifest)
             upload_metadata = _json_upload_metadata(file_id, upload)
             attachment_payloads.append(upload_metadata)
-            markdown_parts.append(_attachment_markdown_line("Uploaded file", upload_metadata))
+            if include_markdown:
+                markdown_parts.append(_attachment_markdown_line("Uploaded file", upload_metadata))
             if include_viewer:
                 viewer_attachments.append(_viewer_upload_metadata(upload))
 
-        # Close the attachment list and append the sanitized transcript as a collapsible block.
+        # Close the Markdown attachment list and sanitize the transcript kept by the JSON export.
         export_transcript = _strip_file_payloads(message.llm_transcript)
-        if attachment_payloads:
+        if include_markdown and attachment_payloads:
             markdown_parts.append("")
-        if message.llm_transcript:
-            markdown_parts.extend([
-                "<details>",
-                "<summary>Full reasoning and tool transcript (JSON)</summary>",
-                "",
-                "```json",
-                json.dumps(export_transcript, ensure_ascii=False, indent=2),
-                "```",
-                "",
-                "</details>",
-                "",
-            ])
         json_messages.append({
             "id": message.id,
             "role": message.role,
@@ -394,8 +477,9 @@ def _collect_chat_export(chat: Chat, *, include_viewer: bool = False) -> dict[st
         "citations": registry,
         "messages": json_messages,
     }
+    markdown_text = "\n".join(markdown_parts).rstrip() + "\n" if include_markdown else ""
     return {
-        "markdown": "\n".join(markdown_parts).rstrip() + "\n",
+        "markdown": markdown_text,
         "payload": export_payload,
         "viewer_messages": viewer_messages,
     }
@@ -403,21 +487,31 @@ def _collect_chat_export(chat: Chat, *, include_viewer: bool = False) -> dict[st
 
 # Build the Markdown export for one chat without attachment files or binary payloads.
 def build_chat_markdown(chat: Chat) -> str:
-    return _collect_chat_export(chat)["markdown"]
+    return _collect_chat_export(chat, include_markdown=True)["markdown"]
 
 
 # Build the lossless JSON export for one chat with attachment metadata only.
 def build_chat_json(chat: Chat) -> str:
-    payload = _collect_chat_export(chat)["payload"]
+    payload = _collect_chat_export(chat, include_markdown=False)["payload"]
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
 
 # Build the standalone single-file HTML export for one chat with inlined viewer assets.
 def build_chat_html_document(chat: Chat) -> str:
-    data = _collect_chat_export(chat, include_viewer=True)
+    data = _collect_chat_export(chat, include_viewer=True, include_markdown=False)
     return render_chat_html(chat.title, data["viewer_messages"])
 
 
 # Return the download file name for one chat export with the requested extension.
 def export_filename(chat: Chat, extension: str) -> str:
     return safe_filename(chat.title, extension)
+
+
+# Build an RFC 6266 Content-Disposition value with an ASCII fallback and a UTF-8 file name.
+def export_content_disposition(chat: Chat, extension: str) -> str:
+    filename = export_filename(chat, extension)
+    stem = filename.rsplit(".", 1)[0]
+    ascii_stem = re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip("-._")[:96] or "chat"
+    ascii_filename = f"{ascii_stem}.{extension}"
+    encoded = quote(filename, safe="")
+    return f"attachment; filename=\"{ascii_filename}\"; filename*=UTF-8''{encoded}"

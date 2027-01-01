@@ -1864,10 +1864,11 @@ class ToolApiTests(ToolRegistryTestMixin, TestCase):
         self.assertEqual(markdown_response.status_code, 200)
         markdown = markdown_response.content.decode("utf-8")
         self.assertIn("[CABC-1](https://example.com/source)", markdown)
-        self.assertIn('"thinking": "Do not shorten"', markdown)
         self.assertIn("chart.png", markdown)
         self.assertNotIn("attachments/chart.png", markdown)
         self.assertNotIn("png-bytes", markdown)
+        self.assertNotIn("Full reasoning and tool transcript", markdown)
+        self.assertNotIn("llm_transcript", markdown)
 
         self.assertEqual(json_response.status_code, 200)
         payload = json.loads(json_response.content)

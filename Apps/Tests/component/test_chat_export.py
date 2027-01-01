@@ -200,6 +200,65 @@ class ChatExportHtmlTests(TestCase):
         assert "iVBORw0KGgo=" not in build_chat_json(self.chat)
         assert "iVBORw0KGgo=" not in build_chat_markdown(self.chat)
 
+    # Verify that Markdown export embeds each widget as a styled self-contained HTML block.
+    def test_markdown_export_embeds_widget_html(self):
+        markdown = build_chat_markdown(self.chat)
+
+        assert '<div class="aslm-widget-export">' in markdown
+        assert '<section class="chat-widget"' in markdown
+        assert '<h3 class="widget-title">Notes</h3>' in markdown
+        assert "A small table" in markdown
+        assert 'class="widget-block widget-block-table"' in markdown
+        assert '<table class="widget-table">' in markdown
+        assert '<th scope="col">Key</th>' in markdown
+        assert '<td>a</td><td>1</td>' in markdown
+        assert "<style>" in markdown
+        assert ".widget-table" in markdown
+        assert "chat-widget" in markdown
+        assert "Full reasoning and tool transcript" not in markdown
+        assert "llm_transcript" not in markdown
+
+    # Verify that Markdown places widgets where their tool calls appear relative to assistant text.
+    def test_markdown_export_places_widget_at_transcript_position(self):
+        chat = Chat.objects.create(title="Order test")
+        transcript = [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "function": {
+                        "name": "aslm__render_widget",
+                        "arguments": json.dumps({"title": "Inline"}),
+                    },
+                }],
+            },
+            {
+                "role": "tool",
+                "alias": "aslm__render_widget",
+                "tool_id": "render_widget",
+                "server_id": "aslm:generative_ui",
+                "tool_ui": {"kind": "generative_widget", "status": "done"},
+                "structured_content": {"widget": {
+                    "version": 1,
+                    "revision": 1,
+                    "id": "c" * 32,
+                    "title": "Inline",
+                    "summary": "Inline widget",
+                    "blocks": [{"type": "text", "text": "Widget body"}],
+                }},
+            },
+            {"role": "assistant", "content": "Final answer after widget"},
+        ]
+        Message.objects.create(chat=chat, role=MessageRole.ASSISTANT, content="Final answer after widget",
+                               llm_transcript=transcript)
+
+        markdown = build_chat_markdown(chat)
+
+        assert "Widget body" in markdown
+        assert "Final answer after widget" in markdown
+        assert markdown.index("Widget body") < markdown.index("Final answer after widget")
+        assert "Full reasoning and tool transcript" not in markdown
+
     # Verify that Markdown and JSON exports contain attachment metadata without binary file contents.
     def test_markdown_and_json_export_attachment_metadata_only(self):
         markdown = build_chat_markdown(self.chat)
@@ -241,6 +300,20 @@ class ChatExportHtmlTests(TestCase):
             assert response["Content-Type"].startswith(content_type)
             assert f'filename="{filename}"' in response["Content-Disposition"]
             assert marker in response.content.decode("utf-8")
+
+    # Verify that a Cyrillic chat title uses an ASCII fallback and a UTF-8 RFC 5987 file name.
+    def test_export_endpoint_encodes_unicode_filename(self):
+        chat = Chat.objects.create(title="Одиночная буква ю")
+        url = reverse("export_chat_api", args=[chat.id])
+
+        for export_format in ("html", "md", "json"):
+            response = self.client.get(url, {"format": export_format})
+
+            assert response.status_code == 200
+            header = response["Content-Disposition"]
+            assert header.startswith(f'attachment; filename="chat.{export_format}"; filename*=UTF-8\'\'')
+            assert "%D0%9E%D0%B4%D0%B8%D0%BD%D0%BE%D1%87%D0%BD%D0%B0%D1%8F" in header
+            assert header.endswith(f".{export_format}")
 
     # Verify that the download endpoint rejects a missing or unsupported export format.
     def test_export_endpoint_rejects_invalid_format(self):
