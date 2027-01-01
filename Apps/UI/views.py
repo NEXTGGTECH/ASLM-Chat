@@ -129,7 +129,12 @@ from Apps.Data.models import (
     OllamaPreset,
     OpenAiPreset,
 )
-from Apps.UI.chat_export import archive_filename, build_chat_archive
+from Apps.UI.chat_export import (
+    build_chat_html_document,
+    build_chat_json,
+    build_chat_markdown,
+    export_filename,
+)
 from Apps.UI import STATIC_CACHE_VERSION, chat_generation
 from Tools.system_prompts import is_instant_generation
 from Apps.UI.host_theme_bridge import build_host_theme_template_context
@@ -2575,15 +2580,28 @@ def delete_chat_api(request, chat_id):
         return JsonResponse({"error": str(exc)}, status=500)
 
 
-# Download a lossless portable archive of one entire chat.
+# Download one chat as HTML, Markdown, or JSON in the format requested by the query parameter.
 def export_chat_api(request, chat_id):
     if request.method != "GET":
         return JsonResponse({"error": "Invalid request method"}, status=405)
 
+    export_format = str(request.GET.get("format") or "").strip().lower()
+    if export_format not in {"html", "md", "json"}:
+        return JsonResponse({"error": "Invalid export format"}, status=400)
+
     try:
         chat = Chat.objects.get(id=chat_id)
-        response = HttpResponse(build_chat_archive(chat), content_type="application/zip")
-        response["Content-Disposition"] = f'attachment; filename="{archive_filename(chat)}"'
+        if export_format == "html":
+            payload = build_chat_html_document(chat)
+            content_type = "text/html; charset=utf-8"
+        elif export_format == "md":
+            payload = build_chat_markdown(chat)
+            content_type = "text/markdown; charset=utf-8"
+        else:
+            payload = build_chat_json(chat)
+            content_type = "application/json; charset=utf-8"
+        response = HttpResponse(payload.encode("utf-8"), content_type=content_type)
+        response["Content-Disposition"] = f'attachment; filename="{export_filename(chat, export_format)}"'
         return response
     except Chat.DoesNotExist:
         return JsonResponse({"error": "Chat not found"}, status=404)

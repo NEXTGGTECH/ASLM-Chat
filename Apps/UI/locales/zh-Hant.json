@@ -67,7 +67,10 @@
     "noPreviousChats": "尚無先前的對話",
     "chatOptions": "對話選項",
     "rename": "重新命名",
-    "download": "下載對話",
+    "exportChat": "匯出對話",
+    "exportAsHtml": "匯出為 HTML",
+    "exportAsMd": "匯出為 MD",
+    "exportAsJson": "匯出為 JSON",
     "delete": "刪除",
     "ago": "{time} 前"
   },

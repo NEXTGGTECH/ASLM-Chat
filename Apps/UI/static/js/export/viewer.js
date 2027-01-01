@@ -167,12 +167,14 @@ function bindViewerEvents(messagesUi, context) {
   });
 }
 
-// Register exported favicon paths for the source chips and citation previews rendered by the page.
+// Resolve favicons from the original source site for the source chips and citation previews.
 function installExportFavicons() {
-  const favicons = parseJsonScript('aslmExportFavicons') || {};
   window.__aslmFaviconUrl = function resolveExportFavicon(domain) {
     const cleanDomain = String(domain || '').trim().replace(/^www\./i, '').toLowerCase();
-    return Object.prototype.hasOwnProperty.call(favicons, cleanDomain) ? favicons[cleanDomain] : '';
+    if (!cleanDomain || /[^a-z0-9.-]/i.test(cleanDomain)) {
+      return '';
+    }
+    return `https://${cleanDomain}/favicon.ico`;
   };
 }
 

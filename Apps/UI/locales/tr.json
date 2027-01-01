@@ -75,7 +75,10 @@
     "noPreviousChats": "Önceki sohbet yok",
     "chatOptions": "Sohbet seçenekleri",
     "rename": "Yeniden adlandır",
-    "download": "Sohbeti indir",
+    "exportChat": "Sohbeti dışa aktar",
+    "exportAsHtml": "HTML olarak dışa aktar",
+    "exportAsMd": "MD olarak dışa aktar",
+    "exportAsJson": "JSON olarak dışa aktar",
     "delete": "Sil",
     "ago": "{time} önce"
   },

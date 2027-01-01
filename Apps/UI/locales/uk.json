@@ -83,7 +83,10 @@
     "noPreviousChats": "Немає попередніх чатів",
     "chatOptions": "Параметри чату",
     "rename": "Перейменувати",
-    "download": "Завантажити чат",
+    "exportChat": "Експортувати чат",
+    "exportAsHtml": "Експортувати як HTML",
+    "exportAsMd": "Експортувати як MD",
+    "exportAsJson": "Експортувати як JSON",
     "delete": "Видалити",
     "ago": "{time} тому"
   },

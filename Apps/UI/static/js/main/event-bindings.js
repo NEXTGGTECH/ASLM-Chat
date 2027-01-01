@@ -761,8 +761,32 @@ export function bindEventHandlers(context, dependencies) {
     chatController.renameActiveMenuChat();
   });
 
-  $('#chatDownloadBtn').on('click', function onDownloadChatClick() {
-    chatController.downloadActiveMenuChat();
+  $(document).on('mouseenter', '.chat-item-export-menu', function onExportMenuEnter() {
+    historyUi.openExportSubmenu($(this));
+  });
+
+  $(document).on('mouseleave', '.chat-item-export-menu', function onExportMenuLeave() {
+    historyUi.closeExportSubmenu($(this));
+  });
+
+  $(document).on('focusin', '.chat-item-export-menu', function onExportMenuFocus() {
+    historyUi.openExportSubmenu($(this));
+  });
+
+  $(document).on('focusout', '.chat-item-export-menu', function onExportMenuBlur(event) {
+    if (!$(event.relatedTarget).closest('.chat-item-export-menu').length) {
+      historyUi.closeExportSubmenu($(this));
+    }
+  });
+
+  $(document).on('click', '#chatExportBtn', function onExportMenuClick(event) {
+    event.preventDefault();
+    historyUi.openExportSubmenu($(this).closest('.chat-item-export-menu'));
+  });
+
+  $(document).on('click', '#chatExportSubmenu [data-export-format]', function onExportFormatClick(event) {
+    event.preventDefault();
+    chatController.exportActiveMenuChat($(this).attr('data-export-format'));
   });
 
   $('#chatDeleteBtn').on('click', function onDeleteChatClick() {

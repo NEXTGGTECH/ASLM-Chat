@@ -75,7 +75,10 @@
     "noPreviousChats": "No previous chats",
     "chatOptions": "Chat options",
     "rename": "Rename",
-    "download": "Download chat",
+    "exportChat": "Export chat",
+    "exportAsHtml": "Export as HTML",
+    "exportAsMd": "Export as MD",
+    "exportAsJson": "Export as JSON",
     "delete": "Delete",
     "ago": "{time} ago"
   },

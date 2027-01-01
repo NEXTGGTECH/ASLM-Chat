@@ -83,7 +83,10 @@
     "noPreviousChats": "Aucune discussion précédente",
     "chatOptions": "Options de la discussion",
     "rename": "Renommer",
-    "download": "Télécharger la discussion",
+    "exportChat": "Exporter la discussion",
+    "exportAsHtml": "Exporter en HTML",
+    "exportAsMd": "Exporter en MD",
+    "exportAsJson": "Exporter en JSON",
     "delete": "Supprimer",
     "ago": "il y a {time}"
   },

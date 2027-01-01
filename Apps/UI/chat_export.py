@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-import base64
-import io
 import json
 import re
-import zipfile
-from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import urlparse
 
+from django.db.models import Prefetch
+
 from Apps.Data.models import Chat, ChatBranch, MessageAttachment, MessageImage
-from Apps.UI.chat_export_html import build_chat_html, collect_export_favicons, export_assets
-from Services.upload_storage import load_upload_manifest, public_upload_payload, resolve_uploaded_file_host_path
+from Apps.UI.chat_export_html import build_chat_html as render_chat_html
+from Services.upload_storage import load_upload_manifest, public_upload_payload
 from Tools.deep_research.export import safe_filename
 from Tools.generative_ui.server import latest_widget_entries, widget_text
 
@@ -132,83 +130,101 @@ def link_citations(markdown: str, registry: dict[str, str]) -> str:
     return _CITATION_GROUP_RE.sub(replace, str(markdown or ""))
 
 
-# Return a safe, archive-unique file name for an attachment: strip directories and unsafe characters,
-# fall back to the given name when nothing is left, and add a "-N" suffix on case-insensitive collisions
-# with the names already recorded in used (the chosen name is added to it).
-def _unique_asset_name(name: str, used: set[str], fallback: str) -> str:
-    cleaned = re.sub(r"[^\w .()\-]+", "_", Path(name or fallback).name, flags=re.UNICODE).strip(" .") or fallback
-    stem, suffix = Path(cleaned).stem, Path(cleaned).suffix
-    candidate = cleaned
-    index = 2
-    while candidate.casefold() in used:
-        candidate = f"{stem}-{index}{suffix}"
-        index += 1
-    used.add(candidate.casefold())
-    return candidate
-
-
-# Decode a base64 attachment payload, accepting both raw base64 and a "data:" URL.
-def _decode_payload(value: str) -> bytes:
-    raw = str(value or "")
-    if raw.startswith("data:") and "," in raw:
-        raw = raw.split(",", 1)[1]
-    return base64.b64decode(raw, validate=False)
-
-
-# Describe a stored attachment or legacy image for the JSON export; archive_path is the file's location
-# inside the ZIP.
-def _serialize_attachment(record: MessageAttachment | MessageImage, archive_path: str) -> dict[str, Any]:
-    payload = {
-        "id": record.id,
-        "archive_path": archive_path,
-        "mime_type": record.mime_type,
-        "order": record.order,
-    }
-    if isinstance(record, MessageAttachment):
-        payload.update({
-            "kind": record.kind,
-            "name": record.name,
-            "size_bytes": record.size_bytes,
-            "extracted_text": record.extracted_text,
-            "extracted_text_ready": record.extracted_text_ready,
-        })
-    else:
-        payload.update({"kind": "image", "name": Path(archive_path).name, "legacy": True})
-    return payload
-
-
-# Describe a stored attachment or legacy image for the HTML viewer, pointing at its archive file.
-def _viewer_attachment_record(
+# Return the basic metadata of a stored attachment or legacy image without reading its payload.
+def _attachment_metadata(
     record: MessageAttachment | MessageImage,
-    archive_path: str,
-    size_bytes: int,
+    fallback_name: str,
 ) -> dict[str, Any]:
     if isinstance(record, MessageAttachment):
         payload = {
             "id": record.id,
-            "record_type": "attachment",
             "kind": record.kind,
-            "name": record.name,
+            "name": record.name or fallback_name,
             "mime_type": record.mime_type,
             "size_bytes": record.size_bytes,
             "order": record.order,
-            "content_url": archive_path,
-            "url": record.name if record.kind == "url" else "",
         }
-        if record.kind != "url":
-            payload["data_url"] = archive_path
+        if record.kind == "url" and record.name:
+            payload["url"] = record.name
         return payload
     return {
         "id": record.id,
-        "record_type": "image",
         "kind": "image",
-        "name": f"image-{record.order + 1}",
+        "name": fallback_name,
         "mime_type": record.mime_type,
-        "size_bytes": size_bytes,
         "order": record.order,
-        "content_url": archive_path,
-        "data_url": archive_path,
+        "legacy": True,
     }
+
+
+# Return the metadata-only attachment record consumed by the HTML viewer.
+def _viewer_attachment_metadata(metadata: dict[str, Any], record_type: str) -> dict[str, Any]:
+    payload = dict(metadata)
+    payload["record_type"] = record_type
+    return payload
+
+
+# Return the metadata-only uploaded-file record consumed by the HTML viewer without local URLs.
+def _viewer_upload_metadata(upload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "record_type": "attachment",
+        "kind": "file",
+        "name": upload["name"],
+        "mime_type": upload["mime_type"],
+        "size_bytes": upload["size_bytes"],
+        "status": upload["status"],
+        "display_kind": upload["display_kind"],
+        "type_label": upload["type_label"],
+        "pasted": upload["pasted"],
+    }
+
+
+# Return the metadata-only uploaded-file record stored in the JSON export.
+def _json_upload_metadata(file_id: str, upload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "file_id": file_id,
+        "kind": "uploaded_file",
+        "name": upload["name"],
+        "mime_type": upload["mime_type"],
+        "size_bytes": upload["size_bytes"],
+        "status": upload["status"],
+        "display_kind": upload["display_kind"],
+        "type_label": upload["type_label"],
+        "pasted": upload["pasted"],
+    }
+
+
+# Build a text-only Markdown line describing an attachment without linking to a missing file.
+def _attachment_markdown_line(label: str, metadata: dict[str, Any]) -> str:
+    details = [str(metadata.get("mime_type") or "").strip()]
+    size_bytes = metadata.get("size_bytes")
+    if isinstance(size_bytes, int) and size_bytes > 0:
+        details.append(f"{size_bytes} bytes")
+    detail_text = f" ({', '.join(part for part in details if part)})" if any(details) else ""
+    return f"- {label}: {metadata.get('name') or 'file'}{detail_text}"
+
+
+# Remove embedded file payloads and local file URLs from exported structures recursively.
+def _strip_file_payloads(value: Any) -> Any:
+    if isinstance(value, dict):
+        stripped: dict[str, Any] = {}
+        for key, nested in value.items():
+            if key in {
+                "data_base64",
+                "base64",
+                "data_url",
+                "dataUrl",
+                "content_url",
+                "contentUrl",
+                "download_url",
+                "downloadUrl",
+            }:
+                continue
+            stripped[key] = _strip_file_payloads(nested)
+        return stripped
+    if isinstance(value, list):
+        return [_strip_file_payloads(item) for item in value]
+    return value
 
 
 # Build the assistant-only activity fields rendered by the HTML viewer for one stored message.
@@ -221,7 +237,7 @@ def _viewer_activity_fields(message: Any) -> dict[str, Any]:
     if not segments:
         return {}
     return {
-        "activity_segments": segments,
+        "activity_segments": _strip_file_payloads(segments),
         "reasoning_mode": _message_has_reasoning_segments(message),
     }
 
@@ -248,15 +264,24 @@ def _uploaded_file_ids(transcript: Any) -> list[str]:
     return result
 
 
-# Build the portable chat export and return it as ZIP bytes: a readable chat.md, a lossless chat.json,
-# a browser-viewable chat.html with its viewer assets and favicons, and every attachment, image and
-# uploaded file under attachments/.
-def build_chat_archive(chat: Chat) -> bytes:
-    # Collect the messages and the accumulators shared by all export parts.
-    messages = list(chat.messages.order_by("created_at", "id").prefetch_related("attachments", "images"))
+# Collect the shared chat export data: Markdown, lossless JSON payload, and optional HTML viewer messages.
+def _collect_chat_export(chat: Chat, *, include_viewer: bool = False) -> dict[str, Any]:
+    # Load message and attachment metadata only so attachment payloads are never read from the database.
+    messages = list(
+        chat.messages.order_by("created_at", "id").prefetch_related(
+            Prefetch(
+                "attachments",
+                queryset=MessageAttachment.objects.only(
+                    "id", "message_id", "kind", "name", "mime_type", "size_bytes", "order",
+                ),
+            ),
+            Prefetch(
+                "images",
+                queryset=MessageImage.objects.only("id", "message_id", "mime_type", "order"),
+            ),
+        )
+    )
     registry = citation_registry(message.llm_transcript for message in messages)
-    used_names: set[str] = set()
-    archive_assets: list[tuple[str, bytes]] = []
     json_messages: list[dict[str, Any]] = []
     viewer_messages: list[dict[str, Any]] = []
     markdown_parts = [f"# {chat.title}", ""]
@@ -279,7 +304,7 @@ def build_chat_archive(chat: Chat) -> bytes:
             "",
         ])
 
-    # Render each message into the Markdown text and the JSON structure, collecting its files.
+    # Render each message into Markdown, JSON, and optional HTML viewer structures.
     for message in messages:
         role_label = "User" if message.role == "user" else ("Assistant" if message.role == "assistant" else "System")
         timestamp = message.created_at.isoformat()
@@ -291,57 +316,35 @@ def build_chat_archive(chat: Chat) -> bytes:
         attachment_payloads: list[dict[str, Any]] = []
         viewer_attachments: list[dict[str, Any]] = []
 
-        # Stored attachments and legacy images: decode each payload into an archive file.
+        # Record stored attachments and legacy images as metadata only; never read or decode their payloads.
         records: list[MessageAttachment | MessageImage] = [*message.attachments.all(), *message.images.all()]
         for index, record in enumerate(records, start=1):
-            if isinstance(record, MessageAttachment):
-                fallback = f"attachment-{message.id}-{index}"
-                original_name = record.name or fallback
-            else:
-                suffix = mimetype_suffix(record.mime_type)
-                fallback = f"image-{message.id}-{index}{suffix}"
-                original_name = fallback
-            asset_name = _unique_asset_name(original_name, used_names, fallback)
-            archive_path = f"attachments/{asset_name}"
-            payload_bytes = _decode_payload(record.data)
-            archive_assets.append((archive_path, payload_bytes))
-            attachment_payloads.append(_serialize_attachment(record, archive_path))
-            viewer_attachments.append(_viewer_attachment_record(record, archive_path, len(payload_bytes)))
-            markdown_parts.append(f"- Attachment: [{asset_name}]({archive_path})")
+            fallback = (
+                f"attachment-{message.id}-{index}"
+                if isinstance(record, MessageAttachment)
+                else f"image-{record.order + 1}"
+            )
+            metadata = _attachment_metadata(record, fallback)
+            attachment_payloads.append(metadata)
+            markdown_parts.append(_attachment_markdown_line("Attachment", metadata))
+            if include_viewer:
+                record_type = "attachment" if isinstance(record, MessageAttachment) else "image"
+                viewer_attachments.append(_viewer_attachment_metadata(metadata, record_type))
 
-        # Uploaded files referenced by the transcript: copy those that still exist on disk.
+        # Record uploaded files referenced by the transcript using their manifest metadata only.
         for file_id in _uploaded_file_ids(message.llm_transcript):
             manifest = load_upload_manifest(file_id)
             if not manifest:
                 continue
-            try:
-                host_path = resolve_uploaded_file_host_path(manifest)
-                file_bytes = host_path.read_bytes()
-            except (FileNotFoundError, OSError, ValueError):
-                # The upload was deleted or is unreadable; the export simply omits that file.
-                continue
-            original_name = str(manifest.get("name") or host_path.name or f"upload-{file_id}")
-            asset_name = _unique_asset_name(original_name, used_names, f"upload-{file_id}")
-            archive_path = f"attachments/{asset_name}"
-            archive_assets.append((archive_path, file_bytes))
-            attachment_payloads.append({
-                "file_id": file_id,
-                "kind": "uploaded_file",
-                "name": original_name,
-                "mime_type": str(manifest.get("mime") or "application/octet-stream"),
-                "size_bytes": int(manifest.get("size_bytes") or len(file_bytes)),
-                "archive_path": archive_path,
-            })
-            viewer_upload = public_upload_payload(manifest)
-            viewer_upload.update({
-                "kind": "file",
-                "content_url": archive_path,
-                "data_url": archive_path,
-            })
-            viewer_attachments.append(viewer_upload)
-            markdown_parts.append(f"- Uploaded file: [{asset_name}]({archive_path})")
+            upload = public_upload_payload(manifest)
+            upload_metadata = _json_upload_metadata(file_id, upload)
+            attachment_payloads.append(upload_metadata)
+            markdown_parts.append(_attachment_markdown_line("Uploaded file", upload_metadata))
+            if include_viewer:
+                viewer_attachments.append(_viewer_upload_metadata(upload))
 
-        # Close the attachment list and append the raw transcript as a collapsible block.
+        # Close the attachment list and append the sanitized transcript as a collapsible block.
+        export_transcript = _strip_file_payloads(message.llm_transcript)
         if attachment_payloads:
             markdown_parts.append("")
         if message.llm_transcript:
@@ -350,7 +353,7 @@ def build_chat_archive(chat: Chat) -> bytes:
                 "<summary>Full reasoning and tool transcript (JSON)</summary>",
                 "",
                 "```json",
-                json.dumps(message.llm_transcript, ensure_ascii=False, indent=2),
+                json.dumps(export_transcript, ensure_ascii=False, indent=2),
                 "```",
                 "",
                 "</details>",
@@ -361,21 +364,22 @@ def build_chat_archive(chat: Chat) -> bytes:
             "role": message.role,
             "content": message.content,
             "created_at": timestamp,
-            "llm_transcript": message.llm_transcript,
+            "llm_transcript": export_transcript,
             "attachments": attachment_payloads,
         })
-        viewer_message: dict[str, Any] = {
-            "id": message.id,
-            "role": message.role,
-            "content": message.content,
-            "created_at": timestamp,
-        }
-        viewer_message.update(_viewer_activity_fields(message))
-        if viewer_attachments:
-            viewer_message["attachments"] = viewer_attachments
-        viewer_messages.append(viewer_message)
+        if include_viewer:
+            viewer_message: dict[str, Any] = {
+                "id": message.id,
+                "role": message.role,
+                "content": message.content,
+                "created_at": timestamp,
+            }
+            viewer_message.update(_viewer_activity_fields(message))
+            if viewer_attachments:
+                viewer_message["attachments"] = viewer_attachments
+            viewer_messages.append(viewer_message)
 
-    # Assemble the lossless JSON document.
+    # Assemble the lossless JSON document and return all export parts collected in one pass.
     export_payload = {
         "schema": "aslm.chat.export",
         "schema_version": 1,
@@ -390,40 +394,30 @@ def build_chat_archive(chat: Chat) -> bytes:
         "citations": registry,
         "messages": json_messages,
     }
-
-    # Resolve favicons for the sources shown by the HTML viewer so the page renders them offline.
-    try:
-        favicon_assets, favicon_map = collect_export_favicons(viewer_messages, registry.values())
-    except Exception:
-        # Favicons are optional; the viewer falls back to domain letters and the export still completes.
-        favicon_assets, favicon_map = [], {}
-
-    # Write chat.md, chat.json, chat.html, the viewer assets and the collected files into an in-memory ZIP.
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("chat.md", "\n".join(markdown_parts).rstrip() + "\n")
-        archive.writestr("chat.json", json.dumps(export_payload, ensure_ascii=False, indent=2) + "\n")
-        archive.writestr("chat.html", build_chat_html(chat.title, viewer_messages, favicon_map))
-        for asset_path, asset_bytes in export_assets():
-            archive.writestr(asset_path, asset_bytes)
-        for archive_path, favicon_bytes in favicon_assets:
-            archive.writestr(archive_path, favicon_bytes)
-        for archive_path, payload in archive_assets:
-            archive.writestr(archive_path, payload)
-    return buffer.getvalue()
-
-
-# Return the file extension for an image MIME type, or ".bin" when the type is unknown.
-def mimetype_suffix(mime_type: str) -> str:
     return {
-        "image/jpeg": ".jpg",
-        "image/png": ".png",
-        "image/gif": ".gif",
-        "image/webp": ".webp",
-        "image/svg+xml": ".svg",
-    }.get(str(mime_type or "").lower(), ".bin")
+        "markdown": "\n".join(markdown_parts).rstrip() + "\n",
+        "payload": export_payload,
+        "viewer_messages": viewer_messages,
+    }
 
 
-# Return the download file name of the chat archive: the sanitized chat title with a .zip extension.
-def archive_filename(chat: Chat) -> str:
-    return safe_filename(chat.title, "zip")
+# Build the Markdown export for one chat without attachment files or binary payloads.
+def build_chat_markdown(chat: Chat) -> str:
+    return _collect_chat_export(chat)["markdown"]
+
+
+# Build the lossless JSON export for one chat with attachment metadata only.
+def build_chat_json(chat: Chat) -> str:
+    payload = _collect_chat_export(chat)["payload"]
+    return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+
+
+# Build the standalone single-file HTML export for one chat with inlined viewer assets.
+def build_chat_html_document(chat: Chat) -> str:
+    data = _collect_chat_export(chat, include_viewer=True)
+    return render_chat_html(chat.title, data["viewer_messages"])
+
+
+# Return the download file name for one chat export with the requested extension.
+def export_filename(chat: Chat, extension: str) -> str:
+    return safe_filename(chat.title, extension)

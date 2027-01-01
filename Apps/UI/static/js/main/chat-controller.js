@@ -1541,19 +1541,20 @@ export function createChatController(context, dependencies) {
     }
   }
 
-  // Download the chat selected in the sidebar as a portable ZIP archive.
-  function downloadActiveMenuChat() {
+  // Export the chat selected in the sidebar in the requested format.
+  function exportActiveMenuChat(format) {
     const $item = historyUi.getActiveMenuTarget();
     if (!$item) {
       return;
     }
     const chatId = String($item.data('chat-id') || '');
+    const selectedFormat = String(format || '').trim().toLowerCase();
     historyUi.closeChatMenu();
-    if (!chatId) {
+    if (!chatId || !['html', 'md', 'json'].includes(selectedFormat)) {
       return;
     }
     const link = document.createElement('a');
-    link.href = `/api/chat/${chatId}/export/`;
+    link.href = `/api/chat/${chatId}/export/?format=${encodeURIComponent(selectedFormat)}`;
     link.download = '';
     document.body.appendChild(link);
     link.click();
@@ -1641,8 +1642,8 @@ export function createChatController(context, dependencies) {
     branchFromMessage,
     deleteActiveMenuChat,
     deleteMessage,
-    downloadActiveMenuChat,
     editUserMessage,
+    exportActiveMenuChat,
     loadChat,
     rememberCurrentPage,
     restoreOpenChat,

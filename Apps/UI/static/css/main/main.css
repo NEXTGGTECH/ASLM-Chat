@@ -228,6 +228,68 @@
   background: color-mix(in srgb, var(--c-error) 12%, transparent);
 }
 
+.chat-item-export-menu {
+  position: relative;
+}
+
+.chat-item-export-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.chat-item-export-arrow {
+  flex-shrink: 0;
+  transform: rotate(-90deg);
+  transition: transform 0.12s;
+}
+
+.chat-item-export-menu.is-open .chat-item-export-arrow {
+  transform: rotate(0deg);
+}
+
+.chat-item-submenu {
+  display: none;
+  position: absolute;
+  top: -4px;
+  left: calc(100% + 4px);
+  z-index: 1;
+  min-width: 150px;
+  padding: 4px;
+  background: var(--surface-secondary);
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--r-md);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+}
+
+.chat-item-export-menu.is-open .chat-item-submenu {
+  display: block;
+}
+
+.chat-item-submenu::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -8px;
+  width: 8px;
+}
+
+.chat-item-export-menu.is-left .chat-item-submenu {
+  right: calc(100% + 4px);
+  left: auto;
+}
+
+.chat-item-export-menu.is-left .chat-item-submenu::before {
+  right: -8px;
+  left: auto;
+}
+
+.chat-item-submenu .chat-item-dropdown-btn {
+  white-space: nowrap;
+}
+
 .chat-item.empty-state {
   justify-content: center;
   min-height: 72px;

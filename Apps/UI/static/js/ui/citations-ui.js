@@ -138,10 +138,6 @@ function safeFaviconUrl(value) {
     }
     return rawValue;
   }
-  // Accept relative asset paths created by the export viewer's favicon override.
-  if (rawValue.startsWith('assets/')) {
-    return rawValue;
-  }
   return safeExternalUrl(rawValue);
 }
 

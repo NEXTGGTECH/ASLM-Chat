@@ -83,7 +83,10 @@
     "noPreviousChats": "Brak wcześniejszych czatów",
     "chatOptions": "Opcje czatu",
     "rename": "Zmień nazwę",
-    "download": "Pobierz czat",
+    "exportChat": "Eksportuj czat",
+    "exportAsHtml": "Eksportuj jako HTML",
+    "exportAsMd": "Eksportuj jako MD",
+    "exportAsJson": "Eksportuj jako JSON",
     "delete": "Usuń",
     "ago": "{time} temu"
   },

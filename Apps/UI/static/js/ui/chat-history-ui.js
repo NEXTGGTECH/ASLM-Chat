@@ -74,12 +74,42 @@ export function createChatHistoryUi(context) {
 
 
   // Chat item menu.
+  // Open the export submenu inside the chat menu, flipping it left near the viewport edge.
+  function openExportSubmenu($menu) {
+    if (!$menu || !$menu.length) {
+      return;
+    }
+    const $submenu = $menu.find('.chat-item-submenu');
+    $menu.addClass('is-open');
+    $menu.find('.chat-item-export-toggle').attr('aria-expanded', 'true');
+    const rect = $menu[0].getBoundingClientRect();
+    const submenuWidth = ($submenu.outerWidth() || 0) + 8;
+    $menu.toggleClass('is-left', rect.right + submenuWidth > window.innerWidth);
+  }
+
+  // Close the export submenu and reset its expanded state.
+  function closeExportSubmenu($menu) {
+    if (!$menu || !$menu.length) {
+      return;
+    }
+    $menu.removeClass('is-open is-left');
+    $menu.find('.chat-item-export-toggle').attr('aria-expanded', 'false');
+  }
+
+  // Close every export submenu inside the chat dropdown.
+  function closeExportSubmenus() {
+    dom.$chatItemDropdown.find('.chat-item-export-menu').each(function () {
+      closeExportSubmenu($(this));
+    });
+  }
+
   // Open the floating menu for one chat item.
   function openChatMenu($item, event) {
     event.preventDefault();
     event.stopPropagation();
 
     state.activeMenuTarget = $item;
+    closeExportSubmenus();
 
     const rect = $item[0].getBoundingClientRect();
     dom.$chatItemDropdown.css({
@@ -91,6 +121,7 @@ export function createChatHistoryUi(context) {
 
   // Close the floating chat menu.
   function closeChatMenu() {
+    closeExportSubmenus();
     dom.$chatItemDropdown.hide();
     state.activeMenuTarget = null;
   }
@@ -114,9 +145,11 @@ export function createChatHistoryUi(context) {
     buildChatItemHtml,
     clearActiveChat,
     closeChatMenu,
+    closeExportSubmenu,
     ensureEmptyState,
     getActiveMenuTarget,
     openChatMenu,
+    openExportSubmenu,
     prependChatItem,
     removeChatItem,
     setActiveChat,

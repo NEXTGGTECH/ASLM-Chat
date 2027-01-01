@@ -75,7 +75,10 @@
     "noPreviousChats": "कोई पिछली चैट नहीं",
     "chatOptions": "चैट विकल्प",
     "rename": "नाम बदलें",
-    "download": "चैट डाउनलोड करें",
+    "exportChat": "चैट निर्यात करें",
+    "exportAsHtml": "HTML के रूप में निर्यात करें",
+    "exportAsMd": "MD के रूप में निर्यात करें",
+    "exportAsJson": "JSON के रूप में निर्यात करें",
     "delete": "हटाएँ",
     "ago": "{time} पहले"
   },

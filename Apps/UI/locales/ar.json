@@ -107,7 +107,10 @@
     "noPreviousChats": "لا توجد محادثات سابقة",
     "chatOptions": "خيارات المحادثة",
     "rename": "إعادة التسمية",
-    "download": "تنزيل المحادثة",
+    "exportChat": "تصدير المحادثة",
+    "exportAsHtml": "تصدير بصيغة HTML",
+    "exportAsMd": "تصدير بصيغة MD",
+    "exportAsJson": "تصدير بصيغة JSON",
     "delete": "حذف",
     "ago": "منذ {time}"
   },

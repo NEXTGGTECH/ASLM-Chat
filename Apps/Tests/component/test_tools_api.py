@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import json
-import io
 import threading
-import zipfile
 import pytest
 from pathlib import Path
 from types import SimpleNamespace
@@ -1829,10 +1827,9 @@ class ToolApiTests(ToolRegistryTestMixin, TestCase):
         self.assertFalse(Message.objects.filter(id=stale.id).exists())
         self.assertTrue(MessageAttachment.objects.filter(id=attachment.id).exists())
 
-    # Verify that exporting a chat returns a ZIP archive with readable Markdown that links the cited
-    # sources, the chat JSON with the full untruncated transcript, the HTML viewer with its assets,
-    # and the binary attachments.
-    def test_export_chat_api_returns_lossless_zip(self):
+    # Verify that exporting a chat returns readable Markdown, lossless JSON, and standalone HTML without
+    # attachment contents.
+    def test_export_chat_api_returns_chat_exports(self):
         # Arrange: an assistant message with a cited source, a full transcript and an image attachment.
         chat = Chat.objects.create(title="Export test")
         message = Message.objects.create(
@@ -1857,31 +1854,36 @@ class ToolApiTests(ToolRegistryTestMixin, TestCase):
             size_bytes=9,
         )
 
-        # Act: export the chat without resolving optional favicons over the network.
-        with patch("Apps.UI.chat_export.collect_export_favicons", return_value=([], {})):
-            response = self.client.get(reverse("export_chat_api", args=[chat.id]))
+        # Act: export the chat in all supported formats.
+        url = reverse("export_chat_api", args=[chat.id])
+        markdown_response = self.client.get(url, {"format": "md"})
+        json_response = self.client.get(url, {"format": "json"})
+        html_response = self.client.get(url, {"format": "html"})
 
-        # Assert: the archive holds Markdown, JSON, the HTML viewer with its assets and the attachment.
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response["Content-Type"], "application/zip")
-        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
-            self.assertEqual(
-                set(archive.namelist()),
-                {
-                    "chat.md",
-                    "chat.json",
-                    "chat.html",
-                    "assets/app.css",
-                    "assets/app.js",
-                    "attachments/chart.png",
-                },
-            )
-            markdown = archive.read("chat.md").decode("utf-8")
-            payload = json.loads(archive.read("chat.json"))
-            self.assertIn("[CABC-1](https://example.com/source)", markdown)
-            self.assertIn('"thinking": "Do not shorten"', markdown)
-            self.assertEqual(payload["messages"][0]["llm_transcript"][0]["thinking"], "Do not shorten")
-            self.assertEqual(archive.read("attachments/chart.png"), b"png-bytes")
+        # Assert: Markdown, JSON, and HTML carry the chat data without binary attachment payloads.
+        self.assertEqual(markdown_response.status_code, 200)
+        markdown = markdown_response.content.decode("utf-8")
+        self.assertIn("[CABC-1](https://example.com/source)", markdown)
+        self.assertIn('"thinking": "Do not shorten"', markdown)
+        self.assertIn("chart.png", markdown)
+        self.assertNotIn("attachments/chart.png", markdown)
+        self.assertNotIn("png-bytes", markdown)
+
+        self.assertEqual(json_response.status_code, 200)
+        payload = json.loads(json_response.content)
+        self.assertEqual(payload["messages"][0]["llm_transcript"][0]["thinking"], "Do not shorten")
+        attachment = payload["messages"][0]["attachments"][0]
+        self.assertEqual(attachment["name"], "chart.png")
+        self.assertNotIn("archive_path", attachment)
+        self.assertNotIn("data_url", attachment)
+        self.assertNotIn("cG5nLWJ5dGVz", json_response.content.decode("utf-8"))
+
+        self.assertEqual(html_response.status_code, 200)
+        html = html_response.content.decode("utf-8")
+        self.assertIn("<!DOCTYPE html>", html)
+        self.assertIn("chart.png", html)
+        self.assertNotIn("attachments/chart.png", html)
+        self.assertNotIn("cG5nLWJ5dGVz", html)
 
     # Verify that renaming a chat trims the new title and persists it.
     def test_rename_chat_api_updates_title(self):

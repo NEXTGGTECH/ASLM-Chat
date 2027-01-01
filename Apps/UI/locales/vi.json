@@ -67,7 +67,10 @@
     "noPreviousChats": "Chưa có cuộc trò chuyện nào",
     "chatOptions": "Tùy chọn cuộc trò chuyện",
     "rename": "Đổi tên",
-    "download": "Tải cuộc trò chuyện xuống",
+    "exportChat": "Xuất cuộc trò chuyện",
+    "exportAsHtml": "Xuất dưới dạng HTML",
+    "exportAsMd": "Xuất dưới dạng MD",
+    "exportAsJson": "Xuất dưới dạng JSON",
     "delete": "Xóa",
     "ago": "{time} trước"
   },

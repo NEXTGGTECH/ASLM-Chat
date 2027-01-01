@@ -67,7 +67,10 @@
     "noPreviousChats": "過去のチャットはありません",
     "chatOptions": "チャットのオプション",
     "rename": "名前を変更",
-    "download": "チャットをダウンロード",
+    "exportChat": "チャットをエクスポート",
+    "exportAsHtml": "HTMLとしてエクスポート",
+    "exportAsMd": "MDとしてエクスポート",
+    "exportAsJson": "JSONとしてエクスポート",
     "delete": "削除",
     "ago": "{time}前"
   },

@@ -67,7 +67,10 @@
     "noPreviousChats": "이전 채팅 없음",
     "chatOptions": "채팅 옵션",
     "rename": "이름 바꾸기",
-    "download": "채팅 다운로드",
+    "exportChat": "채팅 내보내기",
+    "exportAsHtml": "HTML로 내보내기",
+    "exportAsMd": "MD로 내보내기",
+    "exportAsJson": "JSON으로 내보내기",
     "delete": "삭제",
     "ago": "{time} 전"
   },

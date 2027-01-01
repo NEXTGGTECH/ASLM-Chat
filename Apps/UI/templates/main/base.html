@@ -73,7 +73,19 @@
 
         <div class="chat-item-dropdown" id="chatItemDropdown" style="display:none;">
             <button class="chat-item-dropdown-btn" id="chatRenameBtn">{% t "sidebar.rename" %}</button>
-            <button class="chat-item-dropdown-btn" id="chatDownloadBtn">{% t "sidebar.download" %}</button>
+            <div class="chat-item-export-menu">
+                <button class="chat-item-dropdown-btn chat-item-export-toggle" id="chatExportBtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="chatExportSubmenu">
+                    <span>{% t "sidebar.exportChat" %}</span>
+                    <svg class="chat-item-export-arrow" width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
+                        <use href="{% static 'img/ui/chevron-down-markup.svg' %}#icon"></use>
+                    </svg>
+                </button>
+                <div class="chat-item-submenu" id="chatExportSubmenu" role="menu" aria-labelledby="chatExportBtn">
+                    <button class="chat-item-dropdown-btn" type="button" role="menuitem" data-export-format="html">{% t "sidebar.exportAsHtml" %}</button>
+                    <button class="chat-item-dropdown-btn" type="button" role="menuitem" data-export-format="md">{% t "sidebar.exportAsMd" %}</button>
+                    <button class="chat-item-dropdown-btn" type="button" role="menuitem" data-export-format="json">{% t "sidebar.exportAsJson" %}</button>
+                </div>
+            </div>
             <button class="chat-item-dropdown-btn chat-item-dropdown-btn--danger" id="chatDeleteBtn">{% t "sidebar.delete" %}</button>
         </div>
     </aside>

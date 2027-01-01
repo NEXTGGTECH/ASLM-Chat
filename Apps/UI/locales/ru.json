@@ -83,7 +83,10 @@
     "noPreviousChats": "Нет предыдущих чатов",
     "chatOptions": "Параметры чата",
     "rename": "Переименовать",
-    "download": "Скачать чат",
+    "exportChat": "Экспортировать чат",
+    "exportAsHtml": "Экспортировать как HTML",
+    "exportAsMd": "Экспортировать как MD",
+    "exportAsJson": "Экспортировать как JSON",
     "delete": "Удалить",
     "ago": "{time} назад"
   },

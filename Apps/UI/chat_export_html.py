@@ -6,11 +6,9 @@ import base64
 import html
 import json
 import re
-from concurrent.futures import ThreadPoolExecutor, wait
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Iterable
-from urllib.parse import urlparse
+from typing import Any
 
 from Apps.UI.host_locale_bridge import build_host_locale_template_context
 from Apps.UI.host_theme_bridge import build_host_theme_template_context
@@ -20,7 +18,6 @@ from Apps.UI.locale_catalog import translate
 # Static asset locations inside the Django app.
 _STATIC_ROOT = Path(__file__).resolve().parent / "static"
 _VIEWER_ENTRY = "js/export/viewer.js"
-_EXPORT_ASSET_PREFIX = "assets/"
 
 # Stylesheets matching the order in the main page template.
 _CSS_FILES = (
@@ -118,24 +115,6 @@ _IMPORT_RE = re.compile(
     r"^(?P<head>import\s+(?:[^;'\"]*?\s+from\s+)?)(?P<quote>['\"])(?P<specifier>[^'\"]+)(?P=quote)(?P<tail>[ \t]*;?)",
     re.M,
 )
-# Keys whose values name a source domain or URL for favicon lookup.
-_FAVICON_DOMAIN_KEYS = ("domain", "display_domain", "displayDomain")
-_FAVICON_URL_KEYS = ("url", "link", "href", "source_url", "page_url", "thumbnail_url")
-# Matches one absolute http(s) URL inside tool-result text.
-_FAVICON_URL_RE = re.compile(r"https?://[^\s\[\]\"'<>)\\}]+", re.I)
-# Maximum time spent fetching missing favicons during one export, and the worker count for those fetches.
-_FAVICON_RESOLVE_TIMEOUT_SECONDS = 8
-_FAVICON_RESOLVE_WORKERS = 6
-# Archive file suffixes for the favicon MIME types accepted by the application.
-_FAVICON_SUFFIXES = {
-    "image/x-icon": ".ico",
-    "image/vnd.microsoft.icon": ".ico",
-    "image/png": ".png",
-    "image/jpeg": ".jpg",
-    "image/svg+xml": ".svg",
-    "image/webp": ".webp",
-    "image/gif": ".gif",
-}
 # Matches the wrapper <svg> tag of a standalone icon file.
 _SVG_WRAPPER_RE = re.compile(
     r"^\s*(?:<\?xml[^>]*>\s*)?<svg\b(?P<attrs>[^>]*)>(?P<body>[\s\S]*)</svg>\s*$",
@@ -236,11 +215,6 @@ def _inline_svg_markup(relative_path: str) -> str:
     return f'<g {" ".join(root_attrs)}>{body}</g>' if root_attrs else body
 
 
-# Return the archive path of one bundled static asset under the export assets folder.
-def _export_asset_path(relative_path: str) -> str:
-    return f"{_EXPORT_ASSET_PREFIX}{relative_path}"
-
-
 # Return the stable icon token used to key inline icon markup and icon data URIs.
 def _icon_token(relative_path: str) -> str:
     return f"icon/{relative_path}"
@@ -304,7 +278,10 @@ def _export_script_text() -> str:
         parts.append((_STATIC_ROOT / relative_path).read_text(encoding="utf-8"))
     parts.append(f"window.__aslmExportModules = {_export_module_bundle_json()};")
     parts.append((_STATIC_ROOT / _LOADER_SCRIPT_FILE).read_text(encoding="utf-8"))
-    return "\n;\n".join(parts)
+    script_text = "\n;\n".join(parts)
+    if "</script" in script_text.lower():
+        raise ValueError("Unsupported script closing tag inside export script")
+    return script_text
 
 
 # Replace one quoted /static/ asset URL inside a module source with an inline data URI.
@@ -407,123 +384,6 @@ def _export_icon_sources() -> dict[str, str]:
     }
 
 
-# Bundle all static assets referenced by the export viewer into one stylesheet and one script.
-@lru_cache(maxsize=1)
-def export_assets() -> tuple[tuple[str, bytes], ...]:
-    return (
-        (_export_asset_path("app.css"), _export_style_text().encode("utf-8")),
-        (_export_asset_path("app.js"), _export_script_text().encode("utf-8")),
-    )
-
-
-# Favicon export
-
-# Normalize one domain or URL into the lowercase host used as the favicon lookup key.
-def _normalize_favicon_domain(value: str) -> str:
-    raw = str(value or "").strip()
-    if not raw:
-        return ""
-    candidate = raw if re.match(r"^https?://", raw, re.I) else f"https://{raw}"
-    try:
-        host = (urlparse(candidate).hostname or "").strip().rstrip(".")
-    except ValueError:
-        return ""
-    if not host:
-        return ""
-    try:
-        host = host.encode("idna").decode("ascii")
-    except UnicodeError:
-        return ""
-    host = host.lower()
-    if host.startswith("www."):
-        host = host[4:]
-    if (
-        not host
-        or len(host) > 253
-        or not re.match(r"^[a-z0-9.-]+$", host)
-        or host in {"localhost", "localhost.localdomain"}
-    ):
-        return ""
-    return host
-
-
-# Recursively collect source domains from one activity segment payload.
-def _collect_favicon_domains(value: Any, domains: set[str]) -> None:
-    if isinstance(value, dict):
-        for key, nested in value.items():
-            if key in _FAVICON_DOMAIN_KEYS and isinstance(nested, str):
-                domain = _normalize_favicon_domain(nested)
-                if domain:
-                    domains.add(domain)
-            elif key in _FAVICON_URL_KEYS and isinstance(nested, str):
-                domain = _normalize_favicon_domain(nested)
-                if domain:
-                    domains.add(domain)
-            _collect_favicon_domains(nested, domains)
-    elif isinstance(value, list):
-        for item in value:
-            _collect_favicon_domains(item, domains)
-    elif isinstance(value, str):
-        for match in _FAVICON_URL_RE.finditer(value):
-            domain = _normalize_favicon_domain(match.group(0))
-            if domain:
-                domains.add(domain)
-
-
-# Collect cached or resolved favicons for sources referenced by the exported messages and extra URLs.
-def collect_export_favicons(
-    messages: list[dict[str, Any]],
-    extra_urls: Iterable[str] = (),
-) -> tuple[list[tuple[str, bytes]], dict[str, str]]:
-    domains: set[str] = set()
-    for message in messages:
-        for segment in message.get("activity_segments") or []:
-            if isinstance(segment, dict) and segment.get("type") != "text":
-                _collect_favicon_domains(segment, domains)
-    for url in extra_urls:
-        domain = _normalize_favicon_domain(url)
-        if domain:
-            domains.add(domain)
-    if not domains:
-        return [], {}
-
-    try:
-        from Apps.UI.views import _get_favicon_payload
-    except Exception:
-        # Without the favicon resolver the viewer simply keeps its letter fallback.
-        return [], {}
-
-    payloads: dict[str, tuple[str, bytes] | None] = {}
-    executor = ThreadPoolExecutor(max_workers=min(_FAVICON_RESOLVE_WORKERS, len(domains)))
-    try:
-        futures = {executor.submit(_get_favicon_payload, domain): domain for domain in sorted(domains)}
-        done, pending = wait(futures, timeout=_FAVICON_RESOLVE_TIMEOUT_SECONDS)
-        for future in pending:
-            future.cancel()
-        for future in done:
-            domain = futures[future]
-            try:
-                payloads[domain] = future.result()
-            except Exception:
-                # A failed lookup only omits that favicon; the viewer falls back to the domain letter.
-                payloads[domain] = None
-    finally:
-        executor.shutdown(wait=False, cancel_futures=True)
-
-    entries: list[tuple[str, bytes]] = []
-    mapping: dict[str, str] = {}
-    for domain in sorted(payloads):
-        payload = payloads[domain]
-        if not payload:
-            continue
-        content_type, content = payload
-        suffix = _FAVICON_SUFFIXES.get(str(content_type or "").lower(), ".png")
-        archive_path = _export_asset_path(f"favicons/{domain}{suffix}")
-        entries.append((archive_path, content))
-        mapping[domain] = archive_path
-    return entries, mapping
-
-
 # HTML document
 
 # Build the drawer shell markup cloned from the main page so shared message UI controls work.
@@ -584,11 +444,10 @@ def _export_overlay_markup() -> str:
 """
 
 
-# Build one standalone HTML document rendering the given chat messages with the app's UI modules.
+# Build one standalone HTML document rendering the given chat messages with inlined viewer assets.
 def build_chat_html(
     title: str,
     messages: list[dict[str, Any]],
-    favicon_map: dict[str, str] | None = None,
 ) -> str:
     locale_context = build_host_locale_template_context()
     theme_context = build_host_theme_template_context()
@@ -597,29 +456,24 @@ def build_chat_html(
     color_scheme = "light" if theme_context.get("host_theme_effective") == "light" else "dark"
     safe_title = html.escape(str(title or "Chat"))
     export_payload = {"title": str(title or ""), "messages": messages}
-    favicons = favicon_map if isinstance(favicon_map, dict) else {}
     host_theme_style = ""
     if theme_context.get("host_theme_available"):
         host_theme_style = (
             f'<style id="aslm-host-theme">{theme_context.get("host_theme_css_variables", "")}</style>'
         )
-    style_tags = f'<link rel="stylesheet" href="{_export_asset_path("app.css")}">'
-    script_tags = f'<script src="{_export_asset_path("app.js")}"></script>'
     return f"""<!DOCTYPE html>
 <html lang="{html_lang}" dir="{text_direction}" style="color-scheme: {color_scheme};">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>{safe_title}</title>
-<link rel="icon" type="image/x-icon" href="{_static_file_data_url("favicon.ico", "image/x-icon")}">
-{style_tags}
+<style>{_export_style_text()}</style>
 {host_theme_style}
 <script type="application/json" id="aslmHostThemeData">{theme_context.get("host_theme_json", "{}")}</script>
 <script type="application/json" id="aslmHostLocaleData">{locale_context.get("host_locale_json", "{}")}</script>
 <script type="application/json" id="uiIconPathsData">{_json_for_script_tag(_export_icon_paths())}</script>
 <script type="application/json" id="aslmExportIconData">{_json_for_script_tag(_export_icon_markup())}</script>
 <script type="application/json" id="aslmExportIconSources">{_json_for_script_tag(_export_icon_sources())}</script>
-<script type="application/json" id="aslmExportFavicons">{_json_for_script_tag(favicons)}</script>
 <script type="application/json" id="aslmExportData">{_json_for_script_tag(export_payload)}</script>
 </head>
 <body class="export-page">
@@ -632,7 +486,7 @@ def build_chat_html(
     </div>
 </div>
 {_export_overlay_markup()}
-{script_tags}
+<script>{_export_script_text()}</script>
 </body>
 </html>
 """

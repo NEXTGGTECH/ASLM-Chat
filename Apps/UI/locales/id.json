@@ -67,7 +67,10 @@
     "noPreviousChats": "Tidak ada obrolan sebelumnya",
     "chatOptions": "Opsi obrolan",
     "rename": "Ubah nama",
-    "download": "Unduh obrolan",
+    "exportChat": "Ekspor obrolan",
+    "exportAsHtml": "Ekspor sebagai HTML",
+    "exportAsMd": "Ekspor sebagai MD",
+    "exportAsJson": "Ekspor sebagai JSON",
     "delete": "Hapus",
     "ago": "{time} lalu"
   },

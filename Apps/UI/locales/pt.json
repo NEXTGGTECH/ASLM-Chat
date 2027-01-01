@@ -83,7 +83,10 @@
     "noPreviousChats": "Sem conversas anteriores",
     "chatOptions": "Opções da conversa",
     "rename": "Renomear",
-    "download": "Transferir conversa",
+    "exportChat": "Exportar conversa",
+    "exportAsHtml": "Exportar como HTML",
+    "exportAsMd": "Exportar como MD",
+    "exportAsJson": "Exportar como JSON",
     "delete": "Eliminar",
     "ago": "há {time}"
   },

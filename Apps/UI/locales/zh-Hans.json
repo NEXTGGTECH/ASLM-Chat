@@ -67,7 +67,10 @@
     "noPreviousChats": "暂无历史对话",
     "chatOptions": "对话选项",
     "rename": "重命名",
-    "download": "下载对话",
+    "exportChat": "导出对话",
+    "exportAsHtml": "导出为 HTML",
+    "exportAsMd": "导出为 MD",
+    "exportAsJson": "导出为 JSON",
     "delete": "删除",
     "ago": "{time}前"
   },
