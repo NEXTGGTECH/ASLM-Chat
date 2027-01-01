@@ -1830,7 +1830,8 @@ class ToolApiTests(ToolRegistryTestMixin, TestCase):
         self.assertTrue(MessageAttachment.objects.filter(id=attachment.id).exists())
 
     # Verify that exporting a chat returns a ZIP archive with readable Markdown that links the cited
-    # sources, the chat JSON with the full untruncated transcript, and the binary attachments.
+    # sources, the chat JSON with the full untruncated transcript, the HTML viewer with its assets,
+    # and the binary attachments.
     def test_export_chat_api_returns_lossless_zip(self):
         # Arrange: an assistant message with a cited source, a full transcript and an image attachment.
         chat = Chat.objects.create(title="Export test")
@@ -1856,14 +1857,25 @@ class ToolApiTests(ToolRegistryTestMixin, TestCase):
             size_bytes=9,
         )
 
-        # Act: export the chat.
-        response = self.client.get(reverse("export_chat_api", args=[chat.id]))
+        # Act: export the chat without resolving optional favicons over the network.
+        with patch("Apps.UI.chat_export.collect_export_favicons", return_value=([], {})):
+            response = self.client.get(reverse("export_chat_api", args=[chat.id]))
 
-        # Assert: the archive holds Markdown, JSON and the attachment with their expected content.
+        # Assert: the archive holds Markdown, JSON, the HTML viewer with its assets and the attachment.
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "application/zip")
         with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
-            self.assertEqual(set(archive.namelist()), {"chat.md", "chat.json", "attachments/chart.png"})
+            self.assertEqual(
+                set(archive.namelist()),
+                {
+                    "chat.md",
+                    "chat.json",
+                    "chat.html",
+                    "assets/app.css",
+                    "assets/app.js",
+                    "attachments/chart.png",
+                },
+            )
             markdown = archive.read("chat.md").decode("utf-8")
             payload = json.loads(archive.read("chat.json"))
             self.assertIn("[CABC-1](https://example.com/source)", markdown)
